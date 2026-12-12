@@ -38,6 +38,8 @@ pub struct SaveData {
     pub npc_props: Option<Vec<(u16, [i64; 10])>>,
     /// 原版 NPC 的陣營，以及被 usecode 留在原地的位置；舊存檔沒有。接在 `npc_props` 後面。
     pub npc_places: Option<Vec<SavedPlace>>,
+    /// 劇情換過的日程（NPC 編號, 日程）；舊存檔沒有。接在 `npc_places` 後面。
+    pub npc_schedules: Option<Vec<(u16, Vec<crate::state::ScheduleEntry>)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +273,19 @@ impl SaveData {
                                                 w.u8(p.alignment);
                                                 w.u8(p.held as u8);
                                             }
+                                            if let Some(all) = &self.npc_schedules {
+                                                w.u32(all.len() as u32);
+                                                for (num, list) in all {
+                                                    w.u16(*num);
+                                                    w.u16(list.len() as u16);
+                                                    for e in list {
+                                                        w.u8(e.slot);
+                                                        w.u8(e.kind);
+                                                        w.u16(e.tx);
+                                                        w.u16(e.ty);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -370,6 +385,18 @@ impl SaveData {
                                                     places.push(SavedPlace { num: r.u16()?, pos: (r.u16()?, r.u16()?, r.u8()?), kind: r.u8()?, alignment: r.u8()?, held: r.u8()? != 0 });
                                                 }
                                                 s.npc_places = Some(places);
+                                                if let Some(n) = r.u32() {
+                                                    let mut all = Vec::new();
+                                                    for _ in 0..n {
+                                                        let num = r.u16()?;
+                                                        let mut list = Vec::new();
+                                                        for _ in 0..r.u16()? {
+                                                            list.push(crate::state::ScheduleEntry { slot: r.u8()?, kind: r.u8()?, tx: r.u16()?, ty: r.u16()? });
+                                                        }
+                                                        all.push((num, list));
+                                                    }
+                                                    s.npc_schedules = Some(all);
+                                                }
                                             }
                                         }
                                     }
@@ -382,5 +409,30 @@ impl SaveData {
             Some(s)
         };
         parse(&mut r).ok_or_else(|| crate::Error::Format { what: "存檔", detail: "格式錯誤或被截斷".into() })
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+    use crate::state::ScheduleEntry;
+
+    #[test]
+    fn keeps_replaced_schedules() {
+        let data = SaveData {
+            inventory_tree: Some(Vec::new()),
+            npc_items: Some(Vec::new()),
+            books: Some(Vec::new()),
+            name: Some(String::new()),
+            monsters: Some(Vec::new()),
+            worn: Some(Vec::new()),
+            weather: Some((0, 0)),
+            npc_props: Some(Vec::new()),
+            npc_places: Some(Vec::new()),
+            npc_schedules: Some(vec![(2, vec![ScheduleEntry { slot: 0, kind: 10, tx: 607, ty: 2611 }])]),
+            ..Default::default()
+        };
+        let back = SaveData::from_bytes(&data.to_bytes()).ok();
+        assert_eq!(back.and_then(|b| b.npc_schedules), data.npc_schedules);
     }
 }

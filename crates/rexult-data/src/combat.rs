@@ -190,7 +190,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 }
             }
         } else if n.path.is_empty() || n.path_goal.is_none_or(|g| distance(g, tpos) > 1) {
-            if let Some(mut p) = field.col.find_path(pos, tpos, z as i32, 5_000) {
+            if let Some(mut p) = field.col.find_path_to(pos, tpos, z as i32, tz as i32, 5_000) {
                 p.reverse();
                 p.remove(0);
                 n.path_goal = p.first().copied();

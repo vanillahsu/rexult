@@ -169,7 +169,7 @@ impl MapView {
             .detach();
         }
         let r = &l.renderer;
-        l.map.advance_npcs(4, &|s, f| r.has_frame(s, f));
+        l.map.advance_npcs(4, &l.col, &|s, f| r.has_frame(s, f));
         l.map.assign_furniture(&l.infos, &|s, f| r.has_frame(s, f));
         self.last_key = None;
         self.refresh();

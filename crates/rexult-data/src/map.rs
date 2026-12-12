@@ -138,6 +138,18 @@ pub struct WorldMap {
     pub anim_tick: u32,
     /// 睡覺日程要找的床 shape（Exult `Sleep_schedule`；由 `add_initial_state` 依遊戲設定）。
     pub bed_shapes: Vec<u16>,
+    /// NPC 工作改變了擋路的東西（礦石敲開），碰撞資料要重算。
+    pub reshaped: bool,
+    /// 這一輪想執行「靠近」usecode（事件 0）的 NPC 索引，由 `roam_npcs` 填入、遊戲端取走。
+    pub barkers: Vec<usize>,
+    /// 劇情換過日程的 NPC → 資料檔原本的日程。
+    pub rescheduled: std::collections::BTreeMap<usize, Vec<crate::state::ScheduleEntry>>,
+    /// 聖者暫時不畫（黑月之門開場：還沒從月之門出來）。
+    pub hide_avatar: bool,
+    /// 爐子與鐵砧的尺寸（打鐵時放劍胚用；由 `add_initial_state` 填入）。
+    pub forge_tops: crate::forge::Tops,
+    /// 巡邏路徑標記（看不見）。
+    pub path_marks: Vec<crate::patrol::PathMark>,
     /// 蛋（看不見的觸發物件）。
     pub eggs: Vec<crate::egg::Egg>,
     /// 容器的內容物，鍵為容器的 `(tx, ty, tz, shape)`。
@@ -226,7 +238,7 @@ impl WorldMap {
                 }
             }
         }
-        Ok(Self { chunk_ids, terrains, objects, missing_ifix, npcs: Vec::new(), anim_tick: 0, bed_shapes: Vec::new(), eggs: Vec::new(), contents: Default::default(), books: Default::default() })
+        Ok(Self { chunk_ids, terrains, objects, missing_ifix, npcs: Vec::new(), anim_tick: 0, bed_shapes: Vec::new(), reshaped: false, barkers: Vec::new(), forge_tops: Default::default(), hide_avatar: false, rescheduled: Default::default(), path_marks: Vec::new(), eggs: Vec::new(), contents: Default::default(), books: Default::default() })
     }
 
     pub fn tile(&self, tx: usize, ty: usize) -> Option<TileRef> {

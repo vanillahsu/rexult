@@ -25,6 +25,8 @@ pub mod spells;
 pub mod paperdoll;
 pub mod shape;
 pub mod monsters;
+pub mod patrol;
+pub mod forge;
 pub mod save;
 pub mod script;
 pub mod state;

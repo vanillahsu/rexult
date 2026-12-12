@@ -35,7 +35,7 @@ fn reachable(l: &Loaded, shape: u16, frame: u8, (x, y, z): (u16, u16, u8)) -> bo
     (y0..=y1)
         .flat_map(|ty| (x0..=x1).map(move |tx| (tx, ty)))
         .filter(|&(tx, ty)| (tx == x0 || tx == x1 || ty == y0 || ty == y1) && tx >= 0 && ty >= 0)
-        .any(|(tx, ty)| l.col.find_path(a.cur, (tx as u16, ty as u16), a.tz as i32, 20_000).is_some())
+        .any(|(tx, ty)| l.col.find_path(a.cur, (tx as u16, ty as u16), a.tz as i32, 4_000).is_some())
 }
 
 impl GameView {
@@ -119,6 +119,7 @@ impl GameView {
                 l.map.apply_poses(&|s, f| r.has_frame(s, f));
                 l.map.sync_npc_objects();
                 l.col = Arc::new(Collision::build(&l.map, &l.infos));
+                l.map.settle_heights(&l.col);
             }
         }
         self.status = format!("時間過了：現在 {:02}:{:02}", self.clock / 60, self.clock % 60).into();

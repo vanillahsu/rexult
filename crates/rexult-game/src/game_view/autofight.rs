@@ -33,7 +33,7 @@ impl GameView {
         self.auto.target = avatar_target(&l.map.npcs, self.auto.target);
         let Some(i) = self.auto.target else { return };
         let (Some(a), Some(t)) = (l.map.npcs.first(), l.map.npcs.get(i)) else { return };
-        let (from, to, z, num) = (a.cur, t.cur, a.tz as i32, t.num);
+        let (from, to, z, to_z, num) = (a.cur, t.cur, a.tz as i32, t.tz as i32, t.num);
         let (from_i, to_i) = ((from.0 as i32, from.1 as i32), (to.0 as i32, to.1 as i32));
         let d = (from_i.0 - to_i.0).abs().max((from_i.1 - to_i.1).abs());
         let closed = &self.closed_doors;
@@ -45,7 +45,7 @@ impl GameView {
             return;
         }
         // 走向目標旁邊：每個 tick 一步，不走進目標那一格。
-        let Some(path) = l.col.find_path(from, to, z, 5_000) else { return };
+        let Some(path) = l.col.find_path_to(from, to, z, to_z, 5_000) else { return };
         let Some(&next) = path.first().filter(|_| path.len() > 1) else { return };
         let idle = self.idle;
         self.step((next.0 as i32 - from_i.0).signum(), (next.1 as i32 - from_i.1).signum(), false, cx);

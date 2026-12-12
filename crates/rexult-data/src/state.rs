@@ -9,6 +9,8 @@
 //! 容器後面緊跟其內容物，以 0/1 結尾。
 
 use crate::flex::Flex;
+use crate::forge::{self, Forge};
+use crate::patrol::{self, PathMark, Patrol};
 use crate::game::GameDir;
 use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE};
 use crate::{fmt_err, Result};
@@ -78,6 +80,8 @@ pub struct Npc {
     pub tx: u16,
     pub ty: u16,
     pub tz: u8,
+    /// `npc.dat` 原本的高度；直接傳送到日程地點時回到這個高度。
+    pub home_z: u8,
     pub usecode: u16,
     /// `iflag2 == 0` 表示此 NPC 在遊戲中停用。
     pub unused: bool,
@@ -112,6 +116,8 @@ pub struct Npc {
     pub items: Vec<Item>,
     /// usecode 改過行程或搬過位置：留在原地，到下一個有項目的時段才回到日程。
     pub held: bool,
+    /// 走動類行程的中心與狀態。
+    pub roam: Option<Roam>,
     /// 目前時段的日程活動類型（抵達後依此擺姿勢）。
     pub action: Option<u8>,
     /// 顯示位置覆寫（睡在床上時對齊床）：tile x、y、lift。
@@ -136,6 +142,7 @@ impl Npc {
         self.path.clear();
         self.path_goal = None;
         self.draw = None;
+        self.roam = None;
     }
 
     /// 聖者與隊友：生命歸零先昏迷。
@@ -167,6 +174,9 @@ pub struct ScheduleEntry {
     pub ty: u16,
 }
 
+/// 被 `remove_npc` 拿掉的 NPC 放在這裡（原版日程資料也用同一格當「不在場」）。
+pub const LIMBO: (i64, i64, i64) = (3066, 3066, 0);
+
 /// 活動類型名稱（Exult `Schedule::Schedule_types`）。
 const SLEEP_FRAME: u8 = 13;
 
@@ -178,6 +188,175 @@ pub fn pose_for(kind: u8) -> Option<u8> {
         28 => Some(15),                 // 傳教
         _ => None,
     }
+}
+
+/// 走動類行程的狀態。
+#[derive(Debug, Clone, Copy)]
+pub struct Roam {
+    center: (u16, u16),
+    /// 開始走動前的日程目的地。
+    home: Option<(u16, u16)>,
+    /// 到定點後還要歇幾個 tick。
+    pause: u8,
+    patrol: Patrol,
+    /// 「走過來講話」已經開過口了。
+    talked: bool,
+    /// 耕作、採礦的目標物。
+    work: Option<(u16, u16)>,
+    /// 已經走到目標旁、正在揮工具。
+    swinging: bool,
+    /// 打鐵的進度。
+    forge: Forge,
+    /// 彎腰（拉風箱、淬火）。
+    bowing: bool,
+    /// 這位農夫催生過幾次作物（Exult 最多四次）。
+    grown: u8,
+}
+
+/// Exult `Farmer_schedule`／`Miner_schedule` 的工作對象：還沒割的作物（423，每 4 格影格一組、第 3 格是割過的）、
+/// 還沒敲成碎屑的礦石（915／916）。
+fn workable(kind: u8, o: &FixedObject) -> bool {
+    match kind {
+        6 => o.shape == 423 && o.frame % 4 != 3,
+        _ => matches!(o.shape, 915 | 916) && o.frame < 3,
+    }
+}
+
+pub(crate) fn chunk_index(x: u16, y: u16) -> usize {
+    (y as usize / 16) * 192 + x as usize / 16
+}
+
+/// Exult `find_closest` 的預設範圍。
+const WORK_RANGE: i32 = 24;
+
+/// `from` 周圍 [`WORK_RANGE`] 格內、符合 `wanted` 的物件位置，近的在前。
+pub(crate) fn nearby(objects: &[Vec<FixedObject>], from: (u16, u16), wanted: impl Fn(&FixedObject) -> bool) -> Vec<(u16, u16)> {
+    let cheb = |a: (u16, u16)| (a.0 as i32 - from.0 as i32).abs().max((a.1 as i32 - from.1 as i32).abs());
+    let chunks = |c: u16| (c as i32 - WORK_RANGE).max(0) / 16..=((c as i32 + WORK_RANGE) / 16).min(191);
+    let mut found: Vec<(u16, u16)> = chunks(from.1)
+        .flat_map(|cy| chunks(from.0).map(move |cx| (cy * 192 + cx) as usize))
+        .filter_map(|i| objects.get(i))
+        .flatten()
+        .filter(|o| wanted(o) && cheb((o.tx, o.ty)) <= WORK_RANGE)
+        .map(|o| (o.tx, o.ty))
+        .collect();
+    found.sort_by_key(|&t| (cheb(t), t));
+    found
+}
+
+/// Exult `Grow_crops`：附近較遠的那一半作物裡，和剛割下的同一組者有 1/4 機會長一級（割過的重新發芽）。
+fn grow_crops(objects: &mut [Vec<FixedObject>], from: (u16, u16), group: u8, rand: &mut dyn FnMut(u32) -> u32) {
+    let crops = nearby(objects, from, |o| o.shape == 423);
+    for &at in crops.iter().skip(crops.len() / 2) {
+        if rand(4) != 0 {
+            continue;
+        }
+        let Some(o) = objects.get_mut(chunk_index(at.0, at.1)).and_then(|l| l.iter_mut().find(|o| (o.tx, o.ty) == at && o.shape == 423)) else { continue };
+        let growth = ((o.frame & 3) + 1) & 3;
+        if o.frame & !3 == group && growth != 3 {
+            o.frame = group | growth;
+        }
+    }
+}
+
+/// 揮完一輪：作物有 1/3 機會割下；礦石有 1/6 機會裂開一級，偶爾露出金塊或寶石。
+fn strike(objects: &mut [Vec<FixedObject>], kind: u8, at: (u16, u16), rand: &mut dyn FnMut(u32) -> u32) -> Struck {
+    let Some(o) = objects.get_mut(chunk_index(at.0, at.1)).and_then(|l| l.iter_mut().find(|o| (o.tx, o.ty) == at && workable(kind, o))) else {
+        return Struck::Done;
+    };
+    if kind == 6 {
+        if rand(3) != 0 {
+            return Struck::Again;
+        }
+        let group = o.frame & !3;
+        o.frame |= 3;
+        return Struck::Harvested(group);
+    }
+    if rand(6) != 0 {
+        return Struck::Again;
+    }
+    if rand(4 + 2 * o.frame as u32) == 0 {
+        // 露出值錢的東西：金塊（第 0 級）或寶石。
+        (o.shape, o.frame) = if o.frame == 0 { (645, rand(2) as u8) } else { (760, rand(10) as u8) };
+        o.kind = ObjKind::Loose;
+        return Struck::Uncovered;
+    }
+    o.frame += 1;
+    if o.frame >= 3 { Struck::Done } else { Struck::Again }
+}
+
+/// 揮完一輪的結果。
+enum Struck {
+    /// 還沒做完，再揮一輪。
+    Again,
+    Done,
+    /// 割下一株作物（附它的影格組）。
+    Harvested(u8),
+    /// 礦石露出金塊或寶石：擋路的東西變了。
+    Uncovered,
+}
+
+/// 從 `from` 看向 `to` 的面向（影格組：北 0、南 16、西 32、東 48）。
+pub(crate) fn facing_toward(from: (u16, u16), to: (u16, u16)) -> u8 {
+    let (dx, dy) = (to.0 as i32 - from.0 as i32, to.1 as i32 - from.1 as i32);
+    if dy.abs() >= dx.abs() {
+        if dy < 0 { 0 } else { 16 }
+    } else if dx > 0 {
+        48
+    } else {
+        32
+    }
+}
+
+/// Exult `try_proximity_usecode`：做某些行程時，偶爾執行自己的「靠近」usecode。回傳 `1/n` 的 `n`。
+fn proximity_odds(kind: u8) -> Option<u32> {
+    match kind {
+        4 => Some(8),   // 跳舞
+        7 => Some(4),   // 顧店：最常開口
+        9 => Some(12),  // 跟隨
+        11 => Some(12), // 閒逛
+        18 => Some(8),  // 烘焙
+        19 => Some(12), // 縫紉
+        _ => None,
+    }
+}
+
+/// 照著路徑逐格走，每一格（含終點）都站得住。`find_path` 允許踏進被擋的終點（坐椅子用），
+/// 隨意走動時不要停在那種地方。
+pub(crate) fn walkable(col: &crate::walk::Collision, z: u8, path: &[(u16, u16)]) -> bool {
+    path.iter().try_fold(z as i32, |z, &(x, y)| col.lift_at(x as i32, y as i32, z, 3)).is_some()
+}
+
+/// 踱步：沿一個軸走到底（最多 16 格），下次往回走。
+fn pace(n: &mut Npc, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>, horizontal: bool) {
+    // 影格組起點：北 0、南 16、西 32、東 48。
+    let forward = if horizontal { if n.facing == 48 { -1 } else { 1 } } else if n.facing == 16 { -1 } else { 1 };
+    let mut path = Vec::new();
+    let (mut x, mut y) = (n.cur.0 as i32, n.cur.1 as i32);
+    let mut z = n.tz as i32;
+    for _ in 0..16 {
+        let (nx, ny) = if horizontal { (x + forward, y) } else { (x, y + forward) };
+        let Some(nz) = col.lift_at(nx, ny, z, 3) else { break };
+        if closed.contains(&(nx.max(0) as u16, ny.max(0) as u16)) {
+            break;
+        }
+        z = nz;
+        (x, y) = (nx, ny);
+        path.push((x as u16, y as u16));
+    }
+    let Some(&end) = path.last() else {
+        // 這個方向走不了，下次換邊。
+        n.facing = match n.facing {
+            48 => 32,
+            32 => 48,
+            16 => 0,
+            _ => 16,
+        };
+        return;
+    };
+    path.reverse();
+    n.path = path;
+    n.path_goal = Some(end);
 }
 
 /// 有動作的日程活動：回傳 `(姿勢序列, 是否轉圈)`。姿勢編號同 Exult `Actor::Frames`
@@ -193,6 +372,7 @@ pub fn anim_for(kind: u8, npc: u8) -> Option<(&'static [u8], bool)> {
         6 | 8 | 13 => Some((SWING, false)), // 耕作、採礦、打鐵
         21 | 18 => Some((&[0, 0, 5, 0], false)), // 實驗室、烘焙：不時伸手
         25 => Some((&[14, 15], false)),     // 兒童遊戲
+        17 => Some((&[14, 14, 15, 15], false)), // 吃草：低頭
         7 => Some((&[0, 0, 0, 5], false)),  // 顧店：偶爾伸手
         _ => None,
     }
@@ -293,6 +473,7 @@ fn read_ireg(
     mut items: Option<&mut Vec<Item>>,
     mut contents: Option<&mut Vec<((u16, u16, u8, u16), Vec<Item>)>>,
     mut books: Option<&mut Vec<((u16, u16, u8, u16), [u8; 9])>>,
+    mut marks: Option<&mut Vec<PathMark>>,
     skipped: &mut usize,
 ) {
     while let Some(entlen) = c.u8() {
@@ -339,6 +520,11 @@ fn read_ireg(
         let class = infos.get(shape).class;
         // 607 = 巡邏路徑標記：Exult 也只在編輯模式才畫，遊戲中看不見也不擋路。
         if shape == 607 && !in_container {
+            if let Some(marks) = marks.as_deref_mut() {
+                let (x, y) = (((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16);
+                let (z, quality) = if testlen == 12 || testlen == 13 { (lift(e[9 + (testlen == 13) as usize]), e[7]) } else if testlen >= 14 { (lift(e[9]), 0) } else { (lift(e[4]), e[5]) };
+                marks.push(PathMark { pos: (x, y, z), num: frame, quality });
+            }
             continue;
         }
         let (tz, children) = if class == 7 {
@@ -367,7 +553,7 @@ fn read_ireg(
         let quantity = carried(class, shape, qbyte);
         let mut kids = Vec::new();
         if children {
-            read_ireg(c, (scx, scy), true, infos, None, None, Some(&mut kids), None, None, skipped);
+            read_ireg(c, (scx, scy), true, infos, None, None, Some(&mut kids), None, None, None, skipped);
         }
         let circles = (shape == 761 && testlen == 18).then(|| {
             let mut c9 = [0u8; 9];
@@ -457,6 +643,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             tx: ((scx + (locx >> 4)) * 16 + (locx & 15)) as u16,
             ty: ((scy + (locy >> 4)) * 16 + (locy & 15)) as u16,
             tz: (usefun >> 12) as u8,
+            home_z: (usefun >> 12) as u8,
             usecode: usefun & 0xfff,
             unused,
             schedule: Vec::new(),
@@ -471,7 +658,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             facing: 16,
             phase: 0,
             wait: 0,
-            follow: false, scripted: false, held: false,
+            follow: false, scripted: false, held: false, roam: None,
             monster: false,
             items: Vec::new(),
             action: None,
@@ -480,7 +667,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
         if iflag1 != 0 && !unused {
             let mut items = Vec::new();
-            read_ireg(&mut c, (scx, scy), true, infos, None, None, Some(&mut items), None, None, skipped);
+            read_ireg(&mut c, (scx, scy), true, infos, None, None, Some(&mut items), None, None, None, skipped);
             if let Some(n) = npcs.last_mut() {
                 n.items = items;
             }
@@ -546,6 +733,12 @@ impl Npc {
         (0..8u8).map(|d| (slot + 8 - d) % 8).find_map(|s| self.schedule.iter().find(|e| e.slot == s))
     }
 
+    /// 這個時段該做的事。沒有日程表的 NPC 沿用目前的行程（`npc.dat` 或 usecode 設的），同 Exult。
+    pub fn kind_at(&self, slot: Option<u8>) -> Option<u8> {
+        let own = (self.schedule.is_empty() && !self.monster && self.num != 0).then_some(self.schedule_type);
+        self.entry_at(slot).map(|e| e.kind).or(own)
+    }
+
     pub fn position_at(&self, slot: Option<u8>) -> (u16, u16) {
         self.entry_at(slot).map_or((self.tx, self.ty), |e| (e.tx, e.ty))
     }
@@ -561,14 +754,20 @@ impl WorldMap {
             crate::game::GameKind::SerpentIsle => vec![696, 1011],
         };
 
+        self.forge_tops = [739, 991].map(|shape| {
+            let (x, y, z) = infos.dims(shape, 0);
+            (x, y, z)
+        });
+
         let mut eggs = Vec::new();
         let mut contents = Vec::new();
         let mut books = Vec::new();
+        let mut marks = Vec::new();
         for sc in 0..144usize {
             let Some(data) = files.get(&format!("u7ireg{sc:02x}")) else { continue };
             let mut out = Vec::new();
             let mut c = Cur { b: data, p: 0 };
-            read_ireg(&mut c, (16 * (sc % 12), 16 * (sc / 12)), false, infos, Some(&mut out), Some(&mut eggs), None, Some(&mut contents), Some(&mut books), &mut rep.skipped_entries);
+            read_ireg(&mut c, (16 * (sc % 12), 16 * (sc / 12)), false, infos, Some(&mut out), Some(&mut eggs), None, Some(&mut contents), Some(&mut books), Some(&mut marks), &mut rep.skipped_entries);
             for o in out {
                 let (cx, cy) = (o.tx as usize / 16, o.ty as usize / 16);
                 if cx < CHUNKS_PER_SIDE && cy < CHUNKS_PER_SIDE {
@@ -579,6 +778,7 @@ impl WorldMap {
         }
 
         self.eggs = eggs;
+        self.path_marks = marks;
         self.contents = contents.into_iter().collect();
         self.books = books.into_iter().collect();
         if files.contains_key("npc.dat") {
@@ -631,12 +831,85 @@ impl WorldMap {
             .max_by_key(|&(_, (z, y, x))| (z, x as u32 + y as u32))
     }
 
+    /// 劇情把 NPC 從場上拿掉：退出隊伍、停在 [`LIMBO`]。蛋孵出的怪物直接消失。
+    pub fn remove_npc(&mut self, i: usize, monster: bool) {
+        let Some(n) = self.npcs.get_mut(i).filter(|n| n.num > 0) else { return };
+        if monster {
+            n.unused = true;
+        } else {
+            n.follow = false;
+            n.schedule_type = 15;
+            n.action = Some(15);
+            n.hold();
+            (n.cur, n.tz) = ((LIMBO.0 as u16, LIMBO.1 as u16), LIMBO.2 as u8);
+        }
+        self.sync_npc_objects();
+    }
+
+    /// 劇情換掉 NPC 的日程表。原本那份留著，讀檔時還原。
+    pub fn reschedule(&mut self, i: usize, entries: Vec<ScheduleEntry>) {
+        let Some(n) = self.npcs.get_mut(i) else { return };
+        let old = std::mem::replace(&mut n.schedule, entries);
+        self.rescheduled.entry(i).or_insert(old);
+    }
+
+    /// 把劇情換過的日程還原成資料檔的。
+    pub fn restore_schedules(&mut self) {
+        for (i, old) in std::mem::take(&mut self.rescheduled) {
+            if let Some(n) = self.npcs.get_mut(i) {
+                n.schedule = old;
+            }
+        }
+    }
+
+    /// 放掉「留在原地」，照 `slot` 時段的日程做事。聖者附近走得到就走過去，否則直接出現在定點。
+    pub fn run_schedule(&mut self, i: usize, slot: u8, col: &crate::walk::Collision) {
+        const NEAR: i32 = 48;
+        let Some(at) = self.npcs.first().map(|a| a.cur) else { return };
+        let Some(n) = self.npcs.get_mut(i).filter(|n| n.num > 0 && !n.follow && !n.monster && !n.unused) else { return };
+        let Some(kind) = n.kind_at(Some(slot)) else { return };
+        let goal = n.position_at(Some(slot));
+        let near = |p: (u16, u16)| (p.0 as i32 - at.0 as i32).abs().max((p.1 as i32 - at.1 as i32).abs()) <= NEAR;
+        n.held = false;
+        n.roam = None;
+        n.draw = None;
+        n.path.clear();
+        n.path_goal = None;
+        n.schedule_type = kind;
+        n.action = Some(kind);
+        if goal != n.cur {
+            match (near(n.cur) || near(goal)).then(|| col.find_path(n.cur, goal, n.tz as i32, 20_000)).flatten() {
+                Some(mut p) => {
+                    p.reverse();
+                    n.path = p;
+                    n.path_goal = Some(goal);
+                }
+                None => (n.cur, n.tz) = (goal, n.home_z),
+            }
+        }
+        self.sync_npc_objects();
+    }
+
+    /// 原地等待的 NPC（`npc.dat` 行程 15）留在 `npc.dat` 的位置：日程表上的座標要到換時段才算數。
+    /// 蛇島開場船上的三位同伴就是這樣。
+    pub fn keep_waiting(&mut self) {
+        const WAIT: u8 = 15;
+        for n in self.npcs.iter_mut().filter(|n| n.num > 0 && !n.unused && !n.monster && n.schedule_type == WAIT) {
+            n.cur = (n.tx, n.ty);
+            n.action = Some(WAIT);
+            n.hold();
+        }
+        self.sync_npc_objects();
+    }
+
     /// 依時段重新擺放所有 NPC（瞬間移到該時段的日程位置）。
     pub fn place_npcs(&mut self, slot: Option<u8>) -> usize {
         for n in &mut self.npcs {
             n.cur = n.position_at(slot);
-            n.action = n.entry_at(slot).map(|e| e.kind);
+            n.tz = n.home_z;
+            n.action = n.kind_at(slot);
             n.held = false;
+            n.roam = None;
             n.draw = None;
             n.path.clear();
             n.path_goal = None;
@@ -644,10 +917,38 @@ impl WorldMap {
         self.sync_npc_objects()
     }
 
+    /// 日程資料沒有高度（Exult 照放在 0），直接放到定點的 NPC 可能卡在物件裡。腳下那格在目前高度站不住時，
+    /// 改到最接近、且能走到旁邊某一格的可站高度；找不到就不動。坐著、睡覺這類行程腳下本來就是家具：
+    /// 只有連周圍一圈都站不住時才調整。
+    pub fn settle_heights(&mut self, col: &crate::walk::Collision) {
+        let mut changed = false;
+        for n in &mut self.npcs {
+            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.monster || n.held || n.draw.is_some() || !n.path.is_empty() || n.path_goal.is_some_and(|g| g != n.cur) {
+                continue;
+            }
+            let (x, y, z) = (n.cur.0 as i32, n.cur.1 as i32, n.tz as i32);
+            if col.lift_at(x, y, z, 3) == Some(z) {
+                continue;
+            }
+            let beside = |h: i32| (-1..=1).any(|dy| (-1..=1).any(|dx| (dx, dy) != (0, 0) && col.lift_at(x + dx, y + dy, h, 3).is_some()));
+            if n.action.and_then(pose_for).is_some() && beside(z) {
+                continue;
+            }
+            if let Some(best) = (0..16).filter(|&h| col.lift_at(x, y, h, 3) == Some(h) && beside(h)).min_by_key(|&h| ((h - z).abs(), h)) {
+                n.tz = best as u8;
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_npc_objects();
+        }
+    }
+
     /// 找出需要（重新）尋路的 NPC：目標與上次不同且尚未到達。呼叫後這些 NPC 先原地等待，
     /// 路徑由 [`Self::apply_path`] 填入（可在背景執行緒計算）。
     pub fn request_paths(&mut self, slot: u8) -> Vec<crate::walk::PathRequest> {
         let mut out = Vec::new();
+        let mut cooled = Vec::new();
         for (idx, n) in self.npcs.iter_mut().enumerate() {
             if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.monster || n.scripted {
                 continue;
@@ -658,17 +959,35 @@ impl WorldMap {
                 }
                 n.held = false;
             }
-            let goal = n.position_at(Some(slot));
-            if n.path_goal == Some(goal) {
+            let kind = n.kind_at(Some(slot));
+            // 沒有日程表就沒有要去的地方（Exult 換時段時不動他們），劇情或追逐把他帶到哪就留在哪。
+            if n.schedule.is_empty() {
+                if n.action != kind {
+                    n.action = kind;
+                    n.roam = None;
+                }
                 continue;
             }
+            let goal = n.position_at(Some(slot));
+            // 走動中的 NPC 目的地一直在變，要比走動前的日程目的地。
+            let current = n.roam.map_or(n.path_goal, |r| r.home);
+            if current == Some(goal) && n.action == kind {
+                continue;
+            }
+            if let Some(roam) = n.roam.filter(|_| n.action == Some(13)) {
+                cooled.push(roam.center);
+            }
+            n.roam = None;
             n.path_goal = Some(goal);
-            n.action = n.entry_at(Some(slot)).map(|e| e.kind);
+            n.action = kind;
             n.draw = None;
             n.path.clear();
             if n.cur != goal {
                 out.push(crate::walk::PathRequest { idx, from: n.cur, goal, z: n.tz as i32 });
             }
+        }
+        for center in cooled {
+            forge::cool(&mut self.objects, center);
         }
         out
     }
@@ -684,13 +1003,16 @@ impl WorldMap {
                 p.reverse();
                 n.path = p;
             }
-            None => n.cur = req.goal,
+            None => {
+                n.cur = req.goal;
+                n.tz = n.home_z;
+            }
         }
     }
 
     /// 每位 NPC 沿已有的路徑走 `steps` 格，並換上走路影格（北／南／西／東各有「站、右腳、站、左腳」循環；
     /// 該 shape 沒有這些影格時維持原影格）。回傳尚未到達目標的人數。
-    pub fn advance_npcs(&mut self, steps: usize, has_frame: &dyn Fn(u16, u8) -> bool) -> usize {
+    pub fn advance_npcs(&mut self, steps: usize, col: &crate::walk::Collision, has_frame: &dyn Fn(u16, u8) -> bool) -> usize {
         self.anim_tick = self.anim_tick.wrapping_add(1);
         let tick = self.anim_tick;
         let mut moving = 0;
@@ -701,6 +1023,11 @@ impl WorldMap {
         }
         for n in &mut self.npcs {
             if n.unused || n.shape == 0 || n.num == 0 || n.scripted {
+                continue;
+            }
+            // 閒逛的步伐只有趕路的一半（Exult `2 * std_delay`）。
+            // 到定點後每個 tick 都要更新，動作影格才會播。
+            if n.roam.is_some() && n.path_goal.is_some_and(|g| g != n.cur) && !matches!(n.action, Some(3 | 9 | 20 | 25 | 29)) && !n.follow && !tick.is_multiple_of(2) {
                 continue;
             }
             if n.follow {
@@ -733,6 +1060,10 @@ impl WorldMap {
                         *c = c.saturating_sub(1);
                     }
                     n.cur = next;
+                    // 上下台階（和尋路用同一套判定；踏上椅子之類被擋的終點時高度不變）。
+                    if let Some(z) = col.lift_at(next.0 as i32, next.1 as i32, n.tz as i32, 3) {
+                        n.tz = z as u8;
+                    }
                     *occupied.entry(next).or_default() += 1;
                 }
             }
@@ -750,10 +1081,314 @@ impl WorldMap {
         moving
     }
 
+    /// 走動類行程（閒逛、顧店、吃草、漫遊、踱步）：到定點後歇一下再挑下一個目的地。
+    /// 只處理 `near` 附近的 NPC（遠處的 Exult 也不活動）。`rand(n)` 回傳 `0..n`。
+    /// NPC 不會開門，所以不走穿過 `closed`（關著的門）的路；`except` 是聖者正要找的人，停下來等。
+    /// 回傳走到聖者身邊、想開口的 NPC（開口後用 [`Self::mark_talked`] 記下）。
+    pub fn roam_npcs(&mut self, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>, near: (u16, u16), except: Option<usize>, rand: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
+        const RANGE: i32 = 48;
+        /// Exult `Talk_schedule`：這麼近就可以開口。
+        const TALK: i32 = 5;
+        let near_z = self.npcs.first().map(|a| a.tz);
+        let mut wants = None;
+        // 只有聖者看得到的範圍才觸發。
+        const EARSHOT: i32 = 10;
+        self.barkers.clear();
+        // 玩遊戲的孩子彼此追逐。
+        let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
+        for (i, n) in self.npcs.iter_mut().enumerate() {
+            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() {
+                continue;
+            }
+            if except == Some(i) {
+                if n.roam.is_some() {
+                    n.path.clear();
+                    n.path_goal = Some(n.cur);
+                }
+                continue;
+            }
+            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 25 | 29)) else {
+                n.roam = None;
+                continue;
+            };
+            if (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs()) > RANGE {
+                continue;
+            }
+            if kind == 3 {
+                let z = near_z.unwrap_or(n.tz);
+                let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
+                let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+                if roam.talked {
+                    continue;
+                }
+                let at = |p: (u16, u16)| (p.0 as i32, p.1 as i32);
+                if d <= TALK && z / 5 == n.tz / 5 && col.clear_line(at(n.cur), at(near), n.tz as i32, &|x, y| closed.contains(&(x as u16, y as u16))) {
+                    wants = wants.or(Some(i));
+                    n.path.clear();
+                    n.path_goal = Some(n.cur);
+                    continue;
+                }
+                if roam.pause > 0 {
+                    roam.pause -= 1;
+                    continue;
+                }
+                roam.pause = 4;
+                // 走向聖者，停在旁邊一格。
+                if let Some(mut p) = col.find_path_to(n.cur, near, n.tz as i32, z as i32, 4_000).filter(|p| p.iter().all(|t| !closed.contains(t))) {
+                    p.pop();
+                    n.path_goal = p.last().copied().or(Some(n.cur));
+                    p.reverse();
+                    n.path = p;
+                }
+                continue;
+            }
+            // 跟著聖者（Exult `Hound_schedule`）與怕生（`Shy_schedule`）：隨聖者的位置反應，不等走完。
+            if matches!(kind, 9 | 20) {
+                // 還在趕往日程地點、聖者又沒近到要理會時，不要插手（插手會讓背景算好的路徑作廢）。
+                let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
+                let transit = n.roam.is_none() && n.path_goal.is_some_and(|g| g != n.cur);
+                if transit && d > if kind == 9 { 20 } else { 10 } {
+                    continue;
+                }
+                let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+                if roam.pause > 0 {
+                    roam.pause -= 1;
+                    continue;
+                }
+                let open = |p: &[(u16, u16)]| p.iter().all(|t| !closed.contains(t));
+                let path = if kind == 9 {
+                    roam.pause = 2 + rand(3) as u8;
+                    if d <= EARSHOT && proximity_odds(kind).is_some_and(|o| rand(o) + 1 == o) {
+                        self.barkers.push(i);
+                        roam.pause = 30 + rand(20) as u8;
+                        continue;
+                    }
+                    if d < 3 {
+                        n.facing = facing_toward(n.cur, near);
+                        n.path.clear();
+                        n.path_goal = Some(n.cur);
+                        continue;
+                    }
+                    if d > 20 {
+                        continue;
+                    }
+                    let z = near_z.unwrap_or(n.tz) as i32;
+                    col.find_path_to(n.cur, near, n.tz as i32, z, 4_000).map(|mut p| {
+                        // 停在離聖者一兩格的地方。
+                        p.truncate(p.len().saturating_sub(1 + rand(2) as usize));
+                        p
+                    })
+                } else if d > 10 {
+                    roam.pause = 4 + rand(5) as u8;
+                    if rand(3) != 0 {
+                        continue;
+                    }
+                    let mut step = |v: u16| (v as i32 - 3 + rand(6) as i32).clamp(0, 3071);
+                    let (x, y) = (step(n.cur.0), step(n.cur.1));
+                    col.find_path(n.cur, (x as u16, y as u16), n.tz as i32, 500).filter(|p| walkable(col, n.tz, p))
+                } else {
+                    roam.pause = 1;
+                    // 往反方向躲，靠得越近躲得越遠；被擋住就試短一點或只沿一個軸。
+                    let (dx, dy) = (n.cur.0 as i32 - near.0 as i32, n.cur.1 as i32 - near.1 as i32);
+                    let factor = match d {
+                        0..2 => 9,
+                        2..4 => 4,
+                        4..7 => 2,
+                        _ => 1,
+                    };
+                    let (fx, fy) = (dx * factor, dy * factor);
+                    [(fx, fy), (dx, dy), (fx, 0), (0, fy)].into_iter().filter(|&v| v != (0, 0)).find_map(|(ox, oy)| {
+                        let (x, y) = ((n.cur.0 as i32 + ox.clamp(-12, 12)).clamp(0, 3071), (n.cur.1 as i32 + oy.clamp(-12, 12)).clamp(0, 3071));
+                        col.find_path(n.cur, (x as u16, y as u16), n.tz as i32, 1_000).filter(|p| open(p) && walkable(col, n.tz, p))
+                    })
+                };
+                if let Some(mut p) = path.filter(|p| !p.is_empty() && open(p)) {
+                    n.path_goal = p.last().copied();
+                    p.reverse();
+                    n.path = p;
+                }
+                continue;
+            }
+            // 還在路上。
+            if n.path_goal.is_some_and(|g| g != n.cur) && !n.path.is_empty() {
+                continue;
+            }
+            // 趕往日程地點途中（路徑在背景計算）不要插手。
+            if n.roam.is_none() && n.path_goal.is_some_and(|g| g != n.cur) {
+                continue;
+            }
+            let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+            if roam.pause > 0 {
+                roam.pause -= 1;
+                continue;
+            }
+            let center = roam.center;
+            if (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs()) <= EARSHOT && proximity_odds(kind).is_some_and(|o| rand(o) + 1 == o) {
+                self.barkers.push(i);
+                // 講完停一陣子，免得一直重複（tick 為 0.2 秒）。
+                roam.pause = 30 + rand(20) as u8;
+                continue;
+            }
+            if kind == 13 {
+                let mut progress = roam.forge;
+                // 器具不齊就原地揮鎚。
+                let tick = forge::step(n, &mut progress, center, &mut self.objects, col, closed, self.forge_tops).unwrap_or(forge::Tick { pause: 8, swinging: true, bowing: false });
+                if let Some(roam) = &mut n.roam {
+                    (roam.forge, roam.pause, roam.swinging, roam.bowing) = (progress, tick.pause, tick.swinging, tick.bowing);
+                }
+                continue;
+            }
+            // 烘焙、縫紉只在原地做事。
+            if matches!(kind, 18 | 19) {
+                roam.pause = 4 + rand(4) as u8;
+                continue;
+            }
+            // 吃草的走到定點後，多半先低頭吃一陣子再換地方。
+            if kind == 17 {
+                if !roam.swinging && rand(4) != 0 {
+                    (roam.swinging, roam.pause) = (true, 6 + rand(10) as u8);
+                    continue;
+                }
+                roam.swinging = false;
+            }
+            if matches!(kind, 6 | 8) {
+                let cheb = |a: (u16, u16), b: (u16, u16)| (a.0 as i32 - b.0 as i32).abs().max((a.1 as i32 - b.1 as i32).abs());
+                if let Some(at) = roam.work {
+                    if cheb(n.cur, at) <= 2 {
+                        if roam.swinging {
+                            let struck = strike(&mut self.objects, kind, at, rand);
+                            self.reshaped |= matches!(struck, Struck::Uncovered);
+                            if let Struck::Harvested(group) = struck {
+                                if roam.grown < 4 && rand(2) == 0 {
+                                    grow_crops(&mut self.objects, n.cur, group, rand);
+                                    roam.grown += 1;
+                                }
+                            }
+                            if !matches!(struck, Struck::Again) {
+                                (roam.work, roam.swinging, roam.pause) = (None, false, 2 + rand(6) as u8);
+                                continue;
+                            }
+                        }
+                        n.facing = facing_toward(n.cur, at);
+                        (roam.swinging, roam.pause) = (true, 4);
+                        continue;
+                    }
+                    (roam.work, roam.swinging) = (None, false);
+                }
+                // 找下一個目標；偶爾（或附近沒得做時）走動一下。
+                let targets = nearby(&self.objects, n.cur, |o| workable(kind, o));
+                if !targets.is_empty() && rand(5) != 0 {
+                    let to = targets[rand(targets.len().min(3) as u32) as usize];
+                    if let Some(mut p) = col.find_path(n.cur, to, n.tz as i32, 2_000) {
+                        p.pop(); // 停在目標旁邊
+                        let end = p.last().copied().unwrap_or(n.cur);
+                        if cheb(end, to) <= 2 && p.iter().all(|t| !closed.contains(t)) {
+                            p.reverse();
+                            n.path = p;
+                            n.path_goal = Some(end);
+                            roam.work = Some(to);
+                            continue;
+                        }
+                    }
+                }
+            }
+            if kind == 29 && !roam.patrol.lost {
+                let mut progress = roam.patrol;
+                let (pause, paced) = patrol::step(n, &mut progress, col, &self.path_marks, rand);
+                if std::mem::take(&mut progress.usecode) {
+                    self.barkers.push(i);
+                }
+                if let Some(roam) = &mut n.roam {
+                    (roam.pause, roam.patrol) = (pause, progress);
+                }
+                if let Some(horizontal) = paced {
+                    pace(n, col, closed, horizontal);
+                }
+                continue;
+            }
+            roam.pause = match kind {
+                // 跳舞：到定點後多跳一會（動作由 `anim_for` 播）。
+                4 => 6 + rand(6) as u8,
+                25 => 1 + rand(3) as u8,
+                _ => 2 + rand(8) as u8,
+            };
+            if kind == 25 {
+                // Exult `Kid_games_schedule`：挑 16 格內的另一個孩子追過去。
+                let others: Vec<(u16, u16)> = kids.iter().filter(|&&(j, p, z)| j != i && z / 5 == n.tz / 5 && (2..16).contains(&(p.0 as i32 - n.cur.0 as i32).abs().max((p.1 as i32 - n.cur.1 as i32).abs()))).map(|&(_, p, _)| p).collect();
+                let pick = (!others.is_empty()).then(|| rand(others.len() as u32) as usize).and_then(|k| others.get(k).copied());
+                if let Some(mut p) = pick.and_then(|to| col.find_path(n.cur, to, n.tz as i32, 2_000)).filter(|p| p.iter().all(|t| !closed.contains(t))) {
+                    p.pop(); // 停在對方旁邊
+                    if let Some(&end) = p.last() {
+                        p.reverse();
+                        n.path = p;
+                        n.path_goal = Some(end);
+                        continue;
+                    }
+                }
+            }
+            if matches!(kind, 1 | 2) {
+                pace(n, col, closed, kind == 1);
+                continue;
+            }
+            let mut spread = |from: u16, d: i32| (from as i32 - d + rand(2 * d as u32) as i32).clamp(0, 3071);
+            let (x, y) = match kind {
+                // 漫遊：從目前位置走一段（±32），離中心最多 128。
+                12 => {
+                    let x = spread(n.cur.0, 32).clamp(center.0 as i32 - 128, center.0 as i32 + 128);
+                    let y = spread(n.cur.1, 32).clamp(center.1 as i32 - 128, center.1 as i32 + 128);
+                    (x, y)
+                }
+                _ => {
+                    let d = match kind {
+                        4 => 4,
+                        7 => 3,
+                        25 => 10,
+                        _ => 12,
+                    };
+                    (spread(center.0, d), spread(center.1, d))
+                }
+            };
+            let to = (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16);
+            if col.lift_at(x, y, n.tz as i32, 3).is_none() {
+                continue;
+            }
+            // 繞路繞出範圍外的就不去。
+            // 孩子追到中心外面時，下次往回走不受範圍限制。
+            let limit = match kind {
+                12 => 144,
+                4 => 7,
+                25 => i32::MAX,
+                7 => 7,
+                _ => 16,
+            };
+            let inside = |&(px, py): &(u16, u16)| !closed.contains(&(px, py)) && (px as i32 - center.0 as i32).abs().max((py as i32 - center.1 as i32).abs()) <= limit;
+            if let Some(mut p) = col.find_path(n.cur, to, n.tz as i32, 2_000).filter(|p| p.iter().all(inside) && walkable(col, n.tz, p)) {
+                p.reverse();
+                n.path = p;
+                n.path_goal = Some(to);
+            }
+        }
+        wants
+    }
+
+    /// 已經和這位 NPC 講過話了（不論誰先開口）：「走過來講話」到行程再被設定之前不重複。
+    pub fn mark_talked(&mut self, idx: usize) {
+        if let Some(n) = self.npcs.get_mut(idx).filter(|n| n.action == Some(3)) {
+            let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+            roam.talked = true;
+        }
+    }
+
     fn pose_npc(n: &mut Npc, tick: u32, has_frame: &dyn Fn(u16, u8) -> bool) {
         const DIRS: [u8; 4] = [0, 48, 16, 32];
         let Some(kind) = n.action else { return };
-        let f = if let Some((seq, spin)) = anim_for(kind, n.num as u8) {
+        // 耕作、採礦、吃草的只在停下來做事時播動作。
+        let idle = matches!(kind, 6 | 8 | 13 | 17) && n.roam.is_some_and(|r| !r.swinging);
+        let f = if kind == 13 && n.roam.is_some_and(|r| r.bowing) {
+            n.facing + 11
+        } else if idle {
+            n.facing
+        } else if let Some((seq, spin)) = anim_for(kind, n.num as u8) {
             let t = tick as usize + n.num;
             let face = if spin { DIRS[(t / seq.len()) % 4] } else { n.facing };
             face + seq[t % seq.len()]
@@ -790,7 +1425,7 @@ impl WorldMap {
             teleported += p.is_none() as usize;
             self.apply_path(&req, p);
         }
-        (self.advance_npcs(steps, &|_, _| false), teleported)
+        (self.advance_npcs(steps, col, &|_, _| false), teleported)
     }
 
     /// 讓已就位的睡覺 NPC 躺到最近的空床上（Exult `Sleep_schedule`：24 格內、東西向 696／363 朝西，其餘朝北）。
@@ -904,7 +1539,7 @@ impl WorldMap {
         let mut placed = 0;
         for n in &self.npcs {
             // 隱形（旗標 0）的 NPC 不畫；主角本人除外。
-            if n.unused || n.shape == 0 || (n.num != 0 && n.flags & 1 != 0) {
+            if n.unused || n.shape == 0 || (n.num != 0 && n.flags & 1 != 0) || (n.num == 0 && self.hide_avatar) {
                 continue;
             }
             let (tx, ty, tz) = n.display_pos();
@@ -1033,6 +1668,7 @@ impl WorldMap {
             tx: x,
             ty: y,
             tz: z,
+            home_z: z,
             usecode: 0,
             unused: false,
             schedule: Vec::new(),
@@ -1047,7 +1683,7 @@ impl WorldMap {
             facing: 16,
             phase: 0,
             wait: 0,
-            follow: false, scripted: false, held: false,
+            follow: false, scripted: false, held: false, roam: None,
             monster: true,
             items: Vec::new(),
             action: None,

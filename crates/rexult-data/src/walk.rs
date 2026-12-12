@@ -173,22 +173,32 @@ impl Collision {
     }
 
     /// A* 找路（八方向，不穿越斜角）。起點與終點本身即使被擋也允許（坐椅子、躺床）。
+    /// 途中可以照 [`Self::lift_at`] 一階一階上下；終點要和起點在同一層樓。
     /// 最多展開 `budget` 個節點；找不到回傳 `None`。路徑不含起點。
     pub fn find_path(&self, from: (u16, u16), to: (u16, u16), z: i32, budget: usize) -> Option<Vec<(u16, u16)>> {
-        if from == to {
+        self.find_path_to(from, to, z, z, budget)
+    }
+
+    /// 同 [`Self::find_path`]，但終點在 `goal_z` 那一層（經樓梯換樓層）。
+    pub fn find_path_to(&self, from: (u16, u16), to: (u16, u16), z: i32, goal_z: i32, budget: usize) -> Option<Vec<(u16, u16)>> {
+        /// 走一格的代價；換高度多一點，免得為了抄近路爬到矮東西上。
+        const STEP: i32 = 10;
+        const CLIMB: i32 = 3;
+        let floor = goal_z.div_euclid(5);
+        if from == to && z.div_euclid(5) == floor {
             return Some(Vec::new());
         }
-        let h = |p: (i32, i32)| (p.0 - to.0 as i32).abs().max((p.1 - to.1 as i32).abs());
-        let start = (from.0 as i32, from.1 as i32);
+        let h = |p: (i32, i32, i32)| STEP * (p.0 - to.0 as i32).abs().max((p.1 - to.1 as i32).abs());
+        let start = (from.0 as i32, from.1 as i32, z);
         let goal = (to.0 as i32, to.1 as i32);
         let mut open = BinaryHeap::new();
-        let mut g: HashMap<(i32, i32), i32> = HashMap::new();
-        let mut came: HashMap<(i32, i32), (i32, i32)> = HashMap::new();
+        let mut g: HashMap<(i32, i32, i32), i32> = HashMap::new();
+        let mut came: HashMap<(i32, i32, i32), (i32, i32, i32)> = HashMap::new();
         g.insert(start, 0);
         open.push(Reverse((h(start), 0, start)));
         let mut expanded = 0;
         while let Some(Reverse((_, cost, cur))) = open.pop() {
-            if cur == goal {
+            if (cur.0, cur.1) == goal && cur.2.div_euclid(5) == floor {
                 let mut path = vec![(cur.0 as u16, cur.1 as u16)];
                 let mut c = cur;
                 while let Some(&p) = came.get(&c) {
@@ -201,7 +211,7 @@ impl Collision {
                 path.reverse();
                 return Some(path);
             }
-            if cost > g[&cur] {
+            if g.get(&cur).is_some_and(|&best| cost > best) {
                 continue;
             }
             expanded += 1;
@@ -209,14 +219,14 @@ impl Collision {
                 return None;
             }
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
-                let n = (cur.0 + dx, cur.1 + dy);
-                if n != goal && self.blocked(n.0, n.1, z) {
+                let (x, y) = (cur.0 + dx, cur.1 + dy);
+                // 終點被擋著（椅子、床）時維持原高度踏上去。
+                let Some(lift) = self.lift_at(x, y, cur.2, NPC_HEIGHT).or(((x, y) == goal).then_some(cur.2)) else { continue };
+                if dx != 0 && dy != 0 && (self.lift_at(cur.0 + dx, cur.1, cur.2, NPC_HEIGHT).is_none() || self.lift_at(cur.0, cur.1 + dy, cur.2, NPC_HEIGHT).is_none()) {
                     continue;
                 }
-                if dx != 0 && dy != 0 && (self.blocked(cur.0 + dx, cur.1, z) || self.blocked(cur.0, cur.1 + dy, z)) {
-                    continue;
-                }
-                let nc = cost + 1;
+                let n = (x, y, lift);
+                let nc = cost + STEP + if lift == cur.2 { 0 } else { CLIMB };
                 if g.get(&n).is_none_or(|&old| nc < old) {
                     g.insert(n, nc);
                     came.insert(n, cur);
@@ -257,5 +267,32 @@ mod line_tests {
         col.solid.insert((13, 11), vec![(0, 2)]);
         assert!(col.clear_line((10, 10), (16, 13), 0, &open));
         assert!(!col.clear_line((10, 10), (16, 13), 0, &|x, y| (x, y) == (13, 12) || (x, y) == (13, 11)));
+    }
+
+    #[test]
+    fn paths_climb_steps_and_report_floors() {
+        let bits = vec![0u64; (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64)];
+        let mut col = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        // 東邊是一片高 1 的台座（x >= 20）。
+        for x in 20..30u16 {
+            for y in 0..40u16 {
+                col.solid.insert((x, y), vec![(0, 1)]);
+            }
+        }
+        let path = col.find_path((10, 20), (25, 20), 0, 4_000).unwrap();
+        assert_eq!(path.last(), Some(&(25, 20)));
+        // 高 3 的台座一步上不去。
+        for x in 20..30u16 {
+            for y in 0..40u16 {
+                col.solid.insert((x, y), vec![(0, 3)]);
+            }
+        }
+        assert!(col.find_path((10, 20), (25, 20), 0, 4_000).is_none());
+        // 中間加階梯就上得去。
+        col.solid.insert((19, 20), vec![(0, 1)]);
+        col.solid.insert((20, 20), vec![(0, 2)]);
+        assert!(col.find_path((10, 20), (25, 20), 0, 4_000).is_some());
+        // 目標在二樓時，只有走到那一層才算。
+        assert!(col.find_path_to((10, 20), (25, 20), 0, 5, 4_000).is_none());
     }
 }

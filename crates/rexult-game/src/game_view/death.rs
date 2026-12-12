@@ -229,7 +229,28 @@ impl GameView {
             self.pass_time(minutes, cx);
         }
         for (who, to) in std::mem::take(&mut self.moves) {
+            let avatar = who.is_none_or(|n| n == 0);
+            let from = self.data.as_ref().ok().and_then(|l| l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32)));
             self.relocate(who, to);
+            let Some(from) = from.filter(|_| avatar) else { continue };
+            let Ok(l) = &mut self.data else { continue };
+            let Some(at) = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32)) else { continue };
+            // 傳送到遠處：原地的怪物跟著區塊丟掉（Exult 的暫時物件），新地點的蛋啟動。
+            if (at.0 - from.0).abs().max((at.1 - from.1).abs()) > 48 {
+                for n in l.map.npcs.iter_mut().skip(l.base_npcs) {
+                    if (n.cur.0 as i32 - at.0).abs().max((n.cur.1 as i32 - at.1).abs()) > 48 {
+                        n.unused = true;
+                    }
+                }
+                self.hatch_eggs(at, from, cx);
+            }
+        }
+        for npc in std::mem::take(&mut self.runs) {
+            let slot = self.slot;
+            if let Ok(l) = &mut self.data {
+                l.map.run_schedule(npc, slot, &l.col);
+                self.dirty = true;
+            }
         }
         if std::mem::take(&mut self.restart) {
             // Exult 回到標題畫面重新開始；這裡回到這次遊戲剛開始的狀態，不動存檔。

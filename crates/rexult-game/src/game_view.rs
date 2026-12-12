@@ -281,6 +281,26 @@ struct ObjSession {
     inv_item: Option<(u16, u8, u16)>,
     map: Vec<(usize, usize, rexult_data::map::ObjKind)>,
     base: Vec<rexult_data::vm::WorldObj>,
+    /// 由 script 接續呼叫開始的（對話或選目標後才結束也要記得）。
+    chained: bool,
+}
+
+/// 原版的畫面大小（遊戲像素）。
+const SCREEN: (f32, f32) = (320.0, 200.0);
+
+/// 聖者的「不能動」旗標。
+const DONT_MOVE: u32 = 16;
+/// 開場劇情演過了的全域旗標。
+const BG_DID_FIRST_SCENE: usize = 0x3b;
+const SI_DID_FIRST_SCENE: usize = 0x03;
+
+/// 可用區域 `aw`×`ah` 要用的倍率與畫面大小。視野不超過原版的 40×25 格：
+/// 看得更遠會露出原版畫面外的東西（蛇島開場旁邊另一份場景的冰牆）。
+fn viewport(aw: f32, ah: f32) -> (u32, f32, f32) {
+    let scale = ((aw / SCREEN.0).min(ah / SCREEN.1).floor() as u32).clamp(2, 8);
+    let step = (8 * scale) as f32;
+    let fit = |avail: f32, max: f32| (avail.min(max * scale as f32) / step).floor() * step;
+    (scale, fit(aw, SCREEN.0), fit(ah, SCREEN.1))
 }
 
 pub struct GameView {
@@ -313,6 +333,8 @@ pub struct GameView {
     path: Vec<(u16, u16)>,
     /// 走到之後要交談的 NPC。
     pending_talk: Option<usize>,
+    /// 走向交談對象時，對方走開而重新尋路的次數。
+    talk_retries: u8,
     /// 戰鬥模式：雙擊 NPC 改為攻擊。
     combat: bool,
     show_spells: bool,
@@ -402,8 +424,12 @@ pub struct GameView {
     /// usecode 執行期間死掉、復活的 NPC，等物品套回後處理。
     deaths: Vec<usize>,
     revivals: Vec<Revival>,
+    /// 正在執行 script 接續呼叫的 usecode。
+    from_script: bool,
     /// usecode 要求的搬移（`None` 是整隊）。
     moves: Vec<(Option<usize>, (i64, i64, i64))>,
+    /// usecode 要求立刻照日程行動的 NPC。
+    runs: Vec<usize>,
     /// usecode 要求重新開始。
     restart: bool,
     /// 剛開始遊戲時的狀態（重新開始用）。
@@ -437,6 +463,8 @@ impl GameView {
                 renderer.set_xforms(&t);
             }
             map.place_npcs(Some(3));
+            map.keep_waiting();
+            map.settle_heights(&col);
             let r = &renderer;
             map.apply_poses(&|s, f| r.has_frame(s, f));
             // 主角起始影格在 npc.dat 裡是特殊姿勢，改成面向南的站姿。
@@ -519,6 +547,7 @@ impl GameView {
             view_origin: (0, 0),
             path: Vec::new(),
             pending_talk: None,
+            talk_retries: 0,
             right: RightMouse::default(),
             next_step: Instant::now(),
             path_ms: PATH_STEP_MS,
@@ -577,7 +606,9 @@ impl GameView {
             party_busy: Vec::new(),
             deaths: Vec::new(),
             revivals: Vec::new(),
+            from_script: false,
             moves: Vec::new(),
+            runs: Vec::new(),
             restart: false,
             opening: None,
             dying: None,
@@ -717,6 +748,7 @@ impl GameView {
                             for (r, p) in done {
                                 l.map.apply_path(&r, p);
                             }
+                            l.map.settle_heights(&l.col);
                         }
                         cx.notify();
                     })
@@ -747,6 +779,7 @@ impl GameView {
                 }
             }
         }
+        let hidden = !self.is_si && self.frozen(cx);
         let Ok(l) = &mut self.data else { return };
         // 隊伍成員跟著主角：太遠就傳送到身邊，離開 2 格以上就尋路走過去。
         if let Some(&(ax, ay)) = l.map.npcs.first().map(|a| &a.cur) {
@@ -764,7 +797,7 @@ impl GameView {
                 } else if d > 2 {
                     let stale = n.path_goal.is_none_or(|g| (g.0 as i32 - ax as i32).abs().max((g.1 as i32 - ay as i32).abs()) > 1) || n.path.is_empty();
                     if stale {
-                        match col.find_path(n.cur, (ax, ay), n.tz as i32, 20_000) {
+                        match col.find_path_to(n.cur, (ax, ay), n.tz as i32, az as i32, 20_000) {
                             Some(mut p) if p.len() > 1 => {
                                 p.reverse();
                                 p.remove(0); // 不走進主角那一格
@@ -785,15 +818,169 @@ impl GameView {
         }
         let r = &l.renderer;
         let has = |s, f| r.has_frame(s, f);
-        l.map.advance_npcs(1, &has);
+        let mut approaching = None;
+        if let Some(at) = l.map.npcs.first().map(|a| a.cur) {
+            let rng = &mut self.rng;
+            approaching = l.map.roam_npcs(&l.col, &self.closed_doors, at, self.pending_talk, &mut |n| {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 7;
+                *rng ^= *rng << 17;
+                (*rng % n.max(1) as u64) as u32
+            });
+        }
+        l.map.hide_avatar = hidden;
+        l.map.advance_npcs(1, &l.col, &has);
         l.map.assign_furniture(&l.infos, &has);
+        if std::mem::take(&mut l.map.reshaped) {
+            l.col = Arc::new(Collision::build(&l.map, &l.infos));
+        }
         self.dirty = true;
         cx.notify();
+        if let Some(n) = approaching {
+            self.hail(n, cx);
+        }
+        self.proximity(cx);
+    }
+
+    /// NPC 的「靠近」usecode（事件 0）：多半是自言自語，有些會觸發劇情。一次一個，劇情進行中就略過。
+    fn proximity(&mut self, cx: &mut Context<Self>) {
+        if self.talking || self.session.is_some() || self.confirm_quit || self.combat || self.pending_talk.is_some() || self.right.hold().is_some() || self.drag.as_ref().is_some_and(|d| d.active) || self.fade.level() > 0.0 || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless()) || self.avatar_down() {
+            return;
+        }
+        let Ok(l) = &self.data else { return };
+        let Some(&i) = l.map.barkers.first() else { return };
+        let Some(n) = l.map.npcs.get(i).filter(|n| !n.unused && !n.knocked_out()) else { return };
+        // 蛋孵出的怪物沒有 NPC 函式，用外形的。
+        let function = if i >= l.base_npcs { n.shape } else { 0x400 + n.num as u16 };
+        let call = scripts::Call { function, at: (n.cur.0, n.cur.1, n.tz), shape: n.shape, frame: n.frame, event: 0, npc: Some(i) };
+        self.run_call(call, cx);
+    }
+
+    /// 「走過來講話」行程的 NPC 到了：聖者有空就開始對話（Exult `Talk_schedule`）。
+    fn hail(&mut self, n: usize, cx: &mut Context<Self>) {
+        let busy = self.talking
+            || self.session.is_some()
+            || self.confirm_quit
+            || self.combat
+            || self.pending_talk.is_some()
+            || self.right.hold().is_some()
+            || self.drag.as_ref().is_some_and(|d| d.active)
+            || self.fade.level() > 0.0
+            || !self.calls.is_empty()
+            || self.scripts.iter().any(|r| !r.script.endless())
+            || self.avatar_down();
+        if busy {
+            return;
+        }
+        let Ok(l) = &mut self.data else { return };
+        let Some((ax, ay)) = l.map.npcs.first().map(|a| a.cur) else { return };
+        let r = &l.renderer;
+        let Some(npc) = l.map.npcs.get_mut(n) else { return };
+        // 開口前先轉向聖者。
+        let (dx, dy) = (ax as i32 - npc.cur.0 as i32, ay as i32 - npc.cur.1 as i32);
+        npc.facing = if dy.abs() >= dx.abs() {
+            if dy < 0 { 0 } else { 16 }
+        } else if dx > 0 {
+            48
+        } else {
+            32
+        };
+        npc.stand(&|s, f| r.has_frame(s, f));
+        let num = npc.num;
+        l.map.mark_talked(n);
+        l.map.sync_npc_objects();
+        self.path.clear();
+        self.talk_with(num, cx);
+    }
+
+    /// 聖者到了 `to`（從 `from` 來）：依 Exult 的啟動條件處理蛋。開新遊戲時 `from` 給界外座標，
+    /// 讓原地的蛋立刻啟動（Exult `activate_eggs`）。
+    pub(crate) fn hatch_eggs(&mut self, to: (i32, i32, i32), from: (i32, i32), cx: &mut Context<Self>) {
+        let Ok(l) = &mut self.data else { return };
+            // 踏上蛋的範圍：依 Exult 的啟動條件處理（目前實作傳送蛋）。
+        let hour = (self.clock / 60) as i64;
+            let rng = &mut self.rng;
+            let events = l.map.check_eggs(to, from, hour, || {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 7;
+                *rng ^= *rng << 17;
+                (*rng % 100) as u8 + 1
+            });
+            for ev in events {
+                match ev {
+                    rexult_data::state::EggEvent::Teleport(x, y, z) => {
+                        if let Some(a) = l.map.npcs.first_mut() {
+                            a.cur = (x, y);
+                            a.tz = z;
+                        }
+                        self.path.clear();
+                        self.status = format!("傳送到 ({x},{y})").into();
+                    }
+                    rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
+                    rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
+                    rexult_data::state::EggEvent::Weather(w, len) => {
+                        self.weather = (w, len.max(15) as u32);
+                        self.dirty = true;
+                    }
+                    rexult_data::state::EggEvent::Monster { data: (d1, d2, d3), x, y, z } => {
+                        // Exult：data3 > 0 時 shape = data3、frame = data2 低 8 位元；否則 shape = data2 低 10 位元、frame = data2 >> 10。
+                        let (shape, frame) = if d3 > 0 { (d3, (d2 & 0xff) as u8) } else { (d2 & 0x3ff, (d2 >> 10) as u8) };
+                        let (sched, align, cnt) = (d1 >> 8, (d1 & 3) as u8, ((d1 & 0xff) >> 2).clamp(1, 6));
+                        let info = l.monsters.get(&shape).copied().unwrap_or_default();
+                        if shape == 0 || l.map.npcs.len() > 400 {
+                            continue;
+                        }
+                        let mut placed = 0;
+                        let first = l.map.npcs.len();
+                        'ring: for r in 1..=5i32 {
+                            for k in 0..(8 * r) {
+                                let (dx, dy) = match k / (2 * r) {
+                                    0 => (-r + k % (2 * r), -r),
+                                    1 => (r, -r + k % (2 * r)),
+                                    2 => (r - k % (2 * r), r),
+                                    _ => (-r, r - k % (2 * r)),
+                                };
+                                let (px, py) = (x as i32 + dx, y as i32 + dy);
+                                if px < 0 || py < 0 || l.map.npcs.iter().any(|n| !n.unused && n.cur == (px as u16, py as u16)) {
+                                    continue;
+                                }
+                                let Some(nz) = l.col.lift_at(px, py, z as i32, 3) else { continue };
+                                let al = if sched == 0 && info.alignment != 1 { 2 } else if align != 0 { align } else { info.alignment };
+                                monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (px as u16, py as u16, nz.clamp(0, 255) as u8), al, &info);
+                                placed += 1;
+                                if placed >= cnt {
+                                    break 'ring;
+                                }
+                            }
+                        }
+                        // 蛇島開場的劇本替身（shape 811，巡邏行程）要照蛋上寫的走到路徑標記。
+                        // 其他蛋怪的行程還沒照做：敵人走動和追打怎麼並存沒有驗證過。
+                        if self.is_si && shape == 811 && sched == 29 {
+                            let r = &l.renderer;
+                            for n in l.map.npcs.iter_mut().skip(first) {
+                                n.set_activity(sched as u8, &|s, f| r.has_frame(s, f));
+                            }
+                        }
+                        if placed > 0 {
+                            self.status = "有東西出現了！".into();
+                        }
+                    }
+                }
+            }
+        l.map.sync_npc_objects();
+        self.dirty = true;
+        for (fun, pos, shape, frame) in std::mem::take(&mut self.pending_eggs) {
+            self.run_egg(fun, pos, shape, frame, cx);
+        }
     }
 
     /// 主角走一步；`turn_first` 時面向不同只轉身。回傳是否真的移動了。
     fn step(&mut self, dx: i32, dy: i32, turn_first: bool, cx: &mut Context<Self>) -> bool {
         if self.avatar_down() {
+            return false;
+        }
+        if self.frozen(cx) {
+            self.path.clear();
             return false;
         }
         let Ok(l) = &mut self.data else { return false };
@@ -871,73 +1058,12 @@ impl GameView {
         if let Some(nz) = target {
             a.cur = (nx as u16, ny as u16);
             a.tz = nz.clamp(0, 255) as u8;
-            // 踏上蛋的範圍：依 Exult 的啟動條件處理（目前實作傳送蛋）。
-            let hour = (self.clock / 60) as i64;
-            let rng = &mut self.rng;
-            let events = l.map.check_eggs((nx, ny, nz), from, hour, || {
-                *rng ^= *rng << 13;
-                *rng ^= *rng >> 7;
-                *rng ^= *rng << 17;
-                (*rng % 100) as u8 + 1
-            });
-            for ev in events {
-                match ev {
-                    rexult_data::state::EggEvent::Teleport(x, y, z) => {
-                        if let Some(a) = l.map.npcs.first_mut() {
-                            a.cur = (x, y);
-                            a.tz = z;
-                        }
-                        self.path.clear();
-                        self.status = format!("傳送到 ({x},{y})").into();
-                    }
-                    rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
-                    rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
-                    rexult_data::state::EggEvent::Weather(w, len) => {
-                        self.weather = (w, len.max(15) as u32);
-                        self.dirty = true;
-                    }
-                    rexult_data::state::EggEvent::Monster { data: (d1, d2, d3), x, y, z } => {
-                        // Exult：data3 > 0 時 shape = data3、frame = data2 低 8 位元；否則 shape = data2 低 10 位元、frame = data2 >> 10。
-                        let (shape, frame) = if d3 > 0 { (d3, (d2 & 0xff) as u8) } else { (d2 & 0x3ff, (d2 >> 10) as u8) };
-                        let (sched, align, cnt) = (d1 >> 8, (d1 & 3) as u8, ((d1 & 0xff) >> 2).clamp(1, 6));
-                        let info = l.monsters.get(&shape).copied().unwrap_or_default();
-                        if shape == 0 || l.map.npcs.len() > 400 {
-                            continue;
-                        }
-                        let mut placed = 0;
-                        'ring: for r in 1..=5i32 {
-                            for k in 0..(8 * r) {
-                                let (dx, dy) = match k / (2 * r) {
-                                    0 => (-r + k % (2 * r), -r),
-                                    1 => (r, -r + k % (2 * r)),
-                                    2 => (r - k % (2 * r), r),
-                                    _ => (-r, r - k % (2 * r)),
-                                };
-                                let (px, py) = (x as i32 + dx, y as i32 + dy);
-                                if px < 0 || py < 0 || l.map.npcs.iter().any(|n| !n.unused && n.cur == (px as u16, py as u16)) {
-                                    continue;
-                                }
-                                let Some(nz) = l.col.lift_at(px, py, z as i32, 3) else { continue };
-                                let al = if sched == 0 && info.alignment != 1 { 2 } else if align != 0 { align } else { info.alignment };
-                                monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (px as u16, py as u16, nz.clamp(0, 255) as u8), al, &info);
-                                placed += 1;
-                                if placed >= cnt {
-                                    break 'ring;
-                                }
-                            }
-                        }
-                        if placed > 0 {
-                            self.status = "有東西出現了！".into();
-                        }
-                    }
-                }
-            }
+            self.hatch_eggs((nx, ny, nz), from, cx);
         }
-        l.map.sync_npc_objects();
+        if let Ok(l) = &mut self.data {
+            l.map.sync_npc_objects();
+        }
         self.dirty = true;
-        for (fun, pos, shape, frame) in std::mem::take(&mut self.pending_eggs) {
-            self.run_egg(fun, pos, shape, frame, cx);
-        }
         cx.notify();
         moved
     }
@@ -1773,6 +1899,10 @@ impl GameView {
         self.pending_talk = None;
         let Ok(l) = &self.data else { return };
         let npc = l.map.npc_at_pixel(wx, wy);
+        // 劇情定住時只能看名字，不能動手（Exult `double_clicked` 直接返回）。
+        if clicks >= 2 && self.frozen(cx) {
+            return;
+        }
         if let Some(n) = npc {
             if clicks < 2 {
                 self.label_npc(n, cx);
@@ -1821,6 +1951,7 @@ impl GameView {
                     self.talk_with(n, cx);
                 } else if self.walk_to((x, y)) {
                     self.pending_talk = Some(n);
+                    self.talk_retries = 0;
                     self.status = format!("走向 {name}…").into();
                 } else {
                     self.status = format!("走不到 {name}").into();
@@ -2063,7 +2194,7 @@ impl GameView {
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         let hour = (self.clock / 60) as i64;
         let shape = item.shape;
-        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone() });
+        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
         self.talk.update(cx, |t, _| t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts));
@@ -2124,7 +2255,7 @@ impl GameView {
         base.push(WorldObj { shape, frame, quality: if keeps_count { qty.min(255) as u8 } else { item_quality }, pos: (ax as i64, ay as i64, az as i64), removed: false, created: false, placed: false });
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         let hour = (self.clock / 60) as i64;
-        self.session = Some(ObjSession { inv: Some((path, item_idx)), inv_item: Some((shape, frame, qty)), map, base: base.clone() });
+        self.session = Some(ObjSession { inv: Some((path, item_idx)), inv_item: Some((shape, frame, qty)), map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
         self.talk.update(cx, |t, _| t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts));
@@ -2208,6 +2339,27 @@ impl GameView {
         self.set_name(&name, cx);
         self.set_gender(female, cx);
         self.status = format!("歡迎，{name}").into();
+        // 黑月之門的開場劇情還沒演過：聖者先隱形（Exult `bg_dont_render`），Iolo 的蛋看到這個旗標才會開演。
+        if !self.is_si {
+            // 先把世界的狀態交給 VM，旗標才有地方放。
+            self.push_items(cx);
+            self.push_props(cx);
+            self.talk.update(cx, |t, _| {
+                if !t.global_flag(BG_DID_FIRST_SCENE) {
+                    t.set_npc_flag(0, DONT_MOVE);
+                }
+            });
+            // 第一個畫面就不要畫出聖者。
+            let hidden = self.frozen(cx);
+            if let Ok(l) = &mut self.data {
+                l.map.hide_avatar = hidden;
+                l.map.sync_npc_objects();
+            }
+        }
+        // Exult 進遊戲時先啟動聖者腳下的蛋。
+        if let Some(at) = self.data.as_ref().ok().and_then(|l| l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32))) {
+            self.hatch_eggs(at, (-1, -1), cx);
+        }
     }
 
     /// 施法（條件與消耗同 Exult）：等級、法力、藥材都夠才放得出來。
@@ -2291,8 +2443,8 @@ impl GameView {
         // 蛋孵出的怪物不在 VM 的 NPC 清單裡，先登記。
         if let (Some(n), Ok(l)) = (c.npc, &self.data) {
             if let Some(npc) = l.map.npcs.get(n).filter(|_| n >= l.base_npcs) {
-                let (shape, alignment, pos) = (npc.shape, npc.alignment, (npc.cur.0 as i64, npc.cur.1 as i64, npc.tz as i64));
-                self.talk.update(cx, |t, _| t.register_monster(n, shape, alignment, pos));
+                let (shape, alignment, schedule, pos) = (npc.shape, npc.alignment, npc.schedule_type, (npc.cur.0 as i64, npc.cur.1 as i64, npc.tz as i64));
+                self.talk.update(cx, |t, _| t.register_monster(n, shape, alignment, schedule, pos));
             }
         }
         self.run_function(c.function, c.at, c.shape, c.frame, c.event, who, cx);
@@ -2323,7 +2475,7 @@ impl GameView {
         };
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         let hour = (self.clock / 60) as i64;
-        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone() });
+        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
         self.talk.update(cx, |t, _| t.start_object(egg_idx, fun as u32, event, base, &npc_pos, hour, conts));
@@ -2541,7 +2693,7 @@ impl GameView {
         use rexult_data::map::FixedObject;
         let Some(sess) = self.session.take() else {
             // 純對話：沒有物件快照，只有 NPC 的 script。
-            self.queue_scripts(scripts, &[], &[]);
+            self.queue_scripts(scripts, &[], &[], false);
             return;
         };
         if let Some((path, k)) = sess.inv {
@@ -2658,7 +2810,7 @@ impl GameView {
             l.col = Arc::new(Collision::build(&l.map, &l.infos));
         }
         // 物件變更套用完才收 script：對象用世界裡的位置認。
-        self.queue_scripts(scripts, &objs, &sess.map);
+        self.queue_scripts(scripts, &objs, &sess.map, sess.chained);
         self.dirty = true;
         cx.notify();
     }
@@ -3083,7 +3235,21 @@ impl GameView {
         cx.notify();
     }
 
+    /// 開場劇情把聖者定住了（Exult `dont_move` 旗標；黑月之門裡同時代表隱形）。
+    /// 只在開場演完前照做：之後的劇情常靠路徑走完的回呼解除，那些還沒做，照做會永遠動不了。
+    fn frozen(&self, cx: &Context<Self>) -> bool {
+        let done = if self.is_si { SI_DID_FIRST_SCENE } else { BG_DID_FIRST_SCENE };
+        let talk = self.talk.read(cx);
+        talk.npc_flag(0, DONT_MOVE) && !talk.global_flag(done)
+    }
+
     fn save_game(&mut self, cx: &mut Context<Self>) {
+        // 劇情播到一半的狀態（排著的 script、替身）不在存檔裡。
+        if self.frozen(cx) {
+            self.status = "劇情進行中，不能存檔".into();
+            cx.notify();
+            return;
+        }
         if self.dying.is_some() || self.napping.is_some() {
             self.status = "現在不能存檔".into();
             cx.notify();
@@ -3122,6 +3288,7 @@ impl GameView {
         let Some(a) = l.map.npcs.first() else { return None };
         let mut sd = SaveData { clock: self.clock, avatar: (a.cur.0, a.cur.1, a.tz), facing: a.facing, inventory: self.inventory.iter().map(|i| (i.shape, i.frame, i.quantity)).collect(), inventory_tree: Some(self.inventory.clone()), gflags, npc_flags, worn: Some(self.worn.clone()), weather: Some(self.weather), female: self.female, name: l.map.npcs.first().map(|a| a.name.clone()), npc_items: Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| (n.num as u16, n.items.clone())).collect()), monsters: Some(l.map.npcs.iter().skip(l.base_npcs).filter(|n| !n.unused).map(|n| rexult_data::save::SavedMonster { shape: n.shape, frame: n.frame, pos: (n.cur.0, n.cur.1, n.tz), alignment: n.alignment, hp: n.props[3] as i32, items: n.items.clone() }).collect()), ..Default::default() };
         sd.npc_props = Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, n.props)).collect());
+        sd.npc_schedules = Some(l.map.rescheduled.keys().filter_map(|&i| l.map.npcs.get(i).map(|n| (n.num as u16, n.schedule.clone()))).collect());
         sd.npc_places = Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| rexult_data::save::SavedPlace { num: n.num as u16, pos: (n.cur.0, n.cur.1, n.tz), kind: n.action.unwrap_or(n.schedule_type), alignment: n.alignment, held: n.held }).collect());
         sd.capture_world(&l.map);
         Some(sd)
@@ -3151,6 +3318,7 @@ impl GameView {
         self.get_up();
         self.slept.clear();
         self.moves.clear();
+        self.runs.clear();
         self.restart = false;
         // 讀得到存檔才丟掉正在播的 script；NPC 解除控制。
         self.scripts.clear();
@@ -3161,6 +3329,10 @@ impl GameView {
         let Ok(l) = &mut self.data else { return };
         sd.apply_world(&mut l.map);
         l.map.npcs.truncate(l.base_npcs);
+        l.map.restore_schedules();
+        for (num, list) in sd.npc_schedules.iter().flatten() {
+            l.map.reschedule(*num as usize, list.clone());
+        }
         for m in sd.monsters.iter().flatten() {
             let info = l.monsters.get(&m.shape).copied().unwrap_or_default();
             let name = l.names.get(m.shape as usize).map(|n| display_name(n, 1)).unwrap_or_default();
@@ -3193,6 +3365,7 @@ impl GameView {
         l.map.apply_poses(&|s, f| r.has_frame(s, f));
         l.map.sync_npc_objects();
         l.col = Arc::new(Collision::build(&l.map, &l.infos));
+        l.map.settle_heights(&l.col);
         self.closed_doors = l.map.closed_door_tiles(&l.infos);
         self.inventory = sd.inventory_tree.clone().unwrap_or_else(|| sd.inventory.iter().map(|&(s, f, q)| Item::new(s, f, q)).collect());
         match &sd.worn {
@@ -3227,6 +3400,8 @@ impl GameView {
         self.talk.update(cx, |t, _| {
             t.forget_monsters(base);
             t.import_state(&sd.gflags, &sd.npc_flags);
+            // 定身中不能存檔，帶著這個旗標的只有舊版存的檔（當時沒照做）：清掉才走得動。
+            t.clear_npc_flag(0, DONT_MOVE);
         });
         if let Ok(l) = &mut self.data {
             for (i, n) in l.map.npcs.iter_mut().enumerate().take(base).skip(1) {
@@ -3457,8 +3632,13 @@ impl GameView {
         }
         if self.path.is_empty() {
             if let Some(n) = self.pending_talk.take() {
+                let now_at = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(n)).map(|t| t.cur);
                 if self.in_talk_range(n) {
                     self.talk_with(n, cx);
+                } else if self.talk_retries < 3 && now_at.is_some_and(|at| self.walk_to(at)) {
+                    // 對方在路上走開了：改走向現在的位置。
+                    self.talk_retries += 1;
+                    self.pending_talk = Some(n);
                 } else {
                     self.status = "對方已經走遠了".into();
                     cx.notify();
@@ -3485,6 +3665,12 @@ impl GameView {
             cx.notify();
             return;
         }
+        // 玩家先開口也算，免得對方接著又自己找上來講一次。
+        if let Ok(l) = &mut self.data {
+            if let Some(idx) = l.map.npcs.iter().position(|n| n.num == num) {
+                l.map.mark_talked(idx);
+            }
+        }
         let name = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num).map(|n| n.name.clone())).unwrap_or_default();
         let hour = (self.clock / 60) as i64;
         // 對話的 usecode 也看得到周圍物件（治療師要找地上的屍體）。
@@ -3492,7 +3678,7 @@ impl GameView {
         let Some(a) = l.map.npcs.first() else { return };
         let (map, base) = snapshot(&l.map, (a.cur.0 as i32, a.cur.1 as i32));
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
-        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone() });
+        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
         self.talk.update(cx, |t, _| {
@@ -3506,7 +3692,7 @@ impl GameView {
 
     /// 與主角附近最近的 NPC 對話。
     fn talk_nearby(&mut self, cx: &mut Context<Self>) {
-        if self.avatar_down() {
+        if self.avatar_down() || self.frozen(cx) {
             return;
         }
         let Ok(l) = &self.data else { return };
@@ -3652,9 +3838,7 @@ impl Render for GameView {
             // 依視窗大小決定畫面倍率與大小（全螢幕時放大）。
             let vp = window.viewport_size();
             let (aw, ah) = ((f32::from(vp.width) - 26.0).max(480.0), (f32::from(vp.height) - 96.0).max(320.0));
-            let scale = ((aw / 480.0).min(ah / 320.0).floor() as u32).clamp(2, 4);
-            let step = (8 * scale) as f32;
-            let (vw, vh) = ((aw / step).floor() * step, (ah / step).floor() * step);
+            let (scale, vw, vh) = viewport(aw, ah);
             if scale != self.scale || vw != self.view_w || vh != self.view_h {
                 self.scale = scale;
                 self.view_w = vw;
@@ -3751,6 +3935,7 @@ impl Render for GameView {
                     }))
                     .track_focus(&self.focus)
                     .relative()
+                    .mx_auto()
                     .w(px(self.view_w))
                     .h(px(self.view_h))
                     .overflow_hidden()
@@ -4204,3 +4389,18 @@ fn pd_spot(slot: u8) -> Option<i32> {
     })
 }
 
+#[cfg(test)]
+mod viewport_tests {
+    use super::viewport;
+
+    #[test]
+    fn never_shows_more_than_the_original_screen() {
+        for (w, h) in [(480.0, 320.0), (1214.0, 684.0), (1894.0, 984.0), (2534.0, 1344.0), (3000.0, 700.0)] {
+            let (scale, vw, vh) = viewport(w, h);
+            let cell = (8 * scale) as f32;
+            assert!(vw <= w && vh <= h && vw / cell <= 40.0 && vh / cell <= 25.0, "{w}x{h}: {scale} {vw}x{vh}");
+        }
+        // 預設視窗：三倍、剛好原版的 40×25 格。
+        assert_eq!(viewport(1214.0, 684.0), (3, 960.0, 600.0));
+    }
+}

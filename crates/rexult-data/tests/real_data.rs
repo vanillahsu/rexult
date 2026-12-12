@@ -146,6 +146,16 @@ fn schedules_and_initial_state() {
             assert_eq!(n.cur, n.position_at(Some(4)), "{code}: NPC {} 沒到目標", n.num);
         }
         eprintln!("{code}: 走動 {rounds} 步後全數到達，其中 {tele} 人因無路徑或太遠而傳送");
+        // 各時段之間找不到路的數量（尋路能上下台階後黑門 7、蛇島 11）。
+        let (mut routes, mut failed) = (0, 0);
+        for slot in 0..8u8 {
+            m.place_npcs(Some(slot));
+            for r in m.request_paths((slot + 1) % 8) {
+                routes += 1;
+                failed += col.find_path(r.from, r.goal, r.z, 400_000).is_none() as usize;
+            }
+        }
+        assert!(failed * 25 <= routes, "{code}: {routes} 條路線有 {failed} 條找不到");
         // 走路影格：移動中應換成 方向組(0/16/32/48)+{0,1,2}，抵達後回到站姿。
         m.place_npcs(Some(1));
         let mut seen_walk = 0;
@@ -154,16 +164,16 @@ fn schedules_and_initial_state() {
                 let p = col.find_path(r.from, r.goal, r.z, 400_000);
                 m.apply_path(&r, p);
             });
-            m.advance_npcs(1, &|_, _| true);
+            m.advance_npcs(1, &col, &|_, _| true);
             seen_walk = m.npcs.iter().filter(|n| !n.unused && n.phase != 0 && matches!(n.frame % 16, 1 | 2) && n.frame < 64).count().max(seen_walk);
         }
         assert!(seen_walk > 10, "{code}: 沒看到走路影格（{seen_walk}）");
         for _ in 0..5000 {
-            if m.advance_npcs(8, &|_, _| true) == 0 {
+            if m.advance_npcs(8, &col, &|_, _| true) == 0 {
                 break;
             }
         }
-        m.advance_npcs(1, &|_, _| true);
+        m.advance_npcs(1, &col, &|_, _| true);
         assert!(m.npcs.iter().filter(|n| !n.unused && n.shape != 0 && n.path_goal == Some(n.cur)).all(|n| n.phase == 0));
         // 日程動作：午夜時段（0）有人睡覺，睡覺的人姿勢影格為 13+面向。
         m.place_npcs(Some(0));
@@ -180,7 +190,7 @@ fn schedules_and_initial_state() {
         let before: Vec<u8> = m.npcs.iter().map(|n| n.frame).collect();
         let mut changed = std::collections::HashSet::new();
         for _ in 0..6 {
-            m.advance_npcs(0, &|_, _| true);
+            m.advance_npcs(0, &col, &|_, _| true);
             for (n, b) in m.npcs.iter().zip(&before) {
                 if n.frame != *b && n.action.and_then(|k| rexult_data::state::anim_for(k, n.num as u8)).is_some() {
                     changed.insert(n.num);
@@ -1521,10 +1531,10 @@ fn party_fights_in_combat_mode() {
     assert!(downed && m.npcs[1].knocked_out() && !m.npcs[1].unused);
     assert!(m.npcs[1].props[3] <= 0 && !m.npcs[1].is_dying());
     let has = |_, _| true;
-    m.advance_npcs(1, &has);
+    m.advance_npcs(1, &col, &has);
     assert_eq!(m.npcs[1].frame & 15, 13);
     m.npcs[1].props[3] = 1;
-    m.advance_npcs(1, &has);
+    m.advance_npcs(1, &col, &has);
     assert_ne!(m.npcs[1].frame & 15, 13);
 }
 
@@ -1867,5 +1877,532 @@ fn bed_usecode_naps_heals_and_passes_time() {
             assert!(!again.iter().any(|e| matches!(e, Event::AdvanceTime { .. } | Event::Script { .. })), "{again:?}");
         }
         assert!(later(0x623).contains(&Event::Schedule { npc: 0, kind: 31 }), "{game}");
+    }
+}
+
+/// 閒逛、顧店、踱步的 NPC 會在自己的範圍內走動；站立的不動；換時段仍回日程。
+#[test]
+fn loitering_npcs_move_within_their_area() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    m.place_npcs(Some(3));
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    m.settle_heights(&col);
+    let closed = m.closed_door_tiles(&infos);
+    let has = |_: u16, _: u8| true;
+    let mut seed = 7u32;
+    let mut rand = move |n: u32| {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+        (seed >> 16) % n.max(1)
+    };
+    let within = |a: (u16, u16), c: (u16, u16)| (c.0 as i32 - a.0 as i32).abs().max((c.1 as i32 - a.1 as i32).abs()) <= 20;
+    // 觀察點取人最多的地方。
+    let avatar = (1..m.npcs.len()).map(|i| m.npcs[i].cur).max_by_key(|&a| m.npcs.iter().skip(1).filter(|n| !n.unused && within(a, n.cur)).count()).unwrap();
+    let near = |c: (u16, u16)| within(avatar, c);
+    let picked: Vec<usize> = (1..m.npcs.len()).filter(|&i| !m.npcs[i].unused && near(m.npcs[i].cur)).collect();
+    assert!(picked.len() >= 3);
+    for (kind, reach) in [(11u8, 16i32), (7, 7), (4, 7), (25, 48), (1, 32), (10, 0)] {
+        let mut world = WorldMap::load(&g).unwrap();
+        world.add_initial_state(&g, &infos).unwrap();
+        world.place_npcs(Some(3));
+        world.settle_heights(&col);
+        let start: Vec<(u16, u16)> = picked.iter().map(|&i| world.npcs[i].cur).collect();
+        for &i in &picked {
+            world.npcs[i].set_activity(kind, &has);
+        }
+        let mut moved = 0;
+        for _ in 0..400 {
+            world.roam_npcs(&col, &closed, avatar, None, &mut rand);
+            world.advance_npcs(1, &col, &has);
+            assert_heights(&world, &col);
+            for (k, &i) in picked.iter().enumerate() {
+                let c = world.npcs[i].cur;
+                let d = (c.0 as i32 - start[k].0 as i32).abs().max((c.1 as i32 - start[k].1 as i32).abs());
+                moved = moved.max(d);
+                assert!(d <= reach, "kind {kind} npc {i} went {d}");
+            }
+        }
+        assert_eq!(moved > 0, kind != 10, "kind {kind} moved {moved}");
+    }
+    // 換時段：新日程不同就回去；目的地和活動都沒變就繼續走。
+    let slot_of = |n: &rexult_data::state::Npc, s: u8| n.entry_at(Some(s)).map(|e| ((e.tx, e.ty), e.kind));
+    let i = (1..m.npcs.len()).find(|&i| !m.npcs[i].unused && m.npcs[i].schedule.len() > 1 && slot_of(&m.npcs[i], 3).is_some_and(|(_, k)| k == 11 || k == 7)).unwrap();
+    let mut world = WorldMap::load(&g).unwrap();
+    world.add_initial_state(&g, &infos).unwrap();
+    world.place_npcs(Some(3));
+    world.settle_heights(&col);
+    let at = world.npcs[i].cur;
+    for _ in 0..40 {
+        world.roam_npcs(&col, &closed, at, None, &mut rand);
+        world.advance_npcs(1, &col, &has);
+    }
+    assert!(world.npcs[i].roam.is_some());
+    let now = slot_of(&world.npcs[i], 3);
+    if let Some(same) = (4..8u8).find(|&s| slot_of(&world.npcs[i], s) == now) {
+        world.request_paths(same);
+        assert!(world.npcs[i].roam.is_some());
+    }
+    let other = (0..8u8).find(|&s| slot_of(&world.npcs[i], s) != now).unwrap();
+    world.request_paths(other);
+    let (goal, kind) = slot_of(&world.npcs[i], other).unwrap();
+    assert!(world.npcs[i].roam.is_none());
+    assert_eq!((world.npcs[i].path_goal, world.npcs[i].action), (Some(goal), Some(kind)));
+}
+
+/// 巡邏的 NPC 依序走訪路徑標記。
+#[test]
+fn patrolling_npcs_follow_path_marks() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        assert!(m.path_marks.len() > 20, "{game} {}", m.path_marks.len());
+        m.place_npcs(Some(4));
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        m.settle_heights(&col);
+        let closed = Default::default();
+        let has = |_: u16, _: u8| true;
+        let mut seed = 7u32;
+        let mut rand = move |n: u32| {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) % n.max(1)
+        };
+        let guards: Vec<usize> = (1..m.npcs.len()).filter(|&i| !m.npcs[i].unused && m.npcs[i].action == Some(29)).collect();
+        let mut report = Vec::new();
+        for &i in &guards {
+            let mut seen = std::collections::BTreeSet::new();
+            let at = m.npcs[i].cur;
+            let mut moved = false;
+            for _ in 0..600 {
+                moved |= m.npcs[i].cur != at;
+                m.roam_npcs(&col, &closed, at, None, &mut rand);
+                m.advance_npcs(1, &col, &has);
+                assert_heights(&m, &col);
+                let n = &m.npcs[i];
+                seen.extend(m.path_marks.iter().filter(|p| p.pos.2 / 5 == n.tz / 5 && (p.pos.0 as i32 - n.cur.0 as i32).abs().max((p.pos.1 as i32 - n.cur.1 as i32).abs()) < 2).map(|p| p.num));
+            }
+            report.push((i, m.npcs[i].name.clone(), seen.len()));
+            // 每位守衛都要動（走路線或閒逛）。
+            assert!(moved, "{game} {i} {}", m.npcs[i].name);
+        }
+        eprintln!("DIAG {game} patrol {report:?}");
+        let good: &[&str] = if game == "blackgate" { &["Jesse", "Stuart", "Amber", "Trent", "Paul", "Meryl", "Dustin", "Brion"] } else { &["Yelinda", "Password", "Jail_01", "D_Cantra", "Metal_man", "Hench1"] };
+        for name in good {
+            assert!(report.iter().any(|(_, n, seen)| n == name && *seen >= 2), "{game} {name} {report:?}");
+        }
+    }
+}
+
+/// 走在路上的 NPC，高度永遠是腳下那格站得住的高度（和尋路的假設一致）。
+fn assert_heights(m: &rexult_data::map::WorldMap, col: &rexult_data::walk::Collision) {
+    // 原始資料擺放的起點可能本身就被擋著（坐在家具上等），離開前不算。
+    for n in m.npcs.iter().filter(|n| !n.unused && n.shape != 0 && !n.path.is_empty() && n.draw.is_none() && n.cur != (n.tx, n.ty)) {
+        assert_eq!(col.lift_at(n.cur.0 as i32, n.cur.1 as i32, n.tz as i32, 3), Some(n.tz as i32), "{} 在 {:?}", n.name, n.cur);
+    }
+}
+
+/// 「走過來講話」：走到聖者身邊才開口，開過一次就不再重複，行程重設後可以再來。
+#[test]
+fn talk_schedule_approaches_once() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    m.place_npcs(Some(3));
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let closed = m.closed_door_tiles(&infos);
+    let has = |_: u16, _: u8| true;
+    let mut rand = |_: u32| 0;
+    let at = m.npcs[0].cur;
+    let z = m.npcs[0].tz as i32;
+    // 找聖者附近一個走得到、8 格以上的位置放 NPC。
+    let from = (-14i32..=14)
+        .flat_map(|dy| (-14i32..=14).map(move |dx| (dx, dy)))
+        .filter(|(dx, dy)| dx.abs().max(dy.abs()) >= 8)
+        .map(|(dx, dy)| ((at.0 as i32 + dx) as u16, (at.1 as i32 + dy) as u16))
+        .find(|&p| col.lift_at(p.0 as i32, p.1 as i32, z, 3) == Some(z) && col.find_path(p, at, z, 4_000).is_some_and(|path| path.iter().all(|t| !closed.contains(t))))
+        .unwrap();
+    let i = 1;
+    let n = &mut m.npcs[i];
+    (n.cur, n.tz, n.unused) = (from, z as u8, false);
+    n.set_activity(3, &has);
+    let mut wanted = None;
+    for _ in 0..200 {
+        wanted = m.roam_npcs(&col, &closed, at, None, &mut rand).filter(|&w| w == i);
+        if wanted.is_some() {
+            break;
+        }
+        m.advance_npcs(1, &col, &has);
+    }
+    assert_eq!(wanted, Some(i), "從 {from:?} 走到 {:?}", m.npcs[i].cur);
+    let c = m.npcs[i].cur;
+    assert!((c.0 as i32 - at.0 as i32).abs().max((c.1 as i32 - at.1 as i32).abs()) <= 5);
+    m.mark_talked(i);
+    assert_ne!(m.roam_npcs(&col, &closed, at, None, &mut rand), Some(i));
+    m.npcs[i].set_activity(3, &has);
+    assert_eq!(m.roam_npcs(&col, &closed, at, None, &mut rand), Some(i));
+    // 玩家先開口（走動狀態可能還沒建立）也算講過。
+    m.npcs[i].set_activity(3, &has);
+    m.mark_talked(i);
+    assert_eq!(m.roam_npcs(&col, &closed, at, None, &mut rand).filter(|&w| w == i), None);
+}
+
+/// 跳舞的 NPC 停在定點時，動作影格會持續變化。
+#[test]
+fn dancers_keep_animating_between_moves() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    m.place_npcs(Some(3));
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let has = |_: u16, _: u8| true;
+    // 編號 % 3 == 1 的 NPC 是「甩手」兩格交替。
+    let i = 4;
+    m.npcs[i].unused = false;
+    m.npcs[i].set_activity(4, &has);
+    let mut frames = std::collections::BTreeSet::new();
+    let mut rand = |_: u32| 0;
+    let at = m.npcs[i].cur;
+    for _ in 0..20 {
+        m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+        m.advance_npcs(1, &col, &has);
+        let n = &m.npcs[i];
+        if n.path.is_empty() {
+            frames.insert(n.frame % 16);
+        }
+    }
+    assert!(frames.contains(&14) && frames.contains(&15), "{frames:?}");
+}
+
+/// 農夫走到作物旁邊割它；礦工敲礦石，礦石會裂開。
+#[test]
+fn farmers_and_miners_change_what_they_work_on() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let has = |_: u16, _: u8| true;
+    for (kind, shapes) in [(6u8, &[423u16][..]), (8, &[915, 916, 645, 760][..])] {
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        m.place_npcs(Some(2));
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        // 農夫用日程裡的那一位；礦工的日程附近沒有礦，搬到一塊礦石旁邊。
+        let i = m.npcs.iter().position(|n| !n.unused && n.action == Some(6)).unwrap();
+        if kind == 8 {
+            let (ore, spot) = m
+                .objects
+                .iter()
+                .flatten()
+                .filter(|o| matches!(o.shape, 915 | 916) && o.frame < 3)
+                .find_map(|ore| {
+                    (-6i32..=6)
+                        .flat_map(|d| [(d, 3), (d, -3), (3, d), (-3, d)])
+                        .map(|(dx, dy)| ((ore.tx as i32 + dx) as u16, (ore.ty as i32 + dy) as u16))
+                        .find(|&p| col.lift_at(p.0 as i32, p.1 as i32, ore.tz as i32, 3) == Some(ore.tz as i32) && col.find_path(p, (ore.tx, ore.ty), ore.tz as i32, 2_000).is_some())
+                        .map(|p| (*ore, p))
+                })
+                .unwrap();
+            (m.npcs[i].cur, m.npcs[i].tz) = (spot, ore.tz);
+        }
+        m.npcs[i].set_activity(kind, &has);
+        let count = |m: &WorldMap| {
+            let mut v: Vec<(u16, u16, u16, u8)> = m.objects.iter().flatten().filter(|o| shapes.contains(&o.shape)).map(|o| (o.tx, o.ty, o.shape, o.frame)).collect();
+            v.sort_unstable();
+            v
+        };
+        let before = count(&m);
+        let at = m.npcs[i].cur;
+        let mut seed = 0x9e37_79b9_u64;
+        let mut rand = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as u32
+        };
+        // 農夫割過的作物會有一些重新發芽（影格組內從 3 回到 0）。
+        let mut regrown = false;
+        let mut last = count(&m);
+        for tick in 0..3000 {
+            m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+            m.advance_npcs(1, &col, &has);
+            if kind == 6 && tick % 10 == 0 {
+                let now = count(&m);
+                regrown |= last.iter().zip(&now).any(|(a, b)| a.3 % 4 == 3 && b.3 % 4 != 3);
+                last = now;
+            }
+        }
+        assert!(kind != 6 || regrown, "作物沒有長回來");
+        let after = count(&m);
+        let changed = before.iter().filter(|t| !after.contains(t)).count();
+        assert!(changed > 0, "kind {kind}: {} 在 {:?} 沒改變任何東西", m.npcs[i].name, m.npcs[i].cur);
+        eprintln!("kind {kind}: 改變 {changed} 個");
+    }
+}
+
+/// 跟隨的 NPC 走向聖者，怕生的躲開，吃草的停下來低頭。
+#[test]
+fn hounds_follow_shy_npcs_flee_and_grazers_eat() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    m.place_npcs(Some(3));
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let has = |_: u16, _: u8| true;
+    let at = m.npcs[0].cur;
+    let z = m.npcs[0].tz as i32;
+    let dist = |p: (u16, u16)| (p.0 as i32 - at.0 as i32).abs().max((p.1 as i32 - at.1 as i32).abs());
+    // 聖者附近走得到、指定距離的一格。
+    let spot = |lo: i32, hi: i32| {
+        (-hi..=hi)
+            .flat_map(|dy| (-hi..=hi).map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| ((at.0 as i32 + dx) as u16, (at.1 as i32 + dy) as u16))
+            .find(|&p| dist(p) >= lo && col.lift_at(p.0 as i32, p.1 as i32, z, 3) == Some(z) && col.find_path(at, p, z, 4_000).is_some())
+            .unwrap()
+    };
+    let mut seed = 0x2545_f491_u64;
+    let mut rand = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n.max(1) as u64) as u32
+    };
+    let i = 1;
+    let mut run = |m: &mut WorldMap, kind: u8, from: (u16, u16), ticks: usize| {
+        let n = &mut m.npcs[i];
+        (n.cur, n.tz, n.unused) = (from, z as u8, false);
+        n.set_activity(kind, &has);
+        let mut frames = std::collections::BTreeSet::new();
+        for _ in 0..ticks {
+            m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+            m.advance_npcs(1, &col, &has);
+            frames.insert(m.npcs[i].frame % 16);
+        }
+        (m.npcs[i].cur, frames)
+    };
+    let from = spot(8, 12);
+    let (end, _) = run(&mut m, 9, from, 100);
+    assert!(dist(end) <= 3, "跟隨：{from:?} → {end:?}");
+    let from = spot(2, 3);
+    let (end, _) = run(&mut m, 20, from, 60);
+    assert!(dist(end) > dist(from) + 2, "怕生：{from:?} → {end:?}，聖者在 {at:?}");
+    let (_, frames) = run(&mut m, 17, spot(6, 10), 300);
+    assert!(frames.contains(&14) && frames.contains(&15), "吃草：{frames:?}");
+}
+
+/// 怕生的 NPC 換時段後照樣走到日程地點：聖者在附近（但沒近到要躲）不能打斷。
+#[test]
+fn shy_npcs_still_reach_their_schedule_spot() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let has = |_: u16, _: u8| true;
+    let (i, slot) = m
+        .npcs
+        .iter()
+        .enumerate()
+        .find_map(|(i, n)| (!n.unused).then(|| n.schedule.iter().find(|e| e.kind == 20).map(|e| (i, e.slot))).flatten())
+        .unwrap();
+    m.place_npcs(Some((slot + 7) % 8));
+    let reqs = m.request_paths(slot);
+    let req = reqs.iter().find(|r| r.idx == i).expect("換時段要移動");
+    let goal = req.goal;
+    // 聖者在目的地 20 格外：在活動範圍內，但沒近到要躲。
+    let at = (goal.0 + 20, goal.1 + 20);
+    let path = col.find_path(req.from, goal, req.z, 400_000);
+    assert!(path.is_some(), "{} 沒有路", m.npcs[i].name);
+    let mut rand = |_: u32| 0;
+    // 路徑在背景算好之前先跑幾個 tick。
+    for _ in 0..5 {
+        m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+    }
+    m.apply_path(req, path);
+    for _ in 0..1500 {
+        if m.npcs[i].cur == goal {
+            break;
+        }
+        m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+        m.advance_npcs(1, &col, &has);
+    }
+    assert_eq!(m.npcs[i].cur, goal, "{}", m.npcs[i].name);
+}
+
+/// 沒有日程表的 NPC 照 `npc.dat` 的行程：換時段也不變，有日程表的仍照表。
+#[test]
+fn npcs_without_a_schedule_keep_their_own_activity() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let elsi = m.npcs.iter().position(|n| n.name == "Elsi").unwrap();
+    for slot in 0..8 {
+        m.place_npcs(Some(slot));
+        assert_eq!(m.npcs[elsi].action, Some(17));
+        m.request_paths((slot + 1) % 8);
+        assert_eq!(m.npcs[elsi].action, Some(17));
+        for n in m.npcs.iter().filter(|n| !n.schedule.is_empty() && !n.unused && n.shape != 0 && n.num > 0 && !n.follow) {
+            assert_eq!(n.action, n.entry_at(Some((slot + 1) % 8)).map(|e| e.kind), "{}", n.name);
+        }
+    }
+    // 被帶到別處後，換時段不會自己走回 `npc.dat` 的位置。
+    m.npcs[elsi].cur.0 += 30;
+    for slot in 0..8 {
+        assert!(m.request_paths(slot).iter().all(|r| r.idx != elsi));
+    }
+}
+
+/// 日程地點在樓上的 NPC 放到可站的高度；站在家具上的（周圍地面站得住）維持原高度。
+#[test]
+fn schedule_spots_on_other_floors_get_a_standable_height() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let i = m.npcs.iter().position(|n| n.name == "Guard5").unwrap();
+    m.place_npcs(Some(2));
+    let before = m.npcs.iter().map(|n| n.tz).collect::<Vec<_>>();
+    m.settle_heights(&col);
+    assert_eq!(m.npcs[i].tz, 7);
+    let moved: Vec<_> = m.npcs.iter().zip(&before).filter(|(n, b)| n.tz != **b).collect();
+    assert!(!moved.is_empty() && moved.len() <= 10, "只該動到少數人：{}", moved.len());
+    for (n, _) in moved {
+        assert!(n.draw.is_none() && n.action.and_then(rexult_data::state::pose_for).is_none(), "{}", n.name);
+        assert_eq!(col.lift_at(n.cur.0 as i32, n.cur.1 as i32, n.tz as i32, 3), Some(n.tz as i32), "{}", n.name);
+    }
+}
+
+/// 顧店的 NPC 在聖者附近時偶爾要求執行「靠近」usecode；離遠了不會。usecode 本身會講話。
+#[test]
+fn shopkeepers_bark_when_the_avatar_is_near() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::vm::{Event, Stop, Value, Vm};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    m.place_npcs(Some(3));
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let has = |_: u16, _: u8| true;
+    let i = m.npcs.iter().position(|n| !n.unused && n.action == Some(7)).unwrap();
+    let at = m.npcs[i].cur;
+    let mut seed = 0x1234_5678_u64;
+    let mut rand = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n.max(1) as u64) as u32
+    };
+    let mut count = |m: &mut WorldMap, near: (u16, u16)| {
+        let mut c = 0;
+        for _ in 0..600 {
+            m.roam_npcs(&col, &Default::default(), near, None, &mut rand);
+            m.advance_npcs(1, &col, &has);
+            c += usize::from(m.barkers.contains(&i));
+        }
+        c
+    };
+    let near = count(&mut m, at);
+    eprintln!("BARKS {near} / 600");
+    assert!(near > 3, "{}", m.npcs[i].name);
+    let far = (m.npcs[i].cur.0 + 30, m.npcs[i].cur.1);
+    assert_eq!(count(&mut m, far), 0);
+    // 全部 NPC 的事件 0：沒有當掉的，而且確實有人講話。
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    let mut barks = 0;
+    for npc in 1..vm.npcs.len() as i32 {
+        let id = 0x400 + npc as u32;
+        if !vm.has_function(id) {
+            continue;
+        }
+        vm.start(id, Value::Ptr(npc), 0, &[]).unwrap();
+        for _ in 0..50 {
+            if !matches!(vm.run(), Stop::Click) {
+                break;
+            }
+        }
+        barks += vm.drain_events().iter().filter(|e| matches!(e, Event::Bark { .. })).count();
+    }
+    assert!(barks > 100, "{barks}");
+}
+
+/// 鐵匠走完一輪打鐵：劍胚燒紅、移到鐵砧、敲打、淬火；換行程後爐火熄滅。
+#[test]
+fn blacksmiths_work_the_forge() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut base = WorldMap::load(&g).unwrap();
+        base.add_initial_state(&g, &infos).unwrap();
+        let smiths: Vec<(usize, u8)> = base.npcs.iter().enumerate().filter(|(_, n)| !n.unused).filter_map(|(i, n)| n.schedule.iter().find(|e| e.kind == 13).map(|e| (i, e.slot))).collect();
+        assert!(!smiths.is_empty());
+        for (i, slot) in smiths {
+            let mut m = WorldMap::load(&g).unwrap();
+            m.add_initial_state(&g, &infos).unwrap();
+            m.place_npcs(Some(slot));
+            let col = rexult_data::walk::Collision::build(&m, &infos);
+            m.settle_heights(&col);
+            let closed = m.closed_door_tiles(&infos);
+            let has = |_: u16, _: u8| true;
+            let at = m.npcs[i].cur;
+            let mut rand = |n: u32| n.saturating_sub(1) / 2;
+            let shape = |m: &WorldMap, s: u16| m.objects.iter().flatten().filter(|o| o.shape == s && (o.tx as i32 - at.0 as i32).abs().max((o.ty as i32 - at.1 as i32).abs()) <= 24).map(|o| (o.tx, o.ty, o.tz, o.frame)).collect::<Vec<_>>();
+            let (mut hot, mut spots, mut quenched) = (false, std::collections::BTreeSet::new(), 0);
+            let mut was_hot = false;
+            // 爐子和鐵砧的頂面（劍胚要被放上去的高度），以及一開始就在附近的劍胚。
+            let top = |m: &WorldMap, s: u16, h: i32| {
+                let o = m.objects.iter().flatten().filter(|o| o.shape == s).min_by_key(|o| (o.tx as i32 - at.0 as i32).abs().max((o.ty as i32 - at.1 as i32).abs())).unwrap();
+                (o.tx, o.ty, (o.tz as i32 + h) as u8)
+            };
+            let (fire, anvil) = (top(&m, 739, m.forge_tops[0].2), top(&m, 991, m.forge_tops[1].2));
+            let over = |b: (u16, u16, u8), o: (u16, u16, u8)| b.2 == o.2 && b.0.abs_diff(o.0) <= 4 && b.1.abs_diff(o.1) <= 4;
+            let start: Vec<_> = shape(&m, 668).iter().map(|b| (b.0, b.1, b.2)).collect();
+            for _ in 0..800 {
+                m.roam_npcs(&col, &closed, at, None, &mut rand);
+                m.advance_npcs(1, &col, &has);
+                assert_heights(&m, &col);
+                // 附近可能原本就有別的劍胚，看全部。
+                let blanks = shape(&m, 668);
+                for b in blanks.iter().map(|b| (b.0, b.1, b.2)).filter(|b| !start.contains(b)) {
+                    if over(b, fire) {
+                        spots.insert("爐");
+                    }
+                    if over(b, anvil) {
+                        spots.insert("砧");
+                    }
+                }
+                let frame = blanks.iter().map(|b| b.3).max().unwrap_or(0);
+                hot |= frame == 4;
+                was_hot |= frame > 0;
+                if was_hot && frame == 0 {
+                    quenched += 1;
+                    was_hot = false;
+                }
+            }
+            let name = m.npcs[i].name.clone();
+            assert!(hot && spots.len() == 2 && quenched >= 2, "{game} {name} 燒紅 {hot} 位置 {spots:?} 淬火 {quenched}");
+            // 換到別的行程：爐火熄滅。
+            for o in m.objects.iter_mut().flatten().filter(|o| o.shape == 739) {
+                o.frame = 3;
+            }
+            let Some(other) = (0..8).find(|&s| m.npcs[i].entry_at(Some(s)).is_some_and(|e| e.kind != 13)) else { continue };
+            m.request_paths(other);
+            assert!(shape(&m, 739).iter().any(|o| o.3 == 0), "{game} {name}");
+        }
     }
 }

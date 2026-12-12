@@ -256,7 +256,7 @@ impl TalkView {
 
     /// 執行前：把遊戲裡各 NPC 的屬性交給 VM（法術會讀寫生命、法力）。
     /// 讓 usecode 認得蛋孵出的怪物（不在 `npc.dat` 裡），例如牠要施法時。
-    pub fn register_monster(&mut self, num: usize, shape: u16, alignment: u8, pos: (i64, i64, i64)) {
+    pub fn register_monster(&mut self, num: usize, shape: u16, alignment: u8, schedule: u8, pos: (i64, i64, i64)) {
         if let Ok(vm) = &mut self.vm {
             if vm.npcs.len() <= num {
                 vm.npcs.resize_with(num + 1, Default::default);
@@ -264,6 +264,7 @@ impl TalkView {
             if let Some(info) = vm.npcs.get_mut(num) {
                 info.shape = shape as i64;
                 info.alignment = alignment as i64;
+                info.schedule = schedule as i64;
                 info.pos = pos;
             }
         }
@@ -432,6 +433,21 @@ impl TalkView {
         self.surroundings = Some((objs, npc_pos, conts));
     }
 
+    /// usecode 全域旗標。
+    pub fn global_flag(&self, n: usize) -> bool {
+        self.vm.as_ref().is_ok_and(|vm| vm.flag(n))
+    }
+
+    pub fn npc_flag(&self, npc: usize, flag: u32) -> bool {
+        self.vm.as_ref().is_ok_and(|vm| vm.npcs.get(npc).is_some_and(|n| n.flags >> flag & 1 != 0))
+    }
+
+    pub fn clear_npc_flag(&mut self, npc: usize, flag: u32) {
+        if let Some(n) = self.vm.as_mut().ok().and_then(|vm| vm.npcs.get_mut(npc)) {
+            n.flags &= !(1 << flag);
+        }
+    }
+
     pub fn set_npc_flag(&mut self, npc: usize, flag: u32) {
         if let Ok(vm) = &mut self.vm {
             if let Some(n) = vm.npcs.get_mut(npc) {
@@ -533,7 +549,7 @@ impl TalkView {
                     self.faces_on.say(true, &m);
                     self.log.push(Line::Note(m))
                 }
-                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. }) => self.scripts.push(e),
+                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. }) => self.scripts.push(e),
                 // 淡出淡入不等對話結束。
                 Event::Fade { out, cycles } => self.fade = Some((out, cycles)),
             }

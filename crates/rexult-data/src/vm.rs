@@ -260,6 +260,12 @@ pub enum Stop {
 /// 供 UI 呈現的事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// NPC 從世界上拿掉（`remove_npc`）。
+    Remove { npc: usize },
+    /// 換掉 NPC 的日程表（`set_new_schedules`）：`(時段, 活動, x, y)`。
+    Reschedule { npc: usize, entries: Vec<(u8, u8, u16, u16)> },
+    /// 立刻照目前時段的日程行動（`run_schedule`）。
+    RunSchedule { npc: usize },
     /// NPC 說的一段話（已依 `~` 分段）。
     Say(String),
     /// 玩家選擇後，主角說出的話。
@@ -1650,7 +1656,7 @@ impl Vm {
         let cheb = |p: (i64, i64, i64)| (p.0 - center.0).abs().max((p.1 - center.1).abs());
         let mut found: Vec<(i64, Value)> = Vec::new();
         for (i, o) in self.objs.iter().enumerate() {
-            if o.removed || (o.created && !o.placed) || (shape != -359 && o.shape as i64 != shape) {
+            if o.removed || (o.created && !o.placed) || (shape >= 0 && o.shape as i64 != shape) {
                 continue;
             }
             let d = cheb(o.pos);
@@ -1660,7 +1666,7 @@ impl Vm {
         }
         if include_npcs {
             for (n, info) in self.npcs.iter().enumerate() {
-                if info.shape == 0 || (shape != -359 && info.shape != shape) || info.pos == (0, 0, 0) {
+                if info.shape == 0 || (shape >= 0 && info.shape != shape) || info.pos == (0, 0, 0) {
                     continue;
                 }
                 let d = cheb(info.pos);
@@ -1937,6 +1943,34 @@ impl Vm {
                 }
                 Value::Int(1)
             }
+            "remove_npc" => {
+                // Exult：改成等待、從地圖上拿掉（之後 `move_object` 可以放回來）。
+                if let Some(n) = self.npc_of(&p(0)).filter(|&n| n != 0) {
+                    self.npcs[n].schedule = 15;
+                    self.npcs[n].pos = crate::state::LIMBO;
+                    self.events.push(Event::Remove { npc: n });
+                }
+                Value::Undef
+            }
+            "set_new_schedules" => {
+                let Some(n) = self.npc_of(&p(0)) else { return Value::Undef };
+                let list = |v: Value| match v {
+                    Value::Array(a) => a.iter().map(Value::int).collect::<Vec<_>>(),
+                    v => vec![v.int()],
+                };
+                let (times, kinds, at) = (list(p(1)), list(p(2)), list(p(3)));
+                // 第五個參數非 0 時座標是 (x, y, z) 三個一組。
+                let step = if parms.len() > 4 && p(4).int() != 0 { 3 } else { 2 };
+                let entries = times.iter().zip(&kinds).zip(at.chunks(step)).filter(|(_, c)| c.len() == step).map(|((&t, &k), c)| (t.clamp(0, 7) as u8, k.clamp(0, 255) as u8, c[0].clamp(0, 3071) as u16, c[1].clamp(0, 3071) as u16)).collect();
+                self.events.push(Event::Reschedule { npc: n, entries });
+                Value::Undef
+            }
+            "run_schedule" => {
+                if let Some(n) = self.npc_of(&p(0)).filter(|&n| n != 0) {
+                    self.events.push(Event::RunSchedule { npc: n });
+                }
+                Value::Undef
+            }
             "remove_item" => {
                 if let Some(i) = self.obj_of(&p(0)) {
                     self.objs[i].removed = true;
@@ -1968,8 +2002,14 @@ impl Vm {
                 _ => Value::Int(0),
             },
             "give_last_created" => {
-                // 放進 NPC 的背包：世界裡不再出現。
+                // 放進 NPC 或容器：世界裡不再出現。
                 if let Some(i) = self.last_created {
+                    let o = &self.objs[i];
+                    let (shape, frame, quality, gone) = (o.shape as i64, o.frame as i64, o.quality as i64, o.removed);
+                    let owner = self.npc_of(&p(0)).map(Ok).or_else(|| self.obj_of(&p(0)).map(Err));
+                    if let (Some(list), false) = (owner.and_then(|w| self.list_mut_of(w)), gone) {
+                        add_items(list, 1, shape, frame, quality);
+                    }
                     self.objs[i].removed = true;
                 }
                 Value::Int(1)
@@ -2067,7 +2107,13 @@ impl Vm {
             }
             "find_nearby" => {
                 let Some(c) = self.pos_of(&p(0)) else { return Value::Array(vec![]) };
-                Value::Array(self.find_near(c, p(1).int(), p(2).int(), p(3).int() & 0x10 == 0 || p(1).int() == -359))
+                let (shape, mask) = (p(1).int(), p(3).int());
+                let mut found = self.find_near(c, shape, p(2).int(), mask & 0x10 == 0 || shape == -359);
+                // Exult 的遮罩：4 只要 NPC（指定了 shape 時單獨的 4 不算）、8 只要活著的 NPC。
+                if mask & 8 != 0 || (mask & 4 != 0 && (shape <= 0 || mask != 4)) {
+                    found.retain(|v| matches!(v, Value::Ptr(p) if *p < OBJ_BASE));
+                }
+                Value::Array(found)
             }
             "find_nearest" => {
                 let Some(c) = self.pos_of(&p(0)) else { return Value::Int(0) };
@@ -2173,10 +2219,10 @@ impl Vm {
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
             "clear_item_say" | "set_conversation_slot"
-            | "play_sound_effect" | "play_sound_effect2" | "sprite_effect" | "obj_sprite_effect" | "run_schedule" | "set_new_schedules"
+            | "play_sound_effect" | "play_sound_effect2" | "sprite_effect" | "obj_sprite_effect"
             | "revert_schedule" | "approach_avatar" | "set_opponent" | "set_oppressor"
             | "set_path_failure" | "si_path_run_usecode" | "path_run_usecode" | "set_polymorph"
-            | "remove_npc" | "set_time_palette" | "set_light" | "stop_time"
+            | "set_time_palette" | "set_light" | "stop_time"
             | "book_mode" | "call_guards" | "display_area" | "display_map" | "display_runes" | "set_to_attack" | "sit_down" | "view_tile"
             | "wizard_eye" | "set_camera" | "si_display_map" 
             | "apply_damage" | "lightning" | "set_attack_mode" | "attack_object"

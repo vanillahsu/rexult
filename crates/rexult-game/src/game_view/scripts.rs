@@ -27,6 +27,32 @@ impl Running {
     }
 }
 
+/// 一次 usecode 執行要排的 script（`None` 是 `halt_scheduled`）。
+type Batch = Vec<(Target, Option<(Vec<Cell>, u64)>)>;
+
+/// 把一批 script 排進去。
+///
+/// 玩家又讓同一個對象開口時（例如連打鸚鵡），先丟掉它之前還沒講完的台詞：
+/// 這類台詞原版標成 `dont_halt`，一般的取代規則管不到。
+fn enqueue(scripts: &mut Vec<Running>, batch: Batch, chained: bool) {
+    if !chained {
+        let speaking: Vec<Target> = batch.iter().filter(|(_, s)| s.as_ref().is_some_and(|(ops, _)| Script::new(ops.clone()).speech_only())).map(|(t, _)| *t).collect();
+        scripts.retain(|r| !(speaking.contains(&r.target) && r.script.speech_only()));
+    }
+    for (target, start) in batch {
+        let script = start.map(|(ops, delay)| (Script::new(ops), delay));
+        // 沒有 `dont_halt` 的新 script 會取代同一對象上原有的。
+        if script.as_ref().is_none_or(|(s, _)| !s.no_halt) {
+            scripts.retain(|r| r.target != target || r.script.no_halt);
+        }
+        if let Some((script, wait)) = script {
+            if scripts.len() < MAX_SCRIPTS {
+                scripts.push(Running { target, script, wait });
+            }
+        }
+    }
+}
+
 pub(crate) struct Running {
     pub target: Target,
     pub script: Script,
@@ -236,7 +262,9 @@ impl ScriptWorld for World<'_> {
 
 impl GameView {
     /// usecode 執行完後，把排定的 script 收進來。`objs` 是這次快照的最後狀態（沒有快照就是空的）。
-    pub(crate) fn queue_scripts(&mut self, events: Vec<Event>, objs: &[WorldObj], sess: &[(usize, usize, ObjKind)]) {
+    /// `chained`：這批是劇情 script 自己接續呼叫產生的。
+    pub(crate) fn queue_scripts(&mut self, events: Vec<Event>, objs: &[WorldObj], sess: &[(usize, usize, ObjKind)], chained: bool) {
+        let mut batch: Batch = Vec::new();
         for e in events {
             let (target, start) = match e {
                 Event::Kill { npc } => {
@@ -268,6 +296,25 @@ impl GameView {
                             self.dirty = true;
                         }
                     }
+                    continue;
+                }
+                Event::Remove { npc } => {
+                    if let Ok(l) = &mut self.data {
+                        l.map.remove_npc(npc, npc >= l.base_npcs);
+                        self.dirty = true;
+                    }
+                    continue;
+                }
+                Event::Reschedule { npc, entries } => {
+                    if let Ok(l) = &mut self.data {
+                        let entries = entries.into_iter().map(|(slot, kind, tx, ty)| rexult_data::state::ScheduleEntry { slot, kind, tx, ty }).collect();
+                        l.map.reschedule(npc, entries);
+                    }
+                    continue;
+                }
+                Event::RunSchedule { npc } => {
+                    // 等 `move_object` 的搬動做完才照日程走，順序反了會又被定在原地。
+                    self.runs.push(npc);
                     continue;
                 }
                 Event::Alignment { npc, value } => {
@@ -314,27 +361,10 @@ impl GameView {
                     }
                 }
             };
-            match start {
-                Some((ops, delay)) => self.start_script(target, ops, delay),
-                None => self.halt_scripts(target),
-            }
+            batch.push((target, start));
         }
+        enqueue(&mut self.scripts, batch, chained);
         self.mark_scripted();
-    }
-
-    fn start_script(&mut self, target: Target, ops: Vec<Cell>, delay: u64) {
-        let script = Script::new(ops);
-        // 沒有 `dont_halt` 的新 script 會取代同一對象上原有的。
-        if !script.no_halt {
-            self.halt_scripts(target);
-        }
-        if self.scripts.len() < MAX_SCRIPTS {
-            self.scripts.push(Running { target, script, wait: delay });
-        }
-    }
-
-    fn halt_scripts(&mut self, target: Target) {
-        self.scripts.retain(|r| r.target != target || r.script.no_halt);
     }
 
     pub(super) fn mark_scripted(&mut self) {
@@ -351,7 +381,9 @@ impl GameView {
         }
         if !self.calls.is_empty() {
             let c = self.calls.remove(0);
+            self.from_script = true;
             self.run_call(c, cx);
+            self.from_script = false;
             return;
         }
         if self.scripts.is_empty() {
@@ -412,5 +444,47 @@ impl GameView {
         self.calls.append(&mut fx.calls);
         self.mark_scripted();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PARROT: Target = Target::Obj { x: 1, y: 2, z: 0, shape: 675 };
+
+    fn say(target: Target, text: &str, delay: u64) -> (Target, Option<(Vec<Cell>, u64)>) {
+        (target, Some((vec![Cell::Int(0x23), Cell::Int(0x52), Cell::Str(text.into())], delay)))
+    }
+
+    fn four_lines() -> Batch {
+        ["a", "b", "c", "d"].iter().enumerate().map(|(i, t)| say(PARROT, t, 1 + 16 * i as u64)).collect()
+    }
+
+    #[test]
+    fn repeated_use_replaces_pending_speech() {
+        let mut scripts = Vec::new();
+        enqueue(&mut scripts, four_lines(), false);
+        enqueue(&mut scripts, four_lines(), false);
+        assert_eq!(scripts.len(), 4);
+    }
+
+    #[test]
+    fn halt_in_the_same_batch_keeps_new_lines() {
+        let mut scripts = Vec::new();
+        enqueue(&mut scripts, vec![(Target::Npc(3), Some((vec![Cell::Int(0x61)], 1))), say(Target::Npc(4), "舊", 1)], false);
+        enqueue(&mut scripts, vec![(Target::Npc(3), None), say(PARROT, "一", 1), say(PARROT, "二", 2)], false);
+        assert_eq!(scripts.iter().filter(|r| r.target == PARROT).count(), 2);
+    }
+
+    #[test]
+    fn other_scripts_and_chained_calls_are_kept() {
+        let mut scripts = Vec::new();
+        let action = (PARROT, Some((vec![Cell::Int(0x23), Cell::Int(0x61)], 1)));
+        enqueue(&mut scripts, vec![action, say(PARROT, "一", 1)], false);
+        enqueue(&mut scripts, vec![say(PARROT, "二", 1)], true);
+        assert_eq!(scripts.len(), 3);
+        enqueue(&mut scripts, vec![say(PARROT, "三", 1)], false);
+        assert_eq!(scripts.len(), 2);
     }
 }

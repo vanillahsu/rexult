@@ -437,7 +437,7 @@ fn run() -> R<()> {
                         Event::Bark { npc, text } => println!("[#{npc} 說：{text}]"),
                         Event::Message(m) => println!("[訊息：{m}]"),
                         // 終端機沒有世界可以播放。
-                        Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Fade { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } => {}
+                        Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Fade { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } => {}
                     }
                 }
             };

@@ -53,6 +53,23 @@ pub struct Script {
 }
 
 impl Script {
+    /// 剩下的內容是否只有說話（沒有動作、呼叫或等待）。
+    pub fn speech_only(&self) -> bool {
+        let mut rest = self.ops.get(self.ip..).unwrap_or_default();
+        let mut said = false;
+        loop {
+            rest = match rest {
+                [Cell::Int(0x23), tail @ ..] => tail,
+                [Cell::Int(0x52), Cell::Str(_), tail @ ..] => {
+                    said = true;
+                    tail
+                }
+                [] => return said,
+                _ => return false,
+            };
+        }
+    }
+
     pub fn new(ops: Vec<Cell>) -> Self {
         let mut s = Script { ops, ip: 0, no_halt: false, must_finish: false };
         for c in &s.ops {
@@ -383,6 +400,15 @@ mod tests {
         let s = ints(&[0x23, 0x2c, 0x39]);
         assert!(s.no_halt && s.must_finish);
         assert!(!ints(&[0x39, 0x23]).no_halt);
+    }
+
+    #[test]
+    fn recognises_speech_only_scripts() {
+        let say = |ops: Vec<Cell>| Script::new(ops).speech_only();
+        let line = || Cell::Str("@28 East@".into());
+        assert!(say(vec![Cell::Int(0x23), Cell::Int(0x52), line()]));
+        assert!(!say(vec![Cell::Int(0x23)]));
+        assert!(!say(vec![Cell::Int(0x52), line(), Cell::Int(0x55), Cell::Int(0x60e)]));
     }
 
     #[test]
