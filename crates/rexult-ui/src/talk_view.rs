@@ -12,7 +12,7 @@ use rexult_data::flex::Flex;
 use rexult_data::game::GameDir;
 use rexult_data::palette::Palette;
 use rexult_data::shape::parse_shape;
-use rexult_data::vm::{Event, ScriptTarget, Stop, Vm, WorldObj};
+use rexult_data::vm::{NumberAsk, Event, ScriptTarget, Stop, Vm, WorldObj};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -32,6 +32,8 @@ enum State {
     Choice(Vec<String>),
     /// 等玩家在世界裡點目標（遊戲內）。
     Target,
+    /// 等玩家拉數字（範圍、目前值）。
+    Number(NumberAsk, i64),
     Finished(String),
 }
 
@@ -220,7 +222,7 @@ impl TalkView {
 
     /// 對話框是否正在等玩家操作（需要顯示）。
     pub fn active(&self) -> bool {
-        matches!(self.state, State::Click | State::Choice(_) | State::Target)
+        matches!(self.state, State::Click | State::Choice(_) | State::Target | State::Number(..))
     }
 
     pub fn set_female(&mut self, female: bool) {
@@ -325,6 +327,29 @@ impl TalkView {
     /// 執行後的背包；位置與 `set_inventory` 給的相同，數量 0 表示被拿掉。
     pub fn inventory(&self) -> Option<Vec<rexult_data::vm::ItemEntry>> {
         self.vm.as_ref().ok().map(|vm| vm.inv.clone())
+    }
+
+    /// 正在拉數字時：範圍與目前值。
+    pub fn number(&self) -> Option<(NumberAsk, i64)> {
+        match self.state {
+            State::Number(ask, v) => Some((ask, v)),
+            _ => None,
+        }
+    }
+
+    pub fn set_number(&mut self, value: i64) {
+        if let State::Number(ask, v) = &mut self.state {
+            *v = ask.clamp(value);
+        }
+    }
+
+    /// 確定目前的數字，讓劇情繼續。
+    pub fn confirm_number(&mut self) {
+        let State::Number(_, value) = self.state else { return };
+        if let Ok(vm) = &mut self.vm {
+            vm.provide_number(value);
+            self.advance();
+        }
     }
 
     pub fn targeting(&self) -> bool {
@@ -537,7 +562,7 @@ impl TalkView {
                     faces_changed = true;
                 }
                 // 這一輪跑完就沒有對話框了：改成浮在頭上，才看得到。
-                Event::Bark { npc, text } if !matches!(stop, Stop::Click | Stop::Choice) => {
+                Event::Bark { npc, text } if !matches!(stop, Stop::Click | Stop::Choice | Stop::Number(_)) => {
                     self.scripts.push(Vm::say_script(ScriptTarget::Npc(npc.max(0) as usize), text));
                 }
                 Event::Bark { text, .. } => {
@@ -549,7 +574,7 @@ impl TalkView {
                     self.faces_on.say(true, &m);
                     self.log.push(Line::Note(m))
                 }
-                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } | Event::PathRun { .. } | Event::PathFail { .. }) => self.scripts.push(e),
+                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } | Event::PathRun { .. } | Event::PathFail { .. } | Event::Sprite { .. } | Event::Lightning | Event::Quake { .. }) => self.scripts.push(e),
                 // 淡出淡入不等對話結束。
                 Event::Fade { out, cycles } => self.fade = Some((out, cycles)),
             }
@@ -571,6 +596,7 @@ impl TalkView {
             Stop::Click => State::Click,
             Stop::Choice => State::Choice(answers),
             Stop::Target => State::Target,
+            Stop::Number(ask) => State::Number(ask, ask.default),
             Stop::Done(_) => State::Finished("對話結束".into()),
             Stop::Aborted => State::Finished("對話中止（usecode 以 abort 結束）".into()),
             Stop::StepLimit => State::Finished("超過指令上限，疑似無窮迴圈".into()),
@@ -616,6 +642,22 @@ impl TalkView {
                     false
                 }
             }
+            (State::Number(ask, v), "left" | "down" | "right" | "up" | "home" | "end") => {
+                let to = match key {
+                    "left" | "down" => v - ask.step,
+                    "right" | "up" => v + ask.step,
+                    "home" => ask.min,
+                    _ => ask.max,
+                };
+                self.set_number(to);
+                true
+            }
+            (State::Number(..), "enter" | "space") => {
+                self.confirm_number();
+                true
+            }
+            // 原版的拉桿不能取消。
+            (State::Number(..), "escape") => true,
             _ => false,
         };
         if handled {
@@ -717,6 +759,8 @@ impl TalkView {
                     cx.notify();
                 }))
                 .into_any_element(),
+            // 遊戲畫面另外畫原版的拉桿（見 `GameView`）。
+            State::Number(..) => div().child("拉動拉桿選數字，按打勾或 Enter 確定").into_any_element(),
             State::Target => h_flex()
                 .gap_2()
                 .child(div().child("請在畫面上點選目標…"))
@@ -922,6 +966,13 @@ impl Render for TalkView {
                                 t.provide_target(None, None);
                                 cx.notify();
                             })))
+                            .into_any_element(),
+                        State::Number(_, value) => h_flex()
+                            .gap_2()
+                            .child(Button::new("num-less").label("◀").on_click(cx.listener(|t, _, _, cx| { t.key("left", cx); })))
+                            .child(div().child(value.to_string()))
+                            .child(Button::new("num-more").label("▶").on_click(cx.listener(|t, _, _, cx| { t.key("right", cx); })))
+                            .child(Button::new("num-ok").label("確定").on_click(cx.listener(|t, _, _, cx| { t.key("enter", cx); })))
                             .into_any_element(),
                         State::Choice(answers) => h_flex()
                             .gap_2()

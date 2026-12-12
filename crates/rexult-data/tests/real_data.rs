@@ -252,6 +252,7 @@ fn conversations_run_to_completion() {
                 }
                 match vm.run() {
                     Stop::Click => {}
+                    Stop::Number(ask) => vm.provide_number(ask.default),
                     Stop::Choice => {
                         // 優先選 bye，避免無窮對話；每回合輪流選以走過更多分支。
                         let a = vm.answers().to_vec();
@@ -325,6 +326,7 @@ fn translated_dialogue_appears_in_vm() {
         match vm.run() {
             Stop::Choice => break,
             Stop::Click => {}
+            Stop::Number(ask) => vm.provide_number(ask.default),
             other => panic!("非預期的停止：{other:?}"),
         }
         for e in vm.drain_events() {
@@ -370,6 +372,7 @@ fn vm_state_persists_between_conversations() {
             guard += 1;
             match vm.run() {
                 Stop::Click => {}
+                Stop::Number(ask) => vm.provide_number(ask.default),
                 Stop::Choice => {
                     let a = vm.answers().to_vec();
                     let i = a.iter().position(|t| t == "bye").unwrap_or(0);
@@ -627,6 +630,7 @@ fn usecode_eggs_run() {
                 guard += 1;
                 match vm.run() {
                     Stop::Click => {}
+                    Stop::Number(ask) => vm.provide_number(ask.default),
                     Stop::Choice => vm.choose(0).unwrap_or(()),
                     s => break s,
                 }
@@ -713,6 +717,7 @@ fn shape_usecode_runs_on_inventory_items() {
                 guard += 1;
                 match vm.run() {
                     Stop::Click => {}
+                    Stop::Number(ask) => vm.provide_number(ask.default),
                     Stop::Target => vm.provide_target(None, Some((1080, 2215, 0))),
                     Stop::Choice => vm.choose(0).unwrap_or(()),
                     s => break s,
@@ -864,6 +869,7 @@ fn spell_usecode_runs() {
                 guard += 1;
                 match vm.run() {
                     Stop::Click => {}
+                    Stop::Number(ask) => vm.provide_number(ask.default),
                     Stop::Choice => vm.choose(0).unwrap_or(()),
                     Stop::Target => {
                         target += 1;
@@ -1670,6 +1676,7 @@ fn healer_resurrects_a_companion() {
                 vm.choose(i.unwrap()).unwrap();
             }
             Stop::Click => {}
+            Stop::Number(ask) => vm.provide_number(ask.default),
             _ => break,
         }
         revived |= vm.drain_events().iter().any(|e| matches!(e, Event::Resurrect { npc: 1, body: Some((11, 10, 0, _)) }));

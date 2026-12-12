@@ -127,6 +127,8 @@ mod fade;
 mod sleep;
 mod monsters;
 mod scripts;
+mod effects;
+mod slider;
 mod walks;
 
 pub(crate) struct Loaded {
@@ -435,6 +437,10 @@ pub struct GameView {
     runs: Vec<usize>,
     /// 劇情要求走到定點再執行的 usecode。
     walks: Vec<walks::Walk>,
+    /// 播放中的畫面特效，以及閃電、地震還剩幾格。
+    effects: Vec<rexult_data::effects::Sprite>,
+    lightning: u32,
+    quake: u32,
     /// usecode 要求重新開始。
     restart: bool,
     /// 剛開始遊戲時的狀態（重新開始用）。
@@ -466,6 +472,9 @@ impl GameView {
             let mut renderer = MapRenderer::new(&shapes, infos.clone(), pal);
             if let Ok(t) = game.file("XFORM.TBL").map_err(e).and_then(|p| Flex::open(p).map_err(e)) {
                 renderer.set_xforms(&t);
+            }
+            if let Ok(f) = game.file("SPRITES.VGA").map_err(e).and_then(|p| Flex::open(p).map_err(e)) {
+                renderer.set_sprites(&f);
             }
             map.place_npcs(Some(3));
             map.keep_waiting();
@@ -615,6 +624,9 @@ impl GameView {
             moves: Vec::new(),
             runs: Vec::new(),
             walks: Vec::new(),
+            effects: Vec::new(),
+            lightning: 0,
+            quake: 0,
             restart: false,
             opening: None,
             dying: None,
@@ -3331,6 +3343,8 @@ impl GameView {
         self.moves.clear();
         self.runs.clear();
         self.walks.clear();
+        self.effects.clear();
+        (self.lightning, self.quake) = (0, 0);
         self.restart = false;
         // 讀得到存檔才丟掉正在播的 script；NPC 解除控制。
         self.scripts.clear();
@@ -3757,7 +3771,7 @@ impl GameView {
         self.view_origin = (view.tx, view.ty);
         let indoors = view.lift_cutoff != 255;
         self.lift_cutoff = view.lift_cutoff;
-        let mut c = l.renderer.render(&l.map, view);
+        let mut c = l.renderer.render_with(&l.map, view, &self.effects);
         // 日夜色調（Exult 用調色盤變化；這裡直接調亮度與偏藍）。室內不變。
         let m = self.clock as i32; // 分鐘
         let night = if indoors {
@@ -3813,6 +3827,7 @@ impl GameView {
                 }
             }
         }
+        effects::flash_and_shake(&mut c, self.lightning, self.quake, &mut self.rng);
         // 飛行中的箭矢：在起點與終點之間插值，畫一個小亮點與尾巴。
         for &(x0, y0, x1, y1, age) in &self.bolts {
             let t = (age as f32 / 5.0).min(1.0);
@@ -4140,6 +4155,7 @@ impl Render for GameView {
                         )
                     })
                     .children(gumps_ui)
+                    .children(self.slider_ui(cx))
                     .when(self.choosing, |d| {
                         let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {
                             div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))

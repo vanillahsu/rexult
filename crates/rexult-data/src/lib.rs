@@ -15,6 +15,7 @@
 pub mod bodies;
 pub mod combat;
 pub mod dialog;
+pub mod effects;
 pub mod egg;
 pub mod flex;
 pub mod font;

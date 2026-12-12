@@ -249,6 +249,8 @@ pub enum Stop {
     Choice,
     /// 等玩家在世界上點選目標，再呼叫 [`Vm::provide_target`]（`click_on_item`）。
     Target,
+    /// 等玩家用拉桿選一個數字，再呼叫 [`Vm::provide_number`]（`input_numeric_value`）。
+    Number(NumberAsk),
     /// 函式執行完畢（回傳值）。
     Done(Value),
     /// 被 `abort`／`throw` 中止。
@@ -257,9 +259,31 @@ pub enum Stop {
     StepLimit,
 }
 
+/// 拉桿的範圍與起始值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberAsk {
+    pub min: i64,
+    pub max: i64,
+    pub step: i64,
+    pub default: i64,
+}
+
+impl NumberAsk {
+    /// 夾在範圍內。
+    pub fn clamp(&self, v: i64) -> i64 {
+        v.clamp(self.min, self.max.max(self.min))
+    }
+}
+
 /// 供 UI 呈現的事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// `SPRITES.VGA` 特效：掛在 `on`（跟著走）或固定在 `at`。
+    Sprite { sprite: crate::effects::Sprite, on: Option<ScriptTarget> },
+    /// 閃電。
+    Lightning,
+    /// 地震，`len` 是 Exult 的次數（每次 0.1 秒）。
+    Quake { len: i64 },
     /// NPC（0 是主角）走到 `to`，到了就對 `run` 的對象呼叫函式；`always` 表示走不到也呼叫。
     PathRun { npc: usize, to: (i64, i64, i64), run: Option<(u16, ScriptTarget, i64)>, always: bool },
     /// 上一個 `PathRun` 走不到時改呼叫這個。
@@ -459,6 +483,8 @@ pub struct Vm {
     pub day: i64,
     /// 正在等玩家從選單選擇（`select_from_menu`）：`false` = 回傳字串，`true` = 回傳 1 起算的編號。
     menu: Option<bool>,
+    /// 正在等玩家拉數字。
+    awaiting_number: Option<NumberAsk>,
     /// 最近一次 `abort`／`throw`：（函式 id，位移，值）。
     pub last_abort: Option<(u32, usize, Value)>,
     /// 目前載入的世界物件（見 [`WorldObj`]）。
@@ -531,7 +557,7 @@ impl Vm {
             last_created: None,
             timers: HashMap::new(),
             day: 0,
-            menu: None,
+            menu: None, awaiting_number: None,
         }
     }
 
@@ -692,6 +718,16 @@ impl Vm {
             _ => Value::Int(0),
         };
         self.answer_target(r);
+    }
+
+    /// 回覆 [`Stop::Number`]。
+    pub fn provide_number(&mut self, value: i64) {
+        let Some(ask) = self.awaiting_number.take() else { return };
+        let value = ask.clamp(value);
+        self.events.push(Event::AvatarSays(value.to_string()));
+        if let Some(top) = self.stack.last_mut() {
+            *top = Value::Int(value);
+        }
     }
 
     /// 回覆 `click_on_item`：點到第 `npc` 號人物。
@@ -990,6 +1026,9 @@ impl Vm {
             }
             if self.awaiting_target {
                 return Stop::Target;
+            }
+            if let Some(ask) = self.awaiting_number {
+                return Stop::Number(ask);
             }
             if let Some(item) = self.say_queue.pop_front() {
                 if let SayItem::Text(t) = item {
@@ -1490,6 +1529,9 @@ impl Vm {
                 if self.awaiting_target {
                     return Step::Stop(Stop::Target);
                 }
+                if let Some(ask) = self.awaiting_number {
+                    return Step::Stop(Stop::Number(ask));
+                }
                 return Step::Continue;
             }
             0x3e => {
@@ -1976,6 +2018,28 @@ impl Vm {
                 }
                 Value::Undef
             }
+            "sprite_effect" => {
+                // (特效, tx, ty, dx, dy, 影格, 次數)
+                let sprite = crate::effects::Sprite { num: p(0).int().clamp(0, 0xffff) as u16, at: (p(1).int() as i32, p(2).int() as i32, 0), follow: None, off: (0, 0), delta: (p(3).int() as i32, p(4).int() as i32), frame: p(5).int(), reps: p(6).int(), age: 0 };
+                self.events.push(Event::Sprite { sprite, on: None });
+                Value::Undef
+            }
+            "obj_sprite_effect" => {
+                // (對象, 特效, -x 位移, -y 位移, dx, dy, 影格, 次數)
+                if let Some(on) = self.script_target(&p(0)) {
+                    let sprite = crate::effects::Sprite { num: p(1).int().clamp(0, 0xffff) as u16, at: (0, 0, 0), follow: None, off: (-p(2).int() as i32, -p(3).int() as i32), delta: (p(4).int() as i32, p(5).int() as i32), frame: p(6).int(), reps: p(7).int(), age: 0 };
+                    self.events.push(Event::Sprite { sprite, on: Some(on) });
+                }
+                Value::Undef
+            }
+            "lightning" => {
+                self.events.push(Event::Lightning);
+                Value::Undef
+            }
+            "earthquake" => {
+                self.events.push(Event::Quake { len: p(0).int() });
+                Value::Undef
+            }
             "remove_npc" => {
                 // Exult：改成等待、從地圖上拿掉（之後 `move_object` 可以放回來）。
                 if let Some(n) = self.npc_of(&p(0)).filter(|&n| n != 0) {
@@ -2096,6 +2160,12 @@ impl Vm {
                 if let Some(t) = p(0).as_str() {
                     self.events.push(Event::Message(t.to_string()));
                 }
+                Value::Undef
+            }
+            "input_numeric_value" => {
+                // (最小, 最大, 每格, 預設)
+                let ask = NumberAsk { min: p(0).int(), max: p(1).int(), step: p(2).int().max(1), default: p(3).int() };
+                self.awaiting_number = Some(NumberAsk { default: ask.clamp(ask.default), ..ask });
                 Value::Undef
             }
             "select_from_menu" | "select_from_menu2" => {
@@ -2252,15 +2322,15 @@ impl Vm {
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
             "clear_item_say" | "set_conversation_slot"
-            | "play_sound_effect" | "play_sound_effect2" | "sprite_effect" | "obj_sprite_effect"
+            | "play_sound_effect" | "play_sound_effect2"
             | "revert_schedule" | "approach_avatar" | "set_opponent" | "set_oppressor"
             | "set_polymorph"
             | "set_time_palette" | "set_light" | "stop_time"
             | "book_mode" | "call_guards" | "display_area" | "display_map" | "display_runes" | "set_to_attack" | "sit_down" | "view_tile"
             | "wizard_eye" | "set_camera" | "si_display_map" 
-            | "apply_damage" | "lightning" | "set_attack_mode" | "attack_object"
+            | "apply_damage" | "set_attack_mode" | "attack_object"
             | "set_temperature" | "set_orrery" | "start_blocking_speech" | "run_endgame" | "end_conversation"
-            | "close_gumps" | "close_gump" | "earthquake" | "flash_mouse" | "start_speech" | "get_speech_track" => Value::Int(1),
+            | "close_gumps" | "close_gump" | "flash_mouse" | "start_speech" | "get_speech_track" => Value::Int(1),
             "set_weather" => {
                 self.set_weather = Some(p(0).int());
                 Value::Int(1)
@@ -2299,7 +2369,7 @@ impl Vm {
                 let owners = if o == 0 { self.party_owners() } else { self.owners_of(&p(0)) };
                 Value::Int(self.remove_of(&owners, p(o).int(), p(o + 1).int(), p(o + 3).int(), p(o + 2).int()) as i64)
             }
-            "get_barge" | "is_water" | "get_item_weight" | "get_oppressor" | "get_readied" | "input_numeric_value" | "on_barge" => Value::Int(0),
+            "get_barge" | "is_water" | "get_item_weight" | "get_oppressor" | "get_readied" | "on_barge" => Value::Int(0),
             "is_readied" | "get_container" | "get_skin_colour" | "get_temperature" => Value::Int(0),
             "is_not_blocked" => Value::Int(1),
             "roll_to_win" => Value::Int((self.rand(100) < 60) as i64),
@@ -2444,6 +2514,20 @@ mod tests {
         out.extend_from_slice(&(body.len() as u16).to_le_bytes());
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn number_from_the_slider_reaches_the_script() {
+        // 參數由後往前推：預設 35、每格 1、最大 70、最小 1；蛇島的 `input_numeric_value` 是 0x13。
+        let code = [0x1f, 35, 0, 0x1f, 1, 0, 0x1f, 70, 0, 0x1f, 1, 0, 0x38, 0x13, 0, 4, 0x2d];
+        let uc = one_function(0x500, b"", 0, 0, &code);
+        for (picked, got) in [(37, 37), (99, 70), (-3, 1)] {
+            let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+            vm.start(0x500, Value::Int(0), 1, &[]).unwrap();
+            assert_eq!(vm.run(), Stop::Number(NumberAsk { min: 1, max: 70, step: 1, default: 35 }));
+            vm.provide_number(picked);
+            assert_eq!(vm.run(), Stop::Done(Value::Int(got)));
+        }
     }
 
     #[test]

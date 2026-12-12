@@ -14,6 +14,8 @@ pub struct MapRenderer {
     pub infos: ShapeInfos,
     pub palette: Palette,
     xforms: Vec<[u8; 256]>,
+    /// `SPRITES.VGA`（畫面特效）。
+    sprites: Vec<Vec<Frame>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,12 +145,22 @@ impl MapRenderer {
                 v
             })
             .collect();
-        Self { shapes, infos, palette, xforms: Vec::new() }
+        Self { shapes, infos, palette, xforms: Vec::new(), sprites: Vec::new() }
     }
 
     /// 載入半透明混色表（`XFORM.TBL`：每筆 256 bytes，把底下的顏色索引換成混色後的索引）。
     pub fn set_xforms(&mut self, xform_tbl: &Flex) {
         self.xforms = (0..xform_tbl.len().min(64)).filter_map(|i| xform_tbl.get(i).and_then(|r| r.try_into().ok())).collect();
+    }
+
+    /// 載入畫面特效的影格（`SPRITES.VGA`）。
+    pub fn set_sprites(&mut self, flex: &Flex) {
+        self.sprites = (0..flex.len()).map(|i| flex.get(i).and_then(|r| parse_shape(r).ok()).unwrap_or_default()).collect();
+    }
+
+    /// 某個特效有幾格。
+    pub fn sprite_frames(&self, num: u16) -> i64 {
+        self.sprites.get(num as usize).map_or(0, |f| f.len() as i64)
     }
 
     /// 半透明 shape 裡要混色的像素值：回傳它用的混色表。
@@ -244,7 +256,11 @@ impl MapRenderer {
     }
 
     /// `under` 是目前畫面的調色盤索引（[`TRANSPARENT`] = 還沒畫過）。
-    fn blit(&self, under: &mut [u16], (w, h): (u32, u32), shape: u16, f: &Frame, x0: i32, y0: i32) {
+    fn blit(&self, under: &mut [u16], size: (u32, u32), shape: u16, f: &Frame, x0: i32, y0: i32) {
+        self.paint(under, size, f, (x0, y0), |p| self.xform_of(shape, p));
+    }
+
+    fn paint<'a>(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), blend: impl Fn(u16) -> Option<&'a [u8; 256]>) {
         for (i, &p) in f.pixels.iter().enumerate() {
             if p == TRANSPARENT {
                 continue;
@@ -254,7 +270,7 @@ impl MapRenderer {
                 continue;
             }
             let at = (y as u32 * w + x as u32) as usize;
-            match self.xform_of(shape, p) {
+            match blend(p) {
                 Some(t) if under[at] != TRANSPARENT => under[at] = t[under[at] as usize] as u16,
                 Some(_) => {}
                 None => under[at] = p,
@@ -264,6 +280,11 @@ impl MapRenderer {
 
     /// 渲染 `view` 範圍；回傳 `view.w*8 × view.h*8` 像素。
     pub fn render(&self, map: &WorldMap, view: View) -> Canvas {
+        self.render_with(map, view, &[])
+    }
+
+    /// 同 [`Self::render`]，最後再蓋上畫面特效。
+    pub fn render_with(&self, map: &WorldMap, view: View, effects: &[crate::effects::Sprite]) -> Canvas {
         let (w, h) = ((view.w * 8).max(1) as u32, (view.h * 8).max(1) as u32);
         let mut under = vec![TRANSPARENT; (w * h) as usize];
         let (ox, oy) = (view.tx * 8, view.ty * 8);
@@ -359,6 +380,12 @@ impl MapRenderer {
                     }
                 }
             }
+        }
+        for s in effects {
+            let Some(f) = self.sprites.get(s.num as usize).and_then(|v| v.get(s.frame.max(0) as usize)) else { continue };
+            let (px, py) = s.pixel();
+            // 特效的半透明像素一律混色（Exult 同樣如此）。
+            self.paint(&mut under, (w, h), f, (px - f.xleft - ox, py - f.yabove - oy), |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
         }
         let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
         for (px, &p) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(&under) {

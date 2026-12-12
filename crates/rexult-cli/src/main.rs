@@ -437,7 +437,7 @@ fn run() -> R<()> {
                         Event::Bark { npc, text } => println!("[#{npc} 說：{text}]"),
                         Event::Message(m) => println!("[訊息：{m}]"),
                         // 終端機沒有世界可以播放。
-                        Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Fade { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } | Event::PathRun { .. } | Event::PathFail { .. } => {}
+                        Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Fade { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } | Event::PathRun { .. } | Event::PathFail { .. } | Event::Sprite { .. } | Event::Lightning | Event::Quake { .. } => {}
                     }
                 }
             };
@@ -453,6 +453,15 @@ fn run() -> R<()> {
                 match stop {
                     Stop::Click => {}
                     Stop::Target => vm.provide_target(None, None),
+                    Stop::Number(ask) => {
+                        print!("數字 {}–{}（直接 Enter 用 {}）> ", ask.min, ask.max, ask.default);
+                        std::io::stdout().flush()?;
+                        let mut line = String::new();
+                        if !scripted && std::io::stdin().lock().read_line(&mut line)? == 0 {
+                            break;
+                        }
+                        vm.provide_number(line.trim().parse().unwrap_or(ask.default));
+                    }
                     Stop::Choice => {
                         let answers: Vec<String> = vm.answers().to_vec();
                         for (i, t) in answers.iter().enumerate() {

@@ -4,6 +4,7 @@
 use super::{GameView, LabelAt, Loaded};
 use gpui_kit::Context;
 use rexult_data::map::{FixedObject, ObjKind};
+use super::effects::LIGHTNING_TICKS;
 use super::walks::{Run, Walk};
 use rexult_data::script::{Cell, Script, ScriptWorld};
 use rexult_data::vm::{Event, ScriptTarget, WorldObj};
@@ -332,6 +333,26 @@ impl GameView {
                     }
                     continue;
                 }
+                Event::Sprite { mut sprite, on } => {
+                    if let Some(on) = on {
+                        let Some(target) = place(on, objs, sess) else { continue };
+                        match target {
+                            Target::Npc(n) => sprite.follow = Some(n),
+                            Target::Obj { x, y, z, .. } | Target::Virtual { x, y, z, .. } => sprite.at = (x as i32, y as i32, z as i32),
+                        }
+                    }
+                    self.add_effect(sprite);
+                    continue;
+                }
+                Event::Lightning => {
+                    self.lightning = LIGHTNING_TICKS;
+                    continue;
+                }
+                Event::Quake { len } => {
+                    // 一次 0.1 秒，這裡一格 0.2 秒。
+                    self.quake = (len.clamp(0, 100) as u32).div_ceil(2);
+                    continue;
+                }
                 Event::PathRun { npc, to, run, always } => {
                     let success = run.and_then(|(function, t, event)| Some(Run { function, target: place(t, objs, sess)?, event }));
                     // Exult：走不到也要做的情況，失敗事件固定是 14。
@@ -400,6 +421,8 @@ impl GameView {
 
     /// 每個影格時間（約 200ms）呼叫一次。
     pub(crate) fn script_tick(&mut self, cx: &mut Context<Self>) {
+        // 特效不等對話：劇情常常一邊講話一邊打雷。
+        self.effect_tick(cx);
         if self.talking || self.choosing || self.session.is_some() {
             return;
         }
