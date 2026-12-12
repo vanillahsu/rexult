@@ -6,7 +6,8 @@
 //! （`pushs`/`addsi`/`dbgfunc`）都會重新計算；跳躍位移是相對於程式碼本身，不受影響。
 
 use crate::flex::{write_flex, Flex};
-use crate::translation::{text_key, usecode_key, TranslationFile};
+use crate::game::GameKind;
+use crate::translation::{text_key, usecode_key, Entry, TranslationFile};
 use crate::usecode::{operand_len, Usecode};
 use crate::Result;
 use std::collections::HashMap;
@@ -122,9 +123,25 @@ pub fn rewrite_function(body: &[u8], replace: &HashMap<u32, Vec<u8>>) -> std::re
     Ok(out)
 }
 
+/// 會呼叫 `display_runes` 的函式（告示、墓碑、路牌）：裡面的牌子文字要用符文畫，保持原文。
+fn sign_functions(game: GameKind) -> &'static [u16] {
+    match game {
+        GameKind::BlackGate => &[0x17b, 0x2cb, 0x334],
+        GameKind::SerpentIsle => &[0x17b, 0x2c5, 0x334],
+    }
+}
+
+/// 要寫進補丁的譯文。牌子上的字（直接傳給 `display_runes`，或在告示函式裡先存進變數）略過；
+/// 同一函式裡角色喊的話照常翻譯。
+fn patch_targets(tr: &TranslationFile) -> HashMap<&str, &str> {
+    let signs = sign_functions(tr.game);
+    let on_sign = |e: &Entry| !e.roles.is_empty() && e.roles.iter().all(|r| r == "display_runes" || r == "assign") && signs.iter().any(|f| e.key.starts_with(&format!("uc:{f:04x}:")));
+    tr.entries.iter().filter(|e| e.is_translated() && !on_sign(e)).map(|e| (e.key.as_str(), e.target.as_str())).collect()
+}
+
 /// 由原版 USECODE 與翻譯檔建出補丁 usecode（只含有譯文的函式）。
 pub fn build_usecode_patch(original: &[u8], tr: &TranslationFile) -> Result<(Vec<u8>, PatchReport)> {
-    let targets: HashMap<&str, &str> = tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
+    let targets = patch_targets(tr);
     let mut report = PatchReport::default();
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -201,7 +218,7 @@ pub fn verify_usecode_patch(original: &[u8], patch: &[u8], tr: &TranslationFile)
     let orig = Usecode::parse(original)?;
     let new = Usecode::parse(patch)?;
     let by_id: HashMap<u32, &crate::usecode::UcFunction> = orig.functions.iter().map(|f| (f.id, f)).collect();
-    let targets: HashMap<&str, &str> = tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
+    let targets = patch_targets(tr);
     let mut problems = Vec::new();
     for nf in &new.functions {
         let Some(of) = by_id.get(&nf.id) else {

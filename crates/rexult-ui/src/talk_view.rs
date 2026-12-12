@@ -60,6 +60,8 @@ pub struct TalkView {
     avatar_name: Option<String>,
     /// 目前這一頁（上次按「繼續」之後）從 `log` 的哪裡開始。
     page_start: usize,
+    /// 正在顯示的告示牌（牌子編號、各行、是否蛇文）。
+    sign: Option<(u16, Vec<String>, bool)>,
     faces: Option<Flex>,
     palette: Option<Palette>,
     patch: Option<Vec<u8>>,
@@ -108,6 +110,7 @@ impl TalkView {
             female: false,
             avatar_name: None,
             page_start: 0,
+            sign: None,
             faces,
             palette,
             patch: None,
@@ -361,6 +364,30 @@ impl TalkView {
         }
     }
 
+    /// 正在顯示的告示牌（遊戲畫面另外畫）。
+    pub fn sign(&self) -> Option<&(u16, Vec<String>, bool)> {
+        self.sign.as_ref()
+    }
+
+    /// 執行前：各 NPC 身上穿戴的東西。
+    pub fn set_worn(&mut self, worn: std::collections::HashMap<usize, Vec<(u8, u16, u8)>>) {
+        if let Ok(vm) = &mut self.vm {
+            vm.worn = worn;
+        }
+    }
+
+    /// 收起告示牌；之後沒有別的話要說就直接回到遊戲。
+    pub fn dismiss_sign(&mut self, cx: &mut Context<Self>) {
+        if self.sign.is_none() {
+            return;
+        }
+        self.advance();
+        if matches!(self.state, State::Finished(_)) && self.log.len() == self.page_start {
+            cx.emit(CloseTalk);
+        }
+        cx.notify();
+    }
+
     pub fn targeting(&self) -> bool {
         matches!(self.state, State::Target)
     }
@@ -546,6 +573,7 @@ impl TalkView {
     /// 執行到下一個需要輸入的地方，並把事件轉成畫面狀態。
     fn advance(&mut self) {
         self.page_start = self.log.len();
+        self.sign = None;
         let Ok(vm) = &mut self.vm else { return };
         let stop = vm.run();
         let events = vm.drain_events();
@@ -565,6 +593,10 @@ impl TalkView {
                 Event::Face { shape, frame } => {
                     self.faces_on.show(shape, frame);
                     faces_changed = true;
+                }
+                Event::Sign { gump, lines, serpentine } => {
+                    self.log.push(Line::Note(lines.join("\n")));
+                    self.sign = Some((gump, lines, serpentine));
                 }
                 Event::RemoveFace { shape } => {
                     self.faces_on.remove(shape);
@@ -652,6 +684,10 @@ impl TalkView {
 
     /// 鍵盤操作：空白／Enter 繼續或離開；數字鍵 1–9 選第幾個關鍵字。回傳是否處理了按鍵。
     pub fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if matches!(self.state, State::Click) && self.sign.is_some() && matches!(key, "space" | "enter") {
+            self.dismiss_sign(cx);
+            return true;
+        }
         let handled = match (&self.state, key) {
             (State::Click, "space" | "enter") => {
                 self.advance();
@@ -706,6 +742,9 @@ impl TalkView {
 impl TalkView {
     /// 遊戲內的對話畫面（仿原版）：NPC 的臉與台詞框在畫面上方，主角的臉與可選的關鍵字在下方，世界仍看得見。
     fn render_compact(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.sign.is_some() {
+            return div().into_any_element();
+        }
         let parchment = rgb(0xe8dab0);
         let ink = rgb(0x2b1a0a);
         let keyword = rgb(0x1b3fa6);

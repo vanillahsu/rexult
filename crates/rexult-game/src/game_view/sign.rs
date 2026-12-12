@@ -1,0 +1,151 @@
+//! `display_runes` 的告示、墓碑、路牌（原版 gump 加符文字型；版面照 Exult 的 `Sign_gump`）。
+
+use super::*;
+use rexult_data::font::{BitmapFont, CjkFont, TextRenderer, TextStyle};
+use rexult_data::translation::sign_key;
+
+/// 一行字：影像與（相對 gump 熱點的 x、y、寬、高），單位是原版像素。
+type Line = (Arc<RenderImage>, i32, i32, u32, u32);
+
+pub(super) struct SignArt {
+    fonts: Option<Flex>,
+    palette: Option<Palette>,
+    /// 譯文裡的漢字原版字型畫不出來，需要時才載入系統字型。
+    cjk: std::cell::OnceCell<Option<CjkFont>>,
+    /// 目前這塊牌子畫好的字：`(內容, 倍率)` 相同就沿用。
+    cache: Option<((u16, Vec<String>, bool, u32), Vec<Line>)>,
+    /// 牌子下方的中文說明（[`sign_key`] → 說明）。
+    pub(super) captions: std::collections::HashMap<String, String>,
+}
+
+/// Exult `fontvga.cc` 的字距。
+const LEADS: [i32; 11] = [-2, -1, 0, -1, 0, 0, -1, -2, -1, -1, 0];
+
+/// 牌子放字的區域 `(x, y, 寬, 高)` 與字型編號。
+fn layout(si: bool, gump: u16, serpentine: bool) -> ((i32, i32, i32, i32), usize) {
+    let (wood, tomb, gold, scroll) = if si { (44, 45, 46, 49) } else { (49, 50, 51, 55) };
+    let area = if gump == wood {
+        (0, 4, 196, 92)
+    } else if gump == tomb {
+        (0, 8, 200, 112)
+    } else if gump == gold {
+        if si {
+            (4, 4, 312, 96)
+        } else {
+            (0, 4, 232, 96)
+        }
+    } else if gump == scroll {
+        (48, 30, 146, 118)
+    } else {
+        (0, 4, 196, 92)
+    };
+    let font = match (gump == gold, serpentine) {
+        (true, true) => 10,
+        (true, false) => 6,
+        (false, true) => 8,
+        (false, false) if gump == tomb => 3,
+        _ => 1,
+    };
+    (area, font)
+}
+
+impl SignArt {
+    pub(super) fn new(game: &GameDir) -> Self {
+        let open = |n: &str| game.file(n).ok().and_then(|p| Flex::open(p).ok());
+        let palette = open("PALETTES.FLX").and_then(|f| Palette::from_flex(&f, 0).ok());
+        Self { fonts: open("FONTS.VGA"), palette, cjk: Default::default(), cache: None, captions: Default::default() }
+    }
+
+    fn lines(&mut self, key: (u16, Vec<String>, bool, u32), si: bool) -> Vec<Line> {
+        if let Some((k, v)) = &self.cache {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let out = self.draw(&key, si).unwrap_or_default();
+        self.cache = Some((key, out.clone()));
+        out
+    }
+
+    fn draw(&self, (gump, text, serpentine, scale): &(u16, Vec<String>, bool, u32), si: bool) -> Option<Vec<Line>> {
+        let ((ax, ay, aw, ah), font_no) = layout(si, *gump, *serpentine);
+        let palette = self.palette.as_ref()?;
+        let font = BitmapFont::from_shape_bytes(self.fonts.as_ref()?.get(font_no)?, LEADS[font_no]).ok()?;
+        let (hi, lo) = font.extents();
+        let height = hi + lo;
+        let space = (ah - text.len() as i32 * height) / (text.len() as i32 + 1);
+        let mut y = ay;
+        let mut out = Vec::new();
+        for line in text {
+            y += space;
+            if line.is_empty() {
+                continue;
+            }
+            let canvas = if font.covers(line) {
+                font.draw_line(line, palette)
+            } else {
+                let cjk = self.cjk.get_or_init(CjkFont::find_system).as_ref();
+                let style = TextStyle { cjk_px: height.clamp(10, 16) as f32, color: [40, 26, 12], ..Default::default() };
+                TextRenderer { latin: Some(&font), cjk, palette }.render(line, &style).ok()?
+            };
+            let (w, h) = (canvas.width, canvas.height);
+            let image = make_image(&canvas.rgba, w, h, *scale)?;
+            out.push((image, ax + (aw - w as i32) / 2, y + (height - h as i32) / 2, w, h));
+            y += height;
+        }
+        Some(out)
+    }
+}
+
+impl GameView {
+    pub(super) fn sign_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.talking {
+            return None;
+        }
+        let (gump, text, serpentine) = self.talk.read(cx).sign()?.clone();
+        let k = self.scale as f32;
+        let (base, bw, bh, bxl, bya) = self.gump_art.get(true, gump, 0)?;
+        let caption = self.sign_art.captions.get(&sign_key(&text)).cloned();
+        let lines = self.sign_art.lines((gump, text, serpentine, self.scale), self.is_si);
+        // gump 放在畫面中央；`origin` 是它的熱點。
+        let origin = ((self.view_w - bw) / 2.0 + bxl, (self.view_h - bh) / 2.0 + bya);
+        Some(
+            div()
+                .id("sign")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                // 點任何地方就收起來。
+                .on_click(cx.listener(|t, _, _, cx| {
+                    t.talk.update(cx, |talk, cx| talk.dismiss_sign(cx));
+                    cx.notify();
+                }))
+                .child(div().absolute().left(px(origin.0 - bxl)).top(px(origin.1 - bya)).w(px(bw)).h(px(bh)).child(img(base).w(px(bw)).h(px(bh))))
+                .children(lines.into_iter().map(|(image, x, y, w, h)| {
+                    let (w, h) = (w as f32 * k, h as f32 * k);
+                    div().absolute().left(px(origin.0 + x as f32 * k)).top(px(origin.1 + y as f32 * k)).w(px(w)).h(px(h)).child(img(image).w(px(w)).h(px(h)))
+                }))
+                .children(caption.map(|c| {
+                    // 牌子太高時往上貼，避免說明掉出畫面。
+                    let top = (origin.1 - bya + bh + 6.0 * k).min(self.view_h - 16.0 * k - 24.0);
+                    div().absolute().left_0().right_0().top(px(top)).flex().justify_center().child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .max_w(px(self.view_w * 0.8))
+                            .bg(rgb(0xe8dab0))
+                            .border_2()
+                            .border_color(rgb(0x6b4a1c))
+                            .rounded_md()
+                            .text_color(rgb(0x2b1a0a))
+                            .text_size(px(8.0 * k))
+                            .child(c),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+}

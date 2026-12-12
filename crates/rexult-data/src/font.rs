@@ -20,6 +20,34 @@ impl BitmapFont {
         Ok(Self { frames: crate::shape::parse_shape(raw)?, hor_lead })
     }
 
+    /// 每個字元都有字形（漢字等就沒有）。
+    pub fn covers(&self, text: &str) -> bool {
+        text.chars().all(|c| self.has(c))
+    }
+
+    /// 整套字型基線以上、以下的最大高度（Exult 的 `highest`／`lowest`）。
+    pub fn extents(&self) -> (i32, i32) {
+        self.frames.iter().filter(|f| !f.is_empty()).fold((0, 0), |(hi, lo), f| (hi.max(f.yabove + 1), lo.max(f.height as i32 - f.yabove - 1)))
+    }
+
+    /// 只用點陣字畫一行；畫布高度是整套字型的高度，字距與 Exult 相同。
+    pub fn draw_line(&self, text: &str, palette: &crate::palette::Palette) -> Canvas {
+        let (hi, lo) = self.extents();
+        let glyphs: Vec<&Frame> = text.chars().filter_map(|c| u8::try_from(c as u32).ok().and_then(|b| self.glyph(b))).collect();
+        let width: i32 = glyphs.iter().map(|f| f.width as i32 + self.hor_lead).sum();
+        let mut canvas = Canvas::new((width - self.hor_lead).max(1) as u32, (hi + lo).max(1) as u32);
+        let mut x = 0;
+        for f in glyphs {
+            for (i, &p) in f.pixels.iter().enumerate() {
+                if p != TRANSPARENT {
+                    canvas.blend(x + (i as u32 % f.width) as i32, hi - (f.yabove + 1) + (i as u32 / f.width) as i32, palette.rgb(p as u8), 255);
+                }
+            }
+            x += f.width as i32 + self.hor_lead;
+        }
+        canvas
+    }
+
     fn glyph(&self, code: u8) -> Option<&Frame> {
         self.frames.get(code as usize)
     }

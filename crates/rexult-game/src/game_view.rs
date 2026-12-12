@@ -173,6 +173,7 @@ mod effects;
 mod fade;
 mod monsters;
 mod scripts;
+mod sign;
 mod sleep;
 mod slider;
 mod walks;
@@ -369,6 +370,8 @@ pub struct GameView {
     scale: u32,
     /// 原版風格的 gump 圖（GUMPS.VGA）與物品圖（SHAPES.VGA）及其快取。
     gump_art: GumpArt,
+    /// 告示牌的文字圖（字型在 FONTS.VGA）。
+    sign_art: sign::SignArt,
     /// 原版游標（`POINTERS.SHP`）與滑鼠目前位置（離開視窗時為 `None`）。
     cursor_art: CursorArt,
     cursor_pos: Option<Point<Pixels>>,
@@ -597,6 +600,7 @@ impl GameView {
             view_h: 640.0,
             scale: 2,
             gump_art: GumpArt::new(game),
+            sign_art: sign::SignArt::new(game),
             cursor_art: CursorArt::new(game),
             cursor_pos: None,
             status: "方向鍵移動；右鍵點一下走過去、按住朝滑鼠方向走；雙擊 NPC 或按空白鍵對話".into(),
@@ -741,6 +745,11 @@ impl GameView {
     /// 由編輯器提供依目前譯文產生的 usecode 補丁。
     pub fn set_patch(&mut self, patch: Option<Vec<u8>>, cx: &mut Context<Self>) {
         self.talk.update(cx, |t, _| t.set_patch(patch));
+    }
+
+    /// 告示牌的中文說明。
+    pub fn set_sign_captions(&mut self, captions: std::collections::HashMap<String, String>) {
+        self.sign_art.captions = captions;
     }
 
     fn avatar(&self) -> Option<(u16, u16)> {
@@ -2755,8 +2764,10 @@ impl GameView {
         }
         let book = self.avatar_book().and_then(|i| i.circles).unwrap_or_default();
         self.pushed = Some(Pushed { inv: inv_paths, npcs, conts: cont_paths, book });
+        let worn = self.worn_by_all();
         self.talk.update(cx, |t, _| {
             t.set_inventory(inv);
+            t.set_worn(worn);
             t.set_npc_items(npc_lists);
             t.set_book(book);
         });
@@ -3223,6 +3234,18 @@ impl GameView {
             }
         }
         used
+    }
+
+    /// 主角與各 NPC 身上穿戴的東西 `(欄位碼, shape, frame)`，給 usecode 查。
+    fn worn_by_all(&self) -> std::collections::HashMap<usize, Vec<(u8, u16, u8)>> {
+        let mut out = std::collections::HashMap::new();
+        out.insert(0, self.worn.iter().filter_map(|&(sl, shape)| self.inventory.iter().find(|i| i.shape == shape).map(|i| (sl, shape, i.frame))).collect());
+        if let Ok(l) = &self.data {
+            for (n, npc) in l.map.npcs.iter().enumerate().take(l.base_npcs).skip(1) {
+                out.insert(n, self.npc_worn(&npc.items).into_iter().map(|(sl, i)| (sl, npc.items[i].shape, npc.items[i].frame)).collect());
+            }
+        }
+        out
     }
 
     /// 雙擊隊友視窗裡的東西：袋子就打開，其餘拿進背包。
@@ -4427,6 +4450,7 @@ impl Render for GameView {
                     })
                     .children(gumps_ui)
                     .children(self.slider_ui(cx))
+                    .children(self.sign_ui(cx))
                     .when(self.choosing, |d| {
                         let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {
                             div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))

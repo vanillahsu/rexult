@@ -6,7 +6,7 @@
 use gpui_kit::*;
 use rexult_data::game::GameDir;
 use rexult_data::patch;
-use rexult_data::translation::TranslationFile;
+use rexult_data::translation::{load_sign_captions, TranslationFile};
 use std::path::PathBuf;
 
 mod audio;
@@ -23,18 +23,19 @@ fn locate_game_dir() -> Option<PathBuf> {
     ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"].iter().map(PathBuf::from).find(|p| p.exists())
 }
 
+/// 依序找：目前目錄、執行檔往上幾層（從 target/release 直接執行時能找到專案的 translations/）。
+fn find_file(name: &str) -> PathBuf {
+    let mut cands = vec![PathBuf::from(name)];
+    if let Ok(exe) = std::env::current_exe() {
+        cands.extend(exe.ancestors().skip(1).take(4).map(|d| d.join(name)));
+    }
+    cands.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from(name))
+}
+
 /// 讀譯文檔，回傳 usecode 補丁與物品名稱譯文；沒有譯文就都是空的。
 fn load_translation(game: &GameDir) -> (Option<Vec<u8>>, std::collections::HashMap<usize, String>) {
     let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
-    let name = format!("translations/{}.zh-TW.json", game.kind.code());
-    // 沒指定就找：目前目錄、執行檔往上幾層（從 target/release 直接執行時能找到專案的 translations/）。
-    let path = args.get(1).map(PathBuf::from).unwrap_or_else(|| {
-        let mut cands = vec![PathBuf::from(&name)];
-        if let Ok(exe) = std::env::current_exe() {
-            cands.extend(exe.ancestors().skip(1).take(4).map(|d| d.join(&name)));
-        }
-        cands.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from(&name))
-    });
+    let path = args.get(1).map(PathBuf::from).unwrap_or_else(|| find_file(&format!("translations/{}.zh-TW.json", game.kind.code())));
     let Ok(file) = TranslationFile::load(&path) else {
         eprintln!("沒有譯文檔（{}），使用原文。", path.display());
         return (None, Default::default());
@@ -69,6 +70,7 @@ fn main() {
         }
     };
     let (patch, names) = load_translation(&game);
+    let signs = load_sign_captions(&find_file(&format!("translations/{}.signs.zh-TW.json", game.kind.code())));
     let title = game.kind.title().to_string();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
@@ -84,6 +86,7 @@ fn main() {
                 let mut g = game_view::GameView::new(&game, window, cx);
                 g.set_patch(patch, cx);
                 g.set_item_names(names, cx);
+                g.set_sign_captions(signs);
                 g
             })
         })

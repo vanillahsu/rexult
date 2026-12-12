@@ -140,6 +140,16 @@ pub fn check_control_codes(source: &str, target: &str) -> Vec<String> {
     warnings
 }
 
+/// 告示牌內容的查詢鍵：符文合字展開、轉大寫、空白正規化，各行以 `/` 相連。
+pub fn sign_key(lines: &[String]) -> String {
+    lines.iter().map(|l| crate::vm::spell_out(&l.replace('~', " ")).split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("/")
+}
+
+/// 讀告示牌的中文說明檔（`{ 查詢鍵: 說明 }`）；沒有或讀不懂就是空的。
+pub fn load_sign_captions(path: &std::path::Path) -> std::collections::HashMap<String, String> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

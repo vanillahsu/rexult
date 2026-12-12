@@ -294,6 +294,12 @@ pub enum Event {
     /// 閃電。
     Lightning,
     /// 地震，`len` 是 Exult 的次數（每次 0.1 秒）。
+    /// `display_runes`：告示、墓碑、路牌。`gump` 是牌子在 GUMPS.VGA 的編號，`serpentine` 是蛇文（還讀不懂）。
+    Sign {
+        gump: u16,
+        lines: Vec<String>,
+        serpentine: bool,
+    },
     Quake {
         len: i64,
     },
@@ -434,6 +440,47 @@ impl ScriptWorld for SnapshotObject<'_> {
     fn weather(&mut self, _: i64) {}
 }
 
+/// 「讀得懂」旗標（Exult `Obj_flags::read`）。
+const FLAG_READ: u32 = 34;
+
+/// usecode 的欄位編號（兩款不同）→ 可能的 `monsters::slot` 欄位碼；照 Exult `Ready_spot_from_BG`／`SI`。
+fn ready_slots(game: GameKind, spot: i64) -> &'static [u8] {
+    use crate::monsters::slot::*;
+    let si = game == GameKind::SerpentIsle;
+    match (si, spot) {
+        (false, 0x09) | (true, 4) => &[HEAD],
+        (false, 0x03) | (true, 11) => &[BELT],
+        (false, 0x01 | 0x12) | (true, 1) => &[LHAND, BOTH],
+        (false, 0x02) | (true, 0) => &[RHAND],
+        (false, 0x06) | (true, 8) => &[LFINGER],
+        (false, 0x07) | (true, 7) => &[RFINGER],
+        (false, 0x0a) | (true, 14) => &[LEGS],
+        (false, 0x0b) | (true, 13) => &[FEET],
+        (false, 0x05) | (true, 12) => &[TORSO],
+        (false, 0x16) | (true, 3) => &[NECK],
+        (false, 0x08) | (true, 10) => &[QUIVER],
+        (false, 0x10) | (true, 9) => &[EARRINGS],
+        (false, 0x0d) | (true, 2) => &[CLOAK],
+        (false, 0x0e) | (true, 5) => &[GLOVES],
+        _ => &[],
+    }
+}
+
+/// 讀得懂之後，符文改成字母（合字展開、轉大寫）。
+pub(crate) fn spell_out(line: &str) -> String {
+    line.chars()
+        .map(|c| match c {
+            '(' => "TH".to_string(),
+            ')' => "EE".to_string(),
+            '*' => "NG".to_string(),
+            '+' => "EA".to_string(),
+            ',' => "ST".to_string(),
+            '|' => " ".to_string(),
+            c => c.to_ascii_uppercase().to_string(),
+        })
+        .collect()
+}
+
 enum SayItem {
     Text(String),
     Click,
@@ -550,6 +597,8 @@ pub struct Vm {
     pub day: i64,
     /// 正在等玩家從選單選擇（`select_from_menu`）：`false` = 回傳字串，`true` = 回傳 1 起算的編號。
     menu: Option<bool>,
+    /// 各 NPC（0 = 主角）身上穿戴的東西：`(monsters::slot 欄位碼, shape, frame)`；由呼叫端在執行前給。
+    pub worn: HashMap<usize, Vec<(u8, u16, u8)>>,
     /// 正在等玩家拉數字。
     awaiting_number: Option<NumberAsk>,
     /// 最近一次 `abort`／`throw`：（函式 id，位移，值）。
@@ -625,6 +674,7 @@ impl Vm {
             timers: HashMap::new(),
             day: 0,
             menu: None,
+            worn: HashMap::new(),
             awaiting_number: None,
         }
     }
@@ -861,6 +911,36 @@ impl Vm {
     }
 
     /// Exult 的 `find_object`：回傳第一件符合的物品，找不到是 0。
+    /// 顯示牌子並等玩家點一下（Exult 的 `Sign_gump`）。
+    fn show_sign(&mut self, gump: i64, text: &Value) {
+        let mut lines: Vec<String> = match text {
+            Value::Array(a) => a.iter().map(|v| if let Value::Str(s) = v { s.clone() } else { String::new() }).collect(),
+            Value::Str(s) => vec![s.clone()],
+            _ => vec![String::new()],
+        };
+        let read = self.npcs.first().is_some_and(|a| a.flags >> FLAG_READ & 1 != 0);
+        let (mut gump, mut serpentine) = (gump.max(0) as u16, false);
+        // 蛇島的 49 號實際上是金牌子，還不會讀蛇文時顯示蛇文。
+        if self.game == GameKind::SerpentIsle && gump == 49 {
+            gump = 46;
+            serpentine = !read;
+        }
+        if read && !serpentine {
+            lines = lines.iter().map(|l| spell_out(l)).collect();
+        }
+        self.events.push(Event::Sign { gump, lines, serpentine });
+        self.say_queue.push_back(SayItem::Click);
+    }
+
+    /// 穿戴中的東西裡，有沒有符合欄位、shape、frame（-359 = 任意）的。
+    fn readied(&mut self, npc: usize, spot: i64, shape: i64, frame: i64) -> Option<(u16, u8)> {
+        let slots = ready_slots(self.game, spot);
+        let list = self.worn.get(&npc)?;
+        let found = list.iter().find(|w| slots.contains(&w.0) && (shape == -359 || w.1 as i64 == shape) && (frame == -359 || w.2 as i64 == frame)).map(|w| (w.1, w.2))?;
+        // 同一次執行裡已經被拿走的不算。
+        self.list_mut_of(Ok(npc))?.iter().any(|i| i.0 == found.0 && i.1 == found.1).then_some(found)
+    }
+
     fn find_object(&mut self, place: &Value, shape: i64, quality: i64, frame: i64) -> Value {
         let anywhere = place.int() == -359;
         let found = if matches!(place, Value::Array(a) if a.len() == 3) || anywhere {
@@ -1717,7 +1797,7 @@ impl Vm {
         match e {
             Value::Ptr(n) => Some(n as usize).filter(|&n| n < self.npcs.len()),
             Value::Int(0) | Value::Undef => None,
-            Value::Int(-356) => Some(0),
+            Value::Int(-356) => (!self.npcs.is_empty()).then_some(0),
             Value::Int(x) if x < 0 && (-x) < self.npcs.len() as i64 => Some((-x) as usize),
             Value::Int(x) if (0..0x400).contains(&x) && !matches!(v, Value::Array(_)) => {
                 // 特例：值等於呼叫者外形時，指呼叫者本身。
@@ -2252,6 +2332,10 @@ impl Vm {
                 }
                 Value::Undef
             }
+            "display_runes" => {
+                self.show_sign(p(0).int(), &p(1));
+                Value::Undef
+            }
             "input_numeric_value" => {
                 // (最小, 最大, 每格, 預設)
                 let ask = NumberAsk { min: p(0).int(), max: p(1).int(), step: p(2).int().max(1), default: p(3).int() };
@@ -2430,7 +2514,6 @@ impl Vm {
             | "call_guards"
             | "display_area"
             | "display_map"
-            | "display_runes"
             | "set_to_attack"
             | "sit_down"
             | "view_tile"
@@ -2488,8 +2571,23 @@ impl Vm {
                 let owners = if o == 0 { self.party_owners() } else { self.owners_of(&p(0)) };
                 Value::Int(self.remove_of(&owners, p(o).int(), p(o + 1).int(), p(o + 3).int(), p(o + 2).int()) as i64)
             }
-            "get_barge" | "is_water" | "get_item_weight" | "get_oppressor" | "get_readied" | "on_barge" => Value::Int(0),
-            "is_readied" | "get_container" | "get_skin_colour" | "get_temperature" => Value::Int(0),
+            "get_barge" | "is_water" | "get_item_weight" | "get_oppressor" | "on_barge" => Value::Int(0),
+            "get_container" | "get_skin_colour" | "get_temperature" => Value::Int(0),
+            // is_readied(npc, 欄位, shape, frame)
+            "is_readied" => {
+                let found = self.npc_of(&p(0)).and_then(|n| self.readied(n, p(1).int(), p(2).int(), p(3).int()));
+                Value::Int(found.is_some() as i64)
+            }
+            // get_readied(npc, 欄位)：回傳那件物品。
+            "get_readied" => {
+                let found = self.npc_of(&p(0)).and_then(|n| self.readied(n, p(1).int(), -359, -359).map(|w| (n, w)));
+                found.and_then(|(n, (shape, frame))| self.items_of(Ok(n), shape as i64, frame as i64, -359).into_iter().next()).unwrap_or(Value::Int(0))
+            }
+            // 同伴會徽章：頸上 shape 955、frame 1。
+            "wearing_fellowship" => {
+                let amulet = if self.game == GameKind::BlackGate { 0x16 } else { 3 };
+                Value::Int(self.readied(0, amulet, 955, 1).is_some() as i64)
+            }
             "is_not_blocked" => Value::Int(1),
             "roll_to_win" => Value::Int((self.rand(100) < 60) as i64),
             "is_pc_female" => Value::Int(self.female as i64),
@@ -2504,7 +2602,7 @@ impl Vm {
                 self.book = [0; 9];
                 Value::Undef
             }
-            "wearing_fellowship" | "is_pc_inside" | "in_gump_mode" | "in_usecode" => Value::Int(0),
+            "is_pc_inside" | "in_gump_mode" | "in_usecode" => Value::Int(0),
             "mouse_exists" => Value::Int(1),
 
             other => {
@@ -2633,6 +2731,38 @@ mod tests {
         out.extend_from_slice(&(body.len() as u16).to_le_bytes());
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn readied_items_are_checked_by_spot() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo::default());
+        add_items(&mut vm.inv, 1, 955, 1, 0);
+        add_items(&mut vm.inv, 1, 623, 0, 0);
+        vm.worn.insert(0, vec![(crate::monsters::slot::NECK, 955, 1), (crate::monsters::slot::BOTH, 623, 0)]);
+        // 黑門的欄位編號：1 = 慣用手、2 = 副手、0x16 = 護身符。
+        assert_eq!(vm.readied(0, 1, 623, -359), Some((623, 0)));
+        assert_eq!(vm.readied(0, 2, 623, -359), None);
+        assert_eq!(vm.readied(0, 0x16, 955, 1), Some((955, 1)));
+        assert_eq!(vm.readied(0, 0x16, 955, 0), None);
+        // 同一次執行裡被拿走就不算穿著了。
+        vm.inv.retain(|i| i.0 != 955);
+        assert_eq!(vm.readied(0, 0x16, 955, 1), None);
+    }
+
+    #[test]
+    fn signs_spell_out_once_the_avatar_can_read() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        let text = Value::Array(vec![Value::Str("(e".into()), Value::Str("go|in".into())]);
+        vm.show_sign(49, &text);
+        vm.npcs[0].flags |= 1 << FLAG_READ;
+        vm.show_sign(49, &text);
+        let sign = |lines: [&str; 2], serpentine| Event::Sign { gump: 46, lines: lines.map(String::from).to_vec(), serpentine };
+        assert_eq!(vm.drain_events(), vec![sign(["(e", "go|in"], true), sign(["THE", "GO IN"], false)]);
+        assert_eq!(vm.run(), Stop::Click);
     }
 
     #[test]

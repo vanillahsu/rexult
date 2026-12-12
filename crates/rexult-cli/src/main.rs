@@ -479,6 +479,7 @@ fn run() -> R<()> {
                         | Event::Sprite { .. }
                         | Event::Lightning
                         | Event::Quake { .. } => {}
+                        Event::Sign { lines, .. } => println!("［告示］{}", lines.join(" / ")),
                     }
                 }
             };
