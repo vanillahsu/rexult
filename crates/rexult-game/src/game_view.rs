@@ -2682,6 +2682,21 @@ impl GameView {
         if let Some(at) = self.data.as_ref().ok().and_then(|l| l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32))) {
             self.hatch_eggs(at, (-1, -1), cx);
         }
+        self.skip_to_ship(cx);
+    }
+
+    /// 蛇島開場：聖者先隱形躺在海灘上，等劇本替身走到定點才被搬上船。那片海灘和登船處
+    /// 長得一樣，照實播會看到一幅沒有船的景，所以在畫出第一個畫面前直接跑完。
+    fn skip_to_ship(&mut self, cx: &mut Context<Self>) {
+        const LIMIT: usize = 200;
+        for _ in 0..LIMIT {
+            let hidden = self.is_si && self.data.as_ref().is_ok_and(|l| l.map.polymorphed.contains_key(&0));
+            if !hidden || self.talking {
+                break;
+            }
+            self.tick(cx);
+            self.script_tick(cx);
+        }
     }
 
     /// 施法（條件與消耗同 Exult）：等級、法力、藥材都夠才放得出來。
@@ -4610,7 +4625,7 @@ impl Render for GameView {
                             div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))
                         };
                         d.child(
-                            div().id("choose-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x000000cc)).child(
+                            div().id("choose-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(rgb(0x000000)).child(
                                 v_flex()
                                     .gap_3()
                                     .p_5()
