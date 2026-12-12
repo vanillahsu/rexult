@@ -88,10 +88,7 @@ pub fn parse_shape(data: &[u8]) -> Result<Vec<Frame>> {
 }
 
 fn flat_frames(data: &[u8]) -> Result<Vec<Frame>> {
-    Ok(data
-        .as_chunks::<64>().0.iter()
-        .map(|c| Frame { width: 8, height: 8, xleft: 7, yabove: 7, pixels: c.iter().map(|&b| b as u16).collect(), flat: true })
-        .collect())
+    Ok(data.as_chunks::<64>().0.iter().map(|c| Frame { width: 8, height: 8, xleft: 7, yabove: 7, pixels: c.iter().map(|&b| b as u16).collect(), flat: true }).collect())
 }
 
 fn parse_rle_frame(fd: &[u8]) -> Result<Frame> {

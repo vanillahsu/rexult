@@ -42,11 +42,7 @@ pub struct CjkFont {
 impl CjkFont {
     pub fn load(path: impl AsRef<Path>, collection_index: u32) -> Result<Self> {
         let bytes = std::fs::read(path)?;
-        let font = fontdue::Font::from_bytes(
-            bytes,
-            fontdue::FontSettings { collection_index, ..Default::default() },
-        )
-        .map_err(|e| crate::Error::Format { what: "字型", detail: e.to_string() })?;
+        let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings { collection_index, ..Default::default() }).map_err(|e| crate::Error::Format { what: "字型", detail: e.to_string() })?;
         Ok(Self { font })
     }
 
@@ -208,15 +204,11 @@ impl TextRenderer<'_> {
         if self.latin.is_none() && self.cjk.is_none() {
             return fmt_err("文字", "沒有任何可用字型");
         }
-        let lines: Vec<Vec<Glyph>> =
-            text.split('\n').map(|l| l.chars().map(|c| self.pick(c, style)).collect()).collect();
+        let lines: Vec<Vec<Glyph>> = text.split('\n').map(|l| l.chars().map(|c| self.pick(c, style)).collect()).collect();
 
         // 第一遍：量測行寬與基線／下緣。
         let latin_asc = self.latin.map_or(0, BitmapFont::ascent);
-        let (cjk_asc, cjk_desc) = self
-            .cjk
-            .and_then(|f| f.font.horizontal_line_metrics(style.cjk_px))
-            .map_or((0, 0), |m| (m.ascent.round() as i32, (-m.descent).round().max(0.0) as i32));
+        let (cjk_asc, cjk_desc) = self.cjk.and_then(|f| f.font.horizontal_line_metrics(style.cjk_px)).map_or((0, 0), |m| (m.ascent.round() as i32, (-m.descent).round().max(0.0) as i32));
         let uses_cjk = lines.iter().flatten().any(|g| matches!(g, Glyph::Cjk(_)));
         let uses_bmp = lines.iter().flatten().any(|g| matches!(g, Glyph::Bitmap(_)));
         let ascent = match (uses_cjk, uses_bmp) {
@@ -252,7 +244,13 @@ impl TextRenderer<'_> {
                             let (m, bmp) = cjk.font.rasterize(*c, style.cjk_px);
                             let top = base - (m.ymin + m.height as i32);
                             for (i, &a) in bmp.iter().enumerate() {
-                                let a = if style.antialias { a } else if a >= 128 { 255 } else { 0 };
+                                let a = if style.antialias {
+                                    a
+                                } else if a >= 128 {
+                                    255
+                                } else {
+                                    0
+                                };
                                 canvas.blend(x + m.xmin + (i % m.width.max(1)) as i32, top + (i / m.width.max(1)) as i32, style.color, a);
                             }
                         }

@@ -1,6 +1,9 @@
 // 開發用的小工具，不是產品程式碼：失敗時直接中止即可。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use rexult_audio::{synth, xmidi::{Msg, Xmidi}};
+use rexult_audio::{
+    synth,
+    xmidi::{Msg, Xmidi},
+};
 use rexult_data::flex::Flex;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -16,7 +19,9 @@ fn main() {
             Msg::On { ch, .. } | Msg::Off { ch, .. } | Msg::Ctrl { ch, .. } | Msg::Program { ch, .. } | Msg::Bend { ch, .. } => ch == chan,
             _ => true,
         });
-        if !x.events.iter().any(|e| matches!(e.msg, Msg::On { .. })) { continue; }
+        if !x.events.iter().any(|e| matches!(e.msg, Msg::On { .. })) {
+            continue;
+        }
         let mut p = synth::Player::new(t.clone());
         p.play(x, false);
         let mut pcm = vec![0i16; 49716 * 20];

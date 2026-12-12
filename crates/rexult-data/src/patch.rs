@@ -124,8 +124,7 @@ pub fn rewrite_function(body: &[u8], replace: &HashMap<u32, Vec<u8>>) -> std::re
 
 /// 由原版 USECODE 與翻譯檔建出補丁 usecode（只含有譯文的函式）。
 pub fn build_usecode_patch(original: &[u8], tr: &TranslationFile) -> Result<(Vec<u8>, PatchReport)> {
-    let targets: HashMap<&str, &str> =
-        tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
+    let targets: HashMap<&str, &str> = tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
     let mut report = PatchReport::default();
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -178,8 +177,7 @@ pub fn build_usecode_patch(original: &[u8], tr: &TranslationFile) -> Result<(Vec
 
 /// 由原版 TEXT.FLX 與翻譯檔建出補丁 text.flx（有譯文的項目改為 UTF-8 + NUL，其餘原樣保留）。
 pub fn build_text_flx(original: &Flex, tr: &TranslationFile) -> (Vec<u8>, usize) {
-    let targets: HashMap<&str, &str> =
-        tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
+    let targets: HashMap<&str, &str> = tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
     let mut replaced = 0;
     let items: Vec<Vec<u8>> = original
         .raw_entries()
@@ -203,8 +201,7 @@ pub fn verify_usecode_patch(original: &[u8], patch: &[u8], tr: &TranslationFile)
     let orig = Usecode::parse(original)?;
     let new = Usecode::parse(patch)?;
     let by_id: HashMap<u32, &crate::usecode::UcFunction> = orig.functions.iter().map(|f| (f.id, f)).collect();
-    let targets: HashMap<&str, &str> =
-        tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
+    let targets: HashMap<&str, &str> = tr.entries.iter().filter(|e| e.is_translated()).map(|e| (e.key.as_str(), e.target.as_str())).collect();
     let mut problems = Vec::new();
     for nf in &new.functions {
         let Some(of) = by_id.get(&nf.id) else {
@@ -286,13 +283,7 @@ mod tests {
     }
 
     fn tr(entries: &[(&str, &str)]) -> TranslationFile {
-        TranslationFile::new(
-            GameKind::BlackGate,
-            entries
-                .iter()
-                .map(|(k, t)| Entry { key: k.to_string(), source: String::new(), target: t.to_string(), roles: vec![] })
-                .collect(),
-        )
+        TranslationFile::new(GameKind::BlackGate, entries.iter().map(|(k, t)| Entry { key: k.to_string(), source: String::new(), target: t.to_string(), roles: vec![] }).collect())
     }
 
     #[test]

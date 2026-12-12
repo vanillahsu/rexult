@@ -1,10 +1,17 @@
 // 開發用的小工具，不是產品程式碼：失敗時直接中止即可。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use rexult_audio::{synth, xmidi::{Event, Msg, Xmidi}};
+use rexult_audio::{
+    synth,
+    xmidi::{Event, Msg, Xmidi},
+};
 fn goertzel(s: &[i16], f: f64, rate: f64) -> f64 {
     let w = 2.0 * std::f64::consts::PI * f / rate;
     let (mut a, mut b) = (0.0, 0.0);
-    for &x in s { let n = x as f64 + 2.0 * w.cos() * a - b; b = a; a = n; }
+    for &x in s {
+        let n = x as f64 + 2.0 * w.cos() * a - b;
+        b = a;
+        a = n;
+    }
     (a * a + b * b - 2.0 * w.cos() * a * b).sqrt() / s.len() as f64
 }
 fn main() {
@@ -27,7 +34,13 @@ fn main() {
             let exp = 440.0 * 2f64.powf((note as f64 - 69.0) / 12.0);
             let mut best = (0.0, 0.0);
             let mut f = exp / 4.0;
-            while f < exp * 5.0 { let g = goertzel(seg, f, 49716.0); if g > best.0 { best = (g, f); } f *= 1.002; }
+            while f < exp * 5.0 {
+                let g = goertzel(seg, f, 49716.0);
+                if g > best.0 {
+                    best = (g, f);
+                }
+                f *= 1.002;
+            }
             println!("音色({bank},{prog}) 音{note}: 期望 {exp:.1} Hz，最強頻率 {:.1} Hz（{:.2} 倍）", best.1, best.1 / exp);
         }
     }

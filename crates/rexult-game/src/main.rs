@@ -44,12 +44,7 @@ fn load_translation(game: &GameDir) -> (Option<Vec<u8>>, std::collections::HashM
     if done == 0 {
         return (None, Default::default());
     }
-    let patch = game
-        .file("USECODE")
-        .ok()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|orig| patch::build_usecode_patch(&orig, &file).ok())
-        .map(|(bytes, _)| bytes);
+    let patch = game.file("USECODE").ok().and_then(|p| std::fs::read(p).ok()).and_then(|orig| patch::build_usecode_patch(&orig, &file).ok()).map(|(bytes, _)| bytes);
     let names = file
         .entries
         .iter()
@@ -78,11 +73,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", game_view::Quit, None)]);
-        cx.set_menus(vec![gpui::Menu {
-            name: "rexult".into(),
-            items: vec![gpui::MenuItem::action("離開 rexult", game_view::Quit)],
-            disabled: false,
-        }]);
+        cx.set_menus(vec![gpui::Menu { name: "rexult".into(), items: vec![gpui::MenuItem::action("離開 rexult", game_view::Quit)], disabled: false }]);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some(format!("rexult — {title}").into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1240.), px(780.)), cx))),

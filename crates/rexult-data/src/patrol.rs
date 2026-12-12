@@ -96,7 +96,9 @@ pub(crate) fn step(n: &mut Npc, patrol: &mut Patrol, col: &Collision, marks: &[P
         patrol.lost = true;
         return (1, None);
     }
-    let nearest = |num: i32| marks.iter().filter(|m| m.num as i32 == num && m.pos.2 / 5 == floor).map(|m| (distance(n.cur, (m.pos.0, m.pos.1)), *m)).filter(|&(d, _)| d <= RANGE).min_by_key(|&(d, _)| d).map(|(_, m)| m);
+    let nearest = |num: i32| {
+        marks.iter().filter(|m| m.num as i32 == num && m.pos.2 / 5 == floor).map(|m| (distance(n.cur, (m.pos.0, m.pos.1)), *m)).filter(|&(d, _)| d <= RANGE).min_by_key(|&(d, _)| d).map(|(_, m)| m)
+    };
     let mut pause = 1;
     if let Some(m) = patrol.target.take() {
         if patrol.forever || distance(n.cur, (m.pos.0, m.pos.1)) < 2 {

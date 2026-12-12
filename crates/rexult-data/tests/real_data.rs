@@ -184,7 +184,10 @@ fn schedules_and_initial_state() {
         let aligned = m.assign_beds(&infos, &|_, _| true);
         assert!(aligned * 2 > sleepers, "{code}: 只有 {aligned}/{sleepers} 個睡覺者找到床");
         assert!(m.npcs.iter().filter(|n| n.action == Some(14) && !n.unused && n.shape != 0).all(|n| n.frame == n.facing + 13));
-        eprintln!("{code}: 睡覺者 {sleepers}，對齊到床 {aligned}；例：{:?}", m.npcs.iter().filter(|n| n.action == Some(14) && n.draw.is_some()).take(3).map(|n| (n.num, n.cur, n.draw, n.frame)).collect::<Vec<_>>());
+        eprintln!(
+            "{code}: 睡覺者 {sleepers}，對齊到床 {aligned}；例：{:?}",
+            m.npcs.iter().filter(|n| n.action == Some(14) && n.draw.is_some()).take(3).map(|n| (n.num, n.cur, n.draw, n.frame)).collect::<Vec<_>>()
+        );
         // 動作動畫：白天（時段 3）有人跳舞／打鐵／耕作，連續幾個 tick 影格應有變化。
         m.place_npcs(Some(3));
         let before: Vec<u8> = m.npcs.iter().map(|n| n.frame).collect();
@@ -757,7 +760,20 @@ fn save_roundtrip_restores_world() {
     let key = *m.contents.keys().next().unwrap();
     m.contents.remove(&key);
     m.eggs[0].hatched = true;
-    let mut sd = SaveData { clock: 600, avatar: (1, 2, 3), facing: 16, inventory: vec![(5, 1, 2)], inventory_tree: Some(Vec::new()), gflags: vec![1, 0, 1], npc_flags: vec![7, 8], worn: Some(vec![(7, 5)]), weather: Some((2, 9)), npc_items: Some(vec![(3, vec![rexult_data::state::Item { shape: 5, frame: 1, quantity: 2, children: Vec::new(), circles: None, quality: 3 }]), (4, Vec::new())]), monsters: Some(vec![rexult_data::save::SavedMonster { shape: 9, frame: 1, pos: (3, 4, 0), alignment: 2, hp: 7, items: Vec::new() }]), ..Default::default() };
+    let mut sd = SaveData {
+        clock: 600,
+        avatar: (1, 2, 3),
+        facing: 16,
+        inventory: vec![(5, 1, 2)],
+        inventory_tree: Some(Vec::new()),
+        gflags: vec![1, 0, 1],
+        npc_flags: vec![7, 8],
+        worn: Some(vec![(7, 5)]),
+        weather: Some((2, 9)),
+        npc_items: Some(vec![(3, vec![rexult_data::state::Item { shape: 5, frame: 1, quantity: 2, children: Vec::new(), circles: None, quality: 3 }]), (4, Vec::new())]),
+        monsters: Some(vec![rexult_data::save::SavedMonster { shape: 9, frame: 1, pos: (3, 4, 0), alignment: 2, hp: 7, items: Vec::new() }]),
+        ..Default::default()
+    };
     sd.capture_world(&m);
     let bytes = sd.to_bytes();
     let back = SaveData::from_bytes(&bytes).unwrap();
@@ -925,7 +941,8 @@ fn music_eggs_near_start() {
     let infos = ShapeInfos::load(&g).unwrap();
     let mut m = WorldMap::load(&g).unwrap();
     m.add_initial_state(&g, &infos).unwrap();
-    let mut v: Vec<(i32, u16, u16, u16, u8)> = m.eggs.iter().filter(|e| e.kind == 2).map(|e| ((e.tx as i32 - 1079).abs().max((e.ty as i32 - 2214).abs()), e.tx, e.ty, e.data1 & 0xff, e.criteria)).collect();
+    let mut v: Vec<(i32, u16, u16, u16, u8)> =
+        m.eggs.iter().filter(|e| e.kind == 2).map(|e| ((e.tx as i32 - 1079).abs().max((e.ty as i32 - 2214).abs()), e.tx, e.ty, e.data1 & 0xff, e.criteria)).collect();
     v.sort();
     eprintln!("DIAG 音樂蛋共 {}，最近：{:?}", v.len(), &v[..v.len().min(8)]);
     let mut tracks: Vec<u16> = v.iter().map(|x| x.3).collect();
@@ -1176,7 +1193,15 @@ fn save_keeps_nested_bags() {
     use rexult_data::save::SaveData;
     use rexult_data::state::Item;
     let bag = Item { children: vec![Item { children: vec![Item::new(595, 0, 1)], ..Item::new(801, 0, 1) }], ..Item::new(802, 0, 1) };
-    let sd = SaveData { inventory: vec![(802, 0, 1)], inventory_tree: Some(vec![bag.clone()]), worn: Some(Vec::new()), monsters: Some(Vec::new()), weather: Some((0, 0)), npc_items: Some(vec![(1, vec![bag.clone()])]), ..Default::default() };
+    let sd = SaveData {
+        inventory: vec![(802, 0, 1)],
+        inventory_tree: Some(vec![bag.clone()]),
+        worn: Some(Vec::new()),
+        monsters: Some(Vec::new()),
+        weather: Some((0, 0)),
+        npc_items: Some(vec![(1, vec![bag.clone()])]),
+        ..Default::default()
+    };
     let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
     assert_eq!(back.inventory_tree, sd.inventory_tree);
     assert_eq!(back.npc_items, sd.npc_items);
@@ -1187,10 +1212,7 @@ fn save_keeps_nested_bags() {
 fn frame_names_match_real_text() {
     use rexult_data::game::GameKind;
     use rexult_data::names::{FrameNames, NameSources, MISC_BASE};
-    for (dir, cases) in [
-        ("blackgate", &[(842u16, 0u8, "a black pearl"), (377, 0, "bread"), (675, 0, "gavel")][..]),
-        ("serpentisle", &[(842, 0, "a black pearl"), (914, 0, "urn with ashes")][..]),
-    ] {
+    for (dir, cases) in [("blackgate", &[(842u16, 0u8, "a black pearl"), (377, 0, "bread"), (675, 0, "gavel")][..]), ("serpentisle", &[(842, 0, "a black pearl"), (914, 0, "urn with ashes")][..])] {
         let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{dir}"), None) else { continue };
         let text = rexult_data::text::read_text_flx(g.file("TEXT.FLX").unwrap()).unwrap();
         let get = |i: usize| text.iter().find(|t| t.index == i).map(|t| t.text.clone());
@@ -1211,7 +1233,17 @@ fn save_keeps_spellbooks_and_gender() {
     use rexult_data::save::SaveData;
     use rexult_data::state::Item;
     let book = Item { circles: Some([1, 0, 0, 0, 0, 0, 0, 0, 0x80]), ..Item::new(761, 0, 1) };
-    let sd = SaveData { inventory_tree: Some(vec![book.clone()]), books: Some(vec![((10, 20, 0, 761), [7; 9])]), female: true, name: Some("阿凡達".into()), worn: Some(Vec::new()), monsters: Some(vec![rexult_data::save::SavedMonster { shape: 533, frame: 0, pos: (1, 2, 0), alignment: 2, hp: 9, items: vec![book.clone()] }]), weather: Some((0, 0)), npc_items: Some(vec![(1, vec![book])]), ..Default::default() };
+    let sd = SaveData {
+        inventory_tree: Some(vec![book.clone()]),
+        books: Some(vec![((10, 20, 0, 761), [7; 9])]),
+        female: true,
+        name: Some("阿凡達".into()),
+        worn: Some(Vec::new()),
+        monsters: Some(vec![rexult_data::save::SavedMonster { shape: 533, frame: 0, pos: (1, 2, 0), alignment: 2, hp: 9, items: vec![book.clone()] }]),
+        weather: Some((0, 0)),
+        npc_items: Some(vec![(1, vec![book])]),
+        ..Default::default()
+    };
     let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
     assert_eq!(back, sd);
 }
@@ -1330,7 +1362,11 @@ fn monsters_get_gear_and_shoot() {
 #[test]
 fn lamp_light_is_translucent() {
     use rexult_data::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, ALL_LAYERS};
-    use rexult_data::{flex::Flex, palette::Palette, render::{MapRenderer, View}};
+    use rexult_data::{
+        flex::Flex,
+        palette::Palette,
+        render::{MapRenderer, View},
+    };
     let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
     let infos = ShapeInfos::load(&g).unwrap();
     assert!(infos.get(440).translucent);
@@ -1358,7 +1394,10 @@ fn gavel_makes_the_parrot_talk() {
     let infos = ShapeInfos::load(&g).unwrap();
     let mut m = WorldMap::load(&g).unwrap();
     m.add_initial_state(&g, &infos).unwrap();
-    let snap: Vec<WorldObj> = m.objects.iter().flatten()
+    let snap: Vec<WorldObj> = m
+        .objects
+        .iter()
+        .flatten()
         .filter(|o| o.kind != ObjKind::Npc && (o.tx as i64 - 968).abs() < 12 && (o.ty as i64 - 2133).abs() < 12)
         .map(|o| WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false })
         .collect();
@@ -1366,10 +1405,16 @@ fn gavel_makes_the_parrot_talk() {
     let (gavel, parrot) = (find(0), find(10));
     let mut vm = Vm::for_game(&g, None).unwrap();
     let said = |vm: &mut Vm| -> Vec<(ScriptTarget, String)> {
-        vm.drain_events().into_iter().filter_map(|e| match e {
-            Event::Script { target, ops, .. } => ops.into_iter().find_map(|c| match c { Cell::Str(t) => Some((target, t)), _ => None }),
-            _ => None,
-        }).collect()
+        vm.drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Script { target, ops, .. } => ops.into_iter().find_map(|c| match c {
+                    Cell::Str(t) => Some((target, t)),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .collect()
     };
     let hit = |vm: &mut Vm| {
         vm.load_objects(snap.clone());
@@ -1548,7 +1593,16 @@ fn party_fights_in_combat_mode() {
 #[test]
 fn save_keeps_npc_props() {
     use rexult_data::save::SaveData;
-    let mut sd = SaveData { inventory_tree: Some(Vec::new()), books: Some(Vec::new()), name: Some("阿凡達".into()), worn: Some(Vec::new()), monsters: Some(Vec::new()), weather: Some((0, 0)), npc_items: Some(Vec::new()), ..Default::default() };
+    let mut sd = SaveData {
+        inventory_tree: Some(Vec::new()),
+        books: Some(Vec::new()),
+        name: Some("阿凡達".into()),
+        worn: Some(Vec::new()),
+        monsters: Some(Vec::new()),
+        weather: Some((0, 0)),
+        npc_items: Some(Vec::new()),
+        ..Default::default()
+    };
     let old = SaveData::from_bytes(&sd.to_bytes()).unwrap();
     assert_eq!(old.npc_props, None);
     sd.npc_props = Some(vec![(0, [18, 1, 2, -3, 4, 5, 6, 7, 70_000, 9]), (1, [0; 10])]);
@@ -1998,7 +2052,8 @@ fn patrolling_npcs_follow_path_marks() {
             assert!(moved, "{game} {i} {}", m.npcs[i].name);
         }
         eprintln!("DIAG {game} patrol {report:?}");
-        let good: &[&str] = if game == "blackgate" { &["Jesse", "Stuart", "Amber", "Trent", "Paul", "Meryl", "Dustin", "Brion"] } else { &["Yelinda", "Password", "Jail_01", "D_Cantra", "Metal_man", "Hench1"] };
+        let good: &[&str] =
+            if game == "blackgate" { &["Jesse", "Stuart", "Amber", "Trent", "Paul", "Meryl", "Dustin", "Brion"] } else { &["Yelinda", "Password", "Jail_01", "D_Cantra", "Metal_man", "Hench1"] };
         for name in good {
             assert!(report.iter().any(|(_, n, seen)| n == name && *seen >= 2), "{game} {name} {report:?}");
         }
@@ -2216,12 +2271,7 @@ fn shy_npcs_still_reach_their_schedule_spot() {
     m.add_initial_state(&g, &infos).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let has = |_: u16, _: u8| true;
-    let (i, slot) = m
-        .npcs
-        .iter()
-        .enumerate()
-        .find_map(|(i, n)| (!n.unused).then(|| n.schedule.iter().find(|e| e.kind == 20).map(|e| (i, e.slot))).flatten())
-        .unwrap();
+    let (i, slot) = m.npcs.iter().enumerate().find_map(|(i, n)| (!n.unused).then(|| n.schedule.iter().find(|e| e.kind == 20).map(|e| (i, e.slot))).flatten()).unwrap();
     m.place_npcs(Some((slot + 7) % 8));
     let reqs = m.request_paths(slot);
     let req = reqs.iter().find(|r| r.idx == i).expect("換時段要移動");
@@ -2368,7 +2418,14 @@ fn blacksmiths_work_the_forge() {
             let has = |_: u16, _: u8| true;
             let at = m.npcs[i].cur;
             let mut rand = |n: u32| n.saturating_sub(1) / 2;
-            let shape = |m: &WorldMap, s: u16| m.objects.iter().flatten().filter(|o| o.shape == s && (o.tx as i32 - at.0 as i32).abs().max((o.ty as i32 - at.1 as i32).abs()) <= 24).map(|o| (o.tx, o.ty, o.tz, o.frame)).collect::<Vec<_>>();
+            let shape = |m: &WorldMap, s: u16| {
+                m.objects
+                    .iter()
+                    .flatten()
+                    .filter(|o| o.shape == s && (o.tx as i32 - at.0 as i32).abs().max((o.ty as i32 - at.1 as i32).abs()) <= 24)
+                    .map(|o| (o.tx, o.ty, o.tz, o.frame))
+                    .collect::<Vec<_>>()
+            };
             let (mut hot, mut spots, mut quenched) = (false, std::collections::BTreeSet::new(), 0);
             let mut was_hot = false;
             // 爐子和鐵砧的頂面（劍胚要被放上去的高度），以及一開始就在附近的劍胚。

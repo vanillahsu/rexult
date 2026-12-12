@@ -110,23 +110,13 @@ pub fn extract(game: &GameDir) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     if let Ok(path) = game.file("TEXT.FLX") {
         for t in text::read_text_flx(path)? {
-            entries.push(Entry {
-                key: text_key(t.index),
-                source: t.text,
-                target: String::new(),
-                roles: vec![text::category(t.index).to_string()],
-            });
+            entries.push(Entry { key: text_key(t.index), source: t.text, target: String::new(), roles: vec![text::category(t.index).to_string()] });
         }
     }
     let uc = Usecode::open(game.file("USECODE")?)?;
     for f in &uc.functions {
         for s in &f.strings {
-            entries.push(Entry {
-                key: usecode_key(f.id, s.offset),
-                source: s.text.clone(),
-                target: String::new(),
-                roles: s.roles(game.kind),
-            });
+            entries.push(Entry { key: usecode_key(f.id, s.offset), source: s.text.clone(), target: String::new(), roles: s.roles(game.kind) });
         }
     }
     Ok(entries)

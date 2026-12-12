@@ -67,7 +67,13 @@ impl Paperdoll {
         for line in text.lines() {
             let line = line.trim();
             if let Some(s) = line.strip_prefix("%%section ") {
-                section = if s.trim() == "characters" { "c" } else if s.trim() == "items" { "i" } else { "" };
+                section = if s.trim() == "characters" {
+                    "c"
+                } else if s.trim() == "items" {
+                    "i"
+                } else {
+                    ""
+                };
                 continue;
             }
             if line.starts_with("%%endsection") {
@@ -78,7 +84,10 @@ impl Paperdoll {
             let v: Vec<i32> = rest.split('/').map(|f| f.trim()).filter(|f| !f.is_empty()).filter_map(|f| f.parse().ok()).collect();
             match section {
                 "c" if v.len() >= 12 => {
-                    out.chars.insert(v[0] as u16, CharInfo { female: v[1] != 0, body_shape: v[3], body_frame: v[4], head_shape: v[5], head_frame: v[6], head_helm: v[7], arms_shape: v[8], arms: [v[9], v[10], v[11]] });
+                    out.chars.insert(
+                        v[0] as u16,
+                        CharInfo { female: v[1] != 0, body_shape: v[3], body_frame: v[4], head_shape: v[5], head_frame: v[6], head_helm: v[7], arms_shape: v[8], arms: [v[9], v[10], v[11]] },
+                    );
                 }
                 "i" if v.len() >= 8 => {
                     let f = |i: usize| v.get(i).copied().unwrap_or(-1);
@@ -119,9 +128,11 @@ pub struct Layer {
 }
 
 /// 沒有紙娃娃圖時，世界小圖的備用位置（依欄位編號 0–16）。
-pub const COORDS: [(i32, i32); 17] = [(76, 20), (115, 27), (105, 65), (38, 55), (55, 62), (80, 80), (84, 105), (90, 50), (117, 55), (45, 35), (44, 26), (69, 59), (59, 19), (94, 20), (76, 26), (76, 33), (73, 53)];
+pub const COORDS: [(i32, i32); 17] =
+    [(76, 20), (115, 27), (105, 65), (38, 55), (55, 62), (80, 80), (84, 105), (90, 50), (117, 55), (45, 35), (44, 26), (69, 59), (59, 19), (94, 20), (76, 26), (76, 33), (73, 53)];
 /// 各欄位的點擊熱區中心。
-pub const HOT: [(i32, i32); 17] = [(76, 20), (94, 27), (92, 61), (38, 55), (55, 62), (80, 80), (84, 105), (90, 50), (117, 55), (83, 43), (76, 41), (69, 59), (59, 19), (94, 20), (76, 26), (76, 33), (73, 53)];
+pub const HOT: [(i32, i32); 17] =
+    [(76, 20), (94, 27), (92, 61), (38, 55), (55, 62), (80, 80), (84, 105), (90, 50), (117, 55), (83, 43), (76, 41), (69, 59), (59, 19), (94, 20), (76, 26), (76, 33), (73, 53)];
 
 impl Paperdoll {
     /// 依 Exult `Paperdoll_gump::paint` 的順序算出角色與裝備的疊圖。

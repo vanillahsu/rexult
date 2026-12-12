@@ -45,9 +45,7 @@ impl UcString {
             let label = match u {
                 Use::Say => "say".to_string(),
                 Use::Match => "match".to_string(),
-                Use::Intrinsic(id) => game
-                    .intrinsic_name(*id as usize)
-                    .map_or_else(|| format!("intrinsic_{id:#x}"), str::to_string),
+                Use::Intrinsic(id) => game.intrinsic_name(*id as usize).map_or_else(|| format!("intrinsic_{id:#x}"), str::to_string),
                 Use::Call(f) => format!("call_{f:#06x}"),
                 Use::Other(0x12) => "assign".to_string(),
                 Use::Other(0x09) => "concat".to_string(),
@@ -97,14 +95,37 @@ fn rd32(b: &[u8], at: usize) -> Option<u32> {
 pub(crate) fn operand_len(op: u8) -> Option<usize> {
     Some(match op {
         0x02 | 0x5c | 0x5f => 10,
-        0x04 | 0x05 | 0x06 | 0x12 | 0x1c | 0x1d | 0x1e | 0x1f | 0x21 | 0x24 | 0x26 | 0x2f | 0x42 | 0x43
-        | 0x46 | 0x47 | 0x4c | 0x50 | 0x51 | 0x52 | 0x54 | 0x55 | 0x56 | 0x58 | 0x5a | 0x5b | 0x5d | 0x5e
-        | 0x61 => 2,
+        0x04 | 0x05 | 0x06 | 0x12 | 0x1c | 0x1d | 0x1e | 0x1f | 0x21 | 0x24 | 0x26 | 0x2f | 0x42 | 0x43 | 0x46 | 0x47 | 0x4c | 0x50 | 0x51 | 0x52 | 0x54 | 0x55 | 0x56 | 0x58 | 0x5a | 0x5b | 0x5d
+        | 0x5e | 0x61 => 2,
         0x07 | 0x31 | 0x4d | 0x57 => 4,
         0x38 | 0x39 => 3,
         0x44 | 0xd4 => 1,
-        0x09..=0x0f | 0x10 | 0x13 | 0x14 | 0x16..=0x1a | 0x22 | 0x25 | 0x2c | 0x2d | 0x2e | 0x30 | 0x32
-        | 0x33 | 0x3e | 0x3f | 0x40 | 0x48 | 0x4a | 0x4b | 0x53 | 0x59 | 0x60 | 0x62 | 0xae | 0xbf | 0xc2
+        0x09..=0x0f
+        | 0x10
+        | 0x13
+        | 0x14
+        | 0x16..=0x1a
+        | 0x22
+        | 0x25
+        | 0x2c
+        | 0x2d
+        | 0x2e
+        | 0x30
+        | 0x32
+        | 0x33
+        | 0x3e
+        | 0x3f
+        | 0x40
+        | 0x48
+        | 0x4a
+        | 0x4b
+        | 0x53
+        | 0x59
+        | 0x60
+        | 0x62
+        | 0xae
+        | 0xbf
+        | 0xc2
         | 0xc3 => 0,
         0x82 | 0xdc | 0xdf => 12,
         0x84 | 0x85 | 0x86 | 0x9c | 0x9d | 0x9f | 0xa4 | 0xc7 | 0xe1 => 4,
@@ -157,11 +178,7 @@ impl Usecode {
 }
 
 fn parse_function(id: u32, extended: bool, body: &[u8]) -> std::result::Result<UcFunction, String> {
-    let (data_len, data_start) = if extended {
-        (rd32(body, 0).ok_or("缺資料區長度")? as usize, 4)
-    } else {
-        (rd16(body, 0).ok_or("缺資料區長度")? as usize, 2)
-    };
+    let (data_len, data_start) = if extended { (rd32(body, 0).ok_or("缺資料區長度")? as usize, 4) } else { (rd16(body, 0).ok_or("缺資料區長度")? as usize, 2) };
     let data = body.get(data_start..data_start + data_len).ok_or("資料區超出函式範圍")?;
     let mut p = data_start + data_len;
     let num_args = rd16(body, p).ok_or("缺 num_args")?;

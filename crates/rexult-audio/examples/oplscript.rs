@@ -15,7 +15,9 @@ fn main() {
             o.write(r as usize, v);
         } else {
             let n: usize = it.next().unwrap().parse().unwrap();
-            for _ in 0..n { out.extend_from_slice(&o.sample().to_le_bytes()); }
+            for _ in 0..n {
+                out.extend_from_slice(&o.sample().to_le_bytes());
+            }
         }
     }
     std::io::stdout().write_all(&out).unwrap();

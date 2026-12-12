@@ -1,11 +1,11 @@
 //! usecode 的 script 在遊戲世界裡分步播放（Exult 的 `Usecode_script` 排在 time queue 上）。
 //! 對話或物件動作進行中整個暫停。
 
+use super::effects::LIGHTNING_TICKS;
+use super::walks::{Run, Walk};
 use super::{GameView, LabelAt, Loaded};
 use gpui_kit::Context;
 use rexult_data::map::{FixedObject, ObjKind};
-use super::effects::LIGHTNING_TICKS;
-use super::walks::{Run, Walk};
 use rexult_data::script::{Cell, Script, ScriptWorld};
 use rexult_data::vm::{Event, ScriptTarget, WorldObj};
 
@@ -17,9 +17,20 @@ const MAX_SCRIPTS: usize = 64;
 pub(crate) enum Target {
     Npc(usize),
     /// 世界物件：`(x, y, z, shape)`，移動或換 shape 時跟著更新。
-    Obj { x: u16, y: u16, z: u8, shape: u16 },
+    Obj {
+        x: u16,
+        y: u16,
+        z: u8,
+        shape: u16,
+    },
     /// 沒有世界物件可改的（蛋）：只有呼叫函式之類的指令有作用。
-    Virtual { x: u16, y: u16, z: u8, shape: u16, frame: u8 },
+    Virtual {
+        x: u16,
+        y: u16,
+        z: u8,
+        shape: u16,
+        frame: u8,
+    },
 }
 
 impl Running {

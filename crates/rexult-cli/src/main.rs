@@ -1,11 +1,11 @@
 use rexult_data::flex::Flex;
 use rexult_data::font::{BitmapFont, CjkFont, TextRenderer, TextStyle};
+use rexult_data::game::{GameDir, GameKind};
+use rexult_data::map::{ShapeInfos, WorldMap};
 use rexult_data::palette::Palette;
 use rexult_data::patch;
-use rexult_data::map::{ShapeInfos, WorldMap};
 use rexult_data::render::{MapRenderer, View};
 use rexult_data::shape;
-use rexult_data::game::{GameDir, GameKind};
 use rexult_data::translation::{self, TranslationFile};
 use rexult_data::usecode::Usecode;
 use std::path::PathBuf;
@@ -60,7 +60,27 @@ struct Args {
 }
 
 fn parse_args() -> R<Args> {
-    let mut a = Args { pos: vec![], out: None, tsv: None, game: None, merge: false, frame: 0, font: 0, pal: 0, scale: 1, cjk_font: None, view: [1000, 2300, 80, 50], lift: 255, overview: false, no_state: false, pick: None, usecode: None, hour: None, time: None, layers: rexult_data::map::ALL_LAYERS };
+    let mut a = Args {
+        pos: vec![],
+        out: None,
+        tsv: None,
+        game: None,
+        merge: false,
+        frame: 0,
+        font: 0,
+        pal: 0,
+        scale: 1,
+        cjk_font: None,
+        view: [1000, 2300, 80, 50],
+        lift: 255,
+        overview: false,
+        no_state: false,
+        pick: None,
+        usecode: None,
+        hour: None,
+        time: None,
+        layers: rexult_data::map::ALL_LAYERS,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -130,9 +150,7 @@ fn write_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32, scale: u32) ->
 fn run() -> R<()> {
     let a = parse_args()?;
     let cmd = a.pos.first().map(String::as_str).ok_or("缺少子命令")?;
-    let dir = || -> R<GameDir> {
-        Ok(GameDir::detect(a.pos.get(1).ok_or("缺少遊戲目錄")?, a.game)?)
-    };
+    let dir = || -> R<GameDir> { Ok(GameDir::detect(a.pos.get(1).ok_or("缺少遊戲目錄")?, a.game)?) };
     match cmd {
         "info" => {
             let g = dir()?;
@@ -245,7 +263,11 @@ fn run() -> R<()> {
             let mut worn = Vec::new();
             for it in &av.items {
                 let sl = ready.get(&it.shape).copied().unwrap_or(0);
-                let Some(sp) = [(1u8, 0i32), (2, 10), (3, 9), (4, 5), (5, 6), (6, 3), (7, 8), (8, 3), (9, 4), (10, 7), (11, 2), (12, 11), (13, 15), (14, 16), (15, 14)].iter().find(|x| x.0 == sl).map(|x| x.1) else { continue };
+                let Some(sp) =
+                    [(1u8, 0i32), (2, 10), (3, 9), (4, 5), (5, 6), (6, 3), (7, 8), (8, 3), (9, 4), (10, 7), (11, 2), (12, 11), (13, 15), (14, 16), (15, 14)].iter().find(|x| x.0 == sl).map(|x| x.1)
+                else {
+                    continue;
+                };
                 if used.insert(sp) {
                     worn.push((sp, it.shape, it.frame));
                 }
@@ -424,8 +446,7 @@ fn run() -> R<()> {
             let name = vm.npcs.get(npc as usize).map(|n| n.name.clone()).ok_or("NPC 編號超出範圍")?;
             eprintln!("與 #{npc} {name} 對話（函式 {:#06x}）", 0x400 + npc);
             vm.start_conversation(npc)?;
-            let mut picks: std::collections::VecDeque<String> =
-                a.pick.as_deref().map(|p| p.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default();
+            let mut picks: std::collections::VecDeque<String> = a.pick.as_deref().map(|p| p.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default();
             let scripted = a.pick.is_some();
             let show = |vm: &mut Vm| {
                 for e in vm.drain_events() {
@@ -437,7 +458,27 @@ fn run() -> R<()> {
                         Event::Bark { npc, text } => println!("[#{npc} 說：{text}]"),
                         Event::Message(m) => println!("[訊息：{m}]"),
                         // 終端機沒有世界可以播放。
-                        Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Fade { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } | Event::PathRun { .. } | Event::PathFail { .. } | Event::Sprite { .. } | Event::Lightning | Event::Quake { .. } => {}
+                        Event::Script { .. }
+                        | Event::HaltScripts(_)
+                        | Event::Summon { .. }
+                        | Event::Kill { .. }
+                        | Event::Resurrect { .. }
+                        | Event::MoveParty { .. }
+                        | Event::MoveNpc { .. }
+                        | Event::Restart
+                        | Event::Schedule { .. }
+                        | Event::Alignment { .. }
+                        | Event::Fade { .. }
+                        | Event::Nap { .. }
+                        | Event::AdvanceTime { .. }
+                        | Event::Remove { .. }
+                        | Event::Reschedule { .. }
+                        | Event::RunSchedule { .. }
+                        | Event::PathRun { .. }
+                        | Event::PathFail { .. }
+                        | Event::Sprite { .. }
+                        | Event::Lightning
+                        | Event::Quake { .. } => {}
                     }
                 }
             };
@@ -470,10 +511,7 @@ fn run() -> R<()> {
                         let idx = if scripted {
                             let want = picks.pop_front();
                             match want {
-                                Some(w) => answers
-                                    .iter()
-                                    .position(|t| t.eq_ignore_ascii_case(&w))
-                                    .or_else(|| w.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&n| n < answers.len())),
+                                Some(w) => answers.iter().position(|t| t.eq_ignore_ascii_case(&w)).or_else(|| w.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&n| n < answers.len())),
                                 None => answers.iter().position(|t| t.eq_ignore_ascii_case("bye")).or(Some(answers.len() - 1)),
                             }
                             .unwrap_or_else(|| {

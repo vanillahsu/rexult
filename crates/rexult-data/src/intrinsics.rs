@@ -516,4 +516,3 @@ pub const SI_INTRINSICS: [&str; 256] = [
     "UNKNOWN",
     "UNKNOWN",
 ];
-

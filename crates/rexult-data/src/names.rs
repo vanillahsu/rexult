@@ -69,14 +69,22 @@ impl FrameNames {
             1 | 2 => {
                 let Some(msg) = misc(e.msg) else { return plain(src.shape) };
                 let other = misc(e.other).unwrap_or_else(|| src.shape.to_string());
-                if e.kind == 1 { other + &msg } else { msg + &other }
+                if e.kind == 1 {
+                    other + &msg
+                } else {
+                    msg + &other
+                }
             }
             _ => {
                 // 3、4：接上 NPC 的名字（骨灰罈）。屍體（沒有預設名稱的）不知道會復活成誰，用種類名稱。
                 let who = if e.other == -255 { None } else { quality.and_then(|q| (src.npc)(q as usize)) };
                 match (who, misc(e.msg)) {
                     (Some(who), Some(msg)) => {
-                        if e.kind == 3 { who + &msg } else { msg + &who }
+                        if e.kind == 3 {
+                            who + &msg
+                        } else {
+                            msg + &who
+                        }
                     }
                     _ if e.other == -1 => String::new(),
                     _ => misc(e.other).map_or_else(|| plain(src.shape), |m| plain(&m)),

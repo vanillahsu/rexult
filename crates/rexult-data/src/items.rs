@@ -216,10 +216,7 @@ mod tests {
         let (mut cflat, cpaths) = flatten(&chest);
         cflat[0].2 = 0;
         // 背包排在箱子前面處理，和遊戲一樣。
-        let mut lists = [
-            Synced { items: Vec::new(), flat: vec![(BOOK_SHAPE, 0, 1, 0)], paths: Vec::new() },
-            Synced { items: chest, flat: cflat, paths: cpaths },
-        ];
+        let mut lists = [Synced { items: Vec::new(), flat: vec![(BOOK_SHAPE, 0, 1, 0)], paths: Vec::new() }, Synced { items: chest, flat: cflat, paths: cpaths }];
         let mut pool = Vec::new();
         apply_lists(&mut lists, &mut pool);
         assert!(lists[1].items.is_empty() && pool.is_empty());

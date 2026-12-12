@@ -10,9 +10,9 @@
 
 use crate::flex::Flex;
 use crate::forge::{self, Forge};
-use crate::patrol::{self, PathMark, Patrol};
 use crate::game::GameDir;
 use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE};
+use crate::patrol::{self, PathMark, Patrol};
 use crate::{fmt_err, Result};
 use std::collections::HashMap;
 
@@ -183,9 +183,9 @@ const SLEEP_FRAME: u8 = 13;
 /// 日程活動 → 抵達後的姿勢影格（Exult `Actor::Frames`：坐 10、睡 13、雙手向外 15）。
 pub fn pose_for(kind: u8) -> Option<u8> {
     match kind {
-        14 => Some(13),                 // 睡覺
+        14 => Some(13),                    // 睡覺
         5 | 16 | 26 | 30 | 19 => Some(10), // 吃飯、坐著、旅店用餐、辦公、縫紉
-        28 => Some(15),                 // 傳教
+        28 => Some(15),                    // 傳教
         _ => None,
     }
 }
@@ -282,7 +282,11 @@ fn strike(objects: &mut [Vec<FixedObject>], kind: u8, at: (u16, u16), rand: &mut
         return Struck::Uncovered;
     }
     o.frame += 1;
-    if o.frame >= 3 { Struck::Done } else { Struck::Again }
+    if o.frame >= 3 {
+        Struck::Done
+    } else {
+        Struck::Again
+    }
 }
 
 /// 揮完一輪的結果。
@@ -300,7 +304,11 @@ enum Struck {
 pub(crate) fn facing_toward(from: (u16, u16), to: (u16, u16)) -> u8 {
     let (dx, dy) = (to.0 as i32 - from.0 as i32, to.1 as i32 - from.1 as i32);
     if dy.abs() >= dx.abs() {
-        if dy < 0 { 0 } else { 16 }
+        if dy < 0 {
+            0
+        } else {
+            16
+        }
     } else if dx > 0 {
         48
     } else {
@@ -330,7 +338,17 @@ pub(crate) fn walkable(col: &crate::walk::Collision, z: u8, path: &[(u16, u16)])
 /// 踱步：沿一個軸走到底（最多 16 格），下次往回走。
 fn pace(n: &mut Npc, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>, horizontal: bool) {
     // 影格組起點：北 0、南 16、西 32、東 48。
-    let forward = if horizontal { if n.facing == 48 { -1 } else { 1 } } else if n.facing == 16 { -1 } else { 1 };
+    let forward = if horizontal {
+        if n.facing == 48 {
+            -1
+        } else {
+            1
+        }
+    } else if n.facing == 16 {
+        -1
+    } else {
+        1
+    };
     let mut path = Vec::new();
     let (mut x, mut y) = (n.cur.0 as i32, n.cur.1 as i32);
     let mut z = n.tz as i32;
@@ -369,20 +387,49 @@ pub fn anim_for(kind: u8, npc: u8) -> Option<(&'static [u8], bool)> {
             1 => (&[14, 15], false),      // 甩手
             _ => (SWING, false),          // 出拳
         }),
-        6 | 8 | 13 => Some((SWING, false)), // 耕作、採礦、打鐵
+        6 | 8 | 13 => Some((SWING, false)),      // 耕作、採礦、打鐵
         21 | 18 => Some((&[0, 0, 5, 0], false)), // 實驗室、烘焙：不時伸手
-        25 => Some((&[14, 15], false)),     // 兒童遊戲
-        17 => Some((&[14, 14, 15, 15], false)), // 吃草：低頭
-        7 => Some((&[0, 0, 0, 5], false)),  // 顧店：偶爾伸手
+        25 => Some((&[14, 15], false)),          // 兒童遊戲
+        17 => Some((&[14, 14, 15, 15], false)),  // 吃草：低頭
+        7 => Some((&[0, 0, 0, 5], false)),       // 顧店：偶爾伸手
         _ => None,
     }
 }
 
 pub fn schedule_name(kind: u8) -> &'static str {
     const N: [&str; 32] = [
-        "戰鬥", "水平踱步", "垂直踱步", "交談", "跳舞", "吃飯", "耕作", "顧店", "採礦", "跟隨", "站立", "閒逛", "漫遊", "打鐵",
-        "睡覺", "等待", "坐著", "吃草", "烘焙", "縫紉", "害羞", "實驗室", "偷竊", "服務生", "特殊", "兒童遊戲", "旅店用餐",
-        "決鬥", "傳教", "巡邏", "辦公", "跟隨主角",
+        "戰鬥",
+        "水平踱步",
+        "垂直踱步",
+        "交談",
+        "跳舞",
+        "吃飯",
+        "耕作",
+        "顧店",
+        "採礦",
+        "跟隨",
+        "站立",
+        "閒逛",
+        "漫遊",
+        "打鐵",
+        "睡覺",
+        "等待",
+        "坐著",
+        "吃草",
+        "烘焙",
+        "縫紉",
+        "害羞",
+        "實驗室",
+        "偷竊",
+        "服務生",
+        "特殊",
+        "兒童遊戲",
+        "旅店用餐",
+        "決鬥",
+        "傳教",
+        "巡邏",
+        "辦公",
+        "跟隨主角",
     ];
     N.get(kind as usize).copied().unwrap_or("其他")
 }
@@ -404,12 +451,7 @@ pub fn read_schedules(data: &[u8]) -> Vec<Vec<ScheduleEntry>> {
         for e in from..to.max(from) {
             let Some(b) = data.get(base + 4 * e..base + 4 * e + 4) else { break };
             let (sx, sy) = (b[3] as usize % 12, b[3] as usize / 12);
-            out[k].push(ScheduleEntry {
-                slot: b[0] & 7,
-                kind: b[0] >> 3,
-                tx: (sx * 256 + b[1] as usize) as u16,
-                ty: (sy * 256 + b[2] as usize) as u16,
-            });
+            out[k].push(ScheduleEntry { slot: b[0] & 7, kind: b[0] >> 3, tx: (sx * 256 + b[1] as usize) as u16, ty: (sy * 256 + b[2] as usize) as u16 });
         }
     }
     out
@@ -508,21 +550,27 @@ fn read_ireg(
         let Some(raw) = c.take(entlen) else { return };
         let (cx, cy) = ((raw[0] >> 4) as usize, (raw[1] >> 4) as usize);
         let (tilex, tiley) = if in_container { (raw[0] as usize, raw[1] as usize) } else { ((raw[0] & 15) as usize, (raw[1] & 15) as usize) };
-        let (shape, frame, e) = if extended == 1 {
-            (raw[2] as u16 | (raw[3] as u16) << 8, raw[4], &raw[1..])
-        } else {
-            (raw[2] as u16 | ((raw[3] & 3) as u16) << 8, raw[3] >> 2, raw)
-        };
+        let (shape, frame, e) = if extended == 1 { (raw[2] as u16 | (raw[3] as u16) << 8, raw[4], &raw[1..]) } else { (raw[2] as u16 | ((raw[3] & 3) as u16) << 8, raw[3] >> 2, raw) };
         let lift = |v: u8| -> u8 {
             let swapped = v.rotate_left(4);
-            if ext_lift { swapped } else { swapped & 15 }
+            if ext_lift {
+                swapped
+            } else {
+                swapped & 15
+            }
         };
         let class = infos.get(shape).class;
         // 607 = 巡邏路徑標記：Exult 也只在編輯模式才畫，遊戲中看不見也不擋路。
         if shape == 607 && !in_container {
             if let Some(marks) = marks.as_deref_mut() {
                 let (x, y) = (((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16);
-                let (z, quality) = if testlen == 12 || testlen == 13 { (lift(e[9 + (testlen == 13) as usize]), e[7]) } else if testlen >= 14 { (lift(e[9]), 0) } else { (lift(e[4]), e[5]) };
+                let (z, quality) = if testlen == 12 || testlen == 13 {
+                    (lift(e[9 + (testlen == 13) as usize]), e[7])
+                } else if testlen >= 14 {
+                    (lift(e[9]), 0)
+                } else {
+                    (lift(e[4]), e[5])
+                };
                 marks.push(PathMark { pos: (x, y, z), num: frame, quality });
             }
             continue;
@@ -549,7 +597,13 @@ fn read_ireg(
             (lift(e[9]), false)
         };
         // 數量／品質欄位：簡單項目在 e[5]，容器類在 e[7]；有「數量」屬性的 shape 用低 7 位元當數量。
-        let qbyte = if testlen == 6 || testlen == 10 { e[5] } else if testlen == 12 || testlen == 13 { e[7] } else { 0 };
+        let qbyte = if testlen == 6 || testlen == 10 {
+            e[5]
+        } else if testlen == 12 || testlen == 13 {
+            e[7]
+        } else {
+            0
+        };
         let quantity = carried(class, shape, qbyte);
         let mut kids = Vec::new();
         if children {
@@ -658,7 +712,10 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             facing: 16,
             phase: 0,
             wait: 0,
-            follow: false, scripted: false, held: false, roam: None,
+            follow: false,
+            scripted: false,
+            held: false,
+            roam: None,
             monster: false,
             items: Vec::new(),
             action: None,
@@ -700,7 +757,11 @@ impl Npc {
     pub fn walk_frame(&mut self, dx: i32, dy: i32, has_frame: &dyn Fn(u16, u8) -> bool) {
         const CYCLE: [u8; 4] = [1, 0, 2, 0];
         self.facing = if dy.abs() >= dx.abs() {
-            if dy < 0 { 0 } else { 16 }
+            if dy < 0 {
+                0
+            } else {
+                16
+            }
         } else if dx > 0 {
             48
         } else {
@@ -1085,7 +1146,14 @@ impl WorldMap {
     /// 只處理 `near` 附近的 NPC（遠處的 Exult 也不活動）。`rand(n)` 回傳 `0..n`。
     /// NPC 不會開門，所以不走穿過 `closed`（關著的門）的路；`except` 是聖者正要找的人，停下來等。
     /// 回傳走到聖者身邊、想開口的 NPC（開口後用 [`Self::mark_talked`] 記下）。
-    pub fn roam_npcs(&mut self, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>, near: (u16, u16), except: Option<usize>, rand: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
+    pub fn roam_npcs(
+        &mut self,
+        col: &crate::walk::Collision,
+        closed: &std::collections::HashSet<(u16, u16)>,
+        near: (u16, u16),
+        except: Option<usize>,
+        rand: &mut dyn FnMut(u32) -> u32,
+    ) -> Option<usize> {
         const RANGE: i32 = 48;
         /// Exult `Talk_schedule`：這麼近就可以開口。
         const TALK: i32 = 5;
@@ -1117,7 +1185,18 @@ impl WorldMap {
             if kind == 3 {
                 let z = near_z.unwrap_or(n.tz);
                 let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
-                let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+                let roam = n.roam.get_or_insert(Roam {
+                    center: n.cur,
+                    home: n.path_goal.or(Some(n.cur)),
+                    pause: 0,
+                    patrol: Patrol::default(),
+                    talked: false,
+                    work: None,
+                    swinging: false,
+                    grown: 0,
+                    forge: Forge::default(),
+                    bowing: false,
+                });
                 if roam.talked {
                     continue;
                 }
@@ -1150,7 +1229,18 @@ impl WorldMap {
                 if transit && d > if kind == 9 { 20 } else { 10 } {
                     continue;
                 }
-                let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+                let roam = n.roam.get_or_insert(Roam {
+                    center: n.cur,
+                    home: n.path_goal.or(Some(n.cur)),
+                    pause: 0,
+                    patrol: Patrol::default(),
+                    talked: false,
+                    work: None,
+                    swinging: false,
+                    grown: 0,
+                    forge: Forge::default(),
+                    bowing: false,
+                });
                 if roam.pause > 0 {
                     roam.pause -= 1;
                     continue;
@@ -1217,7 +1307,18 @@ impl WorldMap {
             if n.roam.is_none() && n.path_goal.is_some_and(|g| g != n.cur) {
                 continue;
             }
-            let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+            let roam = n.roam.get_or_insert(Roam {
+                center: n.cur,
+                home: n.path_goal.or(Some(n.cur)),
+                pause: 0,
+                patrol: Patrol::default(),
+                talked: false,
+                work: None,
+                swinging: false,
+                grown: 0,
+                forge: Forge::default(),
+                bowing: false,
+            });
             if roam.pause > 0 {
                 roam.pause -= 1;
                 continue;
@@ -1314,7 +1415,11 @@ impl WorldMap {
             };
             if kind == 25 {
                 // Exult `Kid_games_schedule`：挑 16 格內的另一個孩子追過去。
-                let others: Vec<(u16, u16)> = kids.iter().filter(|&&(j, p, z)| j != i && z / 5 == n.tz / 5 && (2..16).contains(&(p.0 as i32 - n.cur.0 as i32).abs().max((p.1 as i32 - n.cur.1 as i32).abs()))).map(|&(_, p, _)| p).collect();
+                let others: Vec<(u16, u16)> = kids
+                    .iter()
+                    .filter(|&&(j, p, z)| j != i && z / 5 == n.tz / 5 && (2..16).contains(&(p.0 as i32 - n.cur.0 as i32).abs().max((p.1 as i32 - n.cur.1 as i32).abs())))
+                    .map(|&(_, p, _)| p)
+                    .collect();
                 let pick = (!others.is_empty()).then(|| rand(others.len() as u32) as usize).and_then(|k| others.get(k).copied());
                 if let Some(mut p) = pick.and_then(|to| col.find_path(n.cur, to, n.tz as i32, 2_000)).filter(|p| p.iter().all(|t| !closed.contains(t))) {
                     p.pop(); // 停在對方旁邊
@@ -1374,7 +1479,18 @@ impl WorldMap {
     /// 已經和這位 NPC 講過話了（不論誰先開口）：「走過來講話」到行程再被設定之前不重複。
     pub fn mark_talked(&mut self, idx: usize) {
         if let Some(n) = self.npcs.get_mut(idx).filter(|n| n.action == Some(3)) {
-            let roam = n.roam.get_or_insert(Roam { center: n.cur, home: n.path_goal.or(Some(n.cur)), pause: 0, patrol: Patrol::default(), talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+            let roam = n.roam.get_or_insert(Roam {
+                center: n.cur,
+                home: n.path_goal.or(Some(n.cur)),
+                pause: 0,
+                patrol: Patrol::default(),
+                talked: false,
+                work: None,
+                swinging: false,
+                grown: 0,
+                forge: Forge::default(),
+                bowing: false,
+            });
             roam.talked = true;
         }
     }
@@ -1545,15 +1661,7 @@ impl WorldMap {
             let (tx, ty, tz) = n.display_pos();
             let (cx, cy) = (tx as usize / 16, ty as usize / 16);
             if cx < CHUNKS_PER_SIDE && cy < CHUNKS_PER_SIDE {
-                self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject {
-                    kind: ObjKind::Npc,
-                    tx,
-                    ty,
-                    tz,
-                    shape: n.shape,
-                    frame: n.frame,
-                    quality: 0,
-                });
+                self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality: 0 });
                 placed += 1;
             }
         }
@@ -1683,7 +1791,10 @@ impl WorldMap {
             facing: 16,
             phase: 0,
             wait: 0,
-            follow: false, scripted: false, held: false, roam: None,
+            follow: false,
+            scripted: false,
+            held: false,
+            roam: None,
             monster: true,
             items: Vec::new(),
             action: None,

@@ -104,7 +104,14 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             _ if foe && avatar_up => Some(0),
             // 沒有醒著的對手了，才打昏倒的（Exult 同樣如此），重傷到一定程度就會死。
             _ if foe => Some(
-                npcs.iter().enumerate().skip(1).filter(|&(j, t)| j != i && alive(t) && t.knocked_out() && (t.tz as i32 - z as i32).abs() <= 3).map(|(j, t)| (distance(pos, t.cur), j)).min().filter(|&(d, _)| d < d_avatar).map_or(0, |(_, j)| j),
+                npcs.iter()
+                    .enumerate()
+                    .skip(1)
+                    .filter(|&(j, t)| j != i && alive(t) && t.knocked_out() && (t.tz as i32 - z as i32).abs() <= 3)
+                    .map(|(j, t)| (distance(pos, t.cur), j))
+                    .min()
+                    .filter(|&(d, _)| d < d_avatar)
+                    .map_or(0, |(_, j)| j),
             ),
             _ => None,
         };
@@ -158,13 +165,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         // 隊友算上身上最好的武器。
         let wielded = if n.follow { n.items.iter().filter_map(|it| field.weapons.get(&it.shape)).map(|&w| w as i64).max().unwrap_or(0) } else { 0 };
         // 射得到（射程內、中間沒有牆）就站定了射。
-        let shot = (d > 1)
-            .then(|| ranged_attack(n.monster.then_some(n.shape), &n.items, field.shots, field.weapons, field.ammo_family))
-            .flatten()
-            .filter(|s| {
-                d <= (s.range as i32).min(RANGE)
-                    && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
-            });
+        let shot = (d > 1).then(|| ranged_attack(n.monster.then_some(n.shape), &n.items, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
+            d <= (s.range as i32).min(RANGE) && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
+        });
         let mut damage = 0;
         if d <= 1 && (tz as i32 - z as i32).abs() <= 3 {
             n.path.clear();

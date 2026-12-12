@@ -45,7 +45,10 @@ impl GameView {
         match body {
             Some((shape, frame)) => {
                 // 同一格已有同外形的屍體時換一格，內容物才不會混在一起。
-                let (x, y) = (0..8u16).map(|k| (x.saturating_add(k), y)).find(|&(x, y)| !l.map.objects[(y as usize / 16) * 192 + x as usize / 16].iter().any(|o| (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape))).unwrap_or((x, y));
+                let (x, y) = (0..8u16)
+                    .map(|k| (x.saturating_add(k), y))
+                    .find(|&(x, y)| !l.map.objects[(y as usize / 16) * 192 + x as usize / 16].iter().any(|o| (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape)))
+                    .unwrap_or((x, y));
                 let frame = if l.renderer.has_frame(shape, frame | facing) { frame | facing } else { frame };
                 l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(FixedObject { kind: ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: number });
                 if !items.is_empty() {

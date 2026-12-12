@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use crate::map::{FixedObject, ObjKind};
-use crate::state::{Npc, chunk_index, facing_toward, nearby, walkable};
+use crate::state::{chunk_index, facing_toward, nearby, walkable, Npc};
 use crate::walk::Collision;
 
 const BLANK: u16 = 668;

@@ -7,12 +7,12 @@ use crate::make_image;
 use gpui_kit::component::{button::*, checkbox::Checkbox, h_flex, v_flex, ActiveTheme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rexult_data::game::GameKind;
 use rexult_data::flex::Flex;
 use rexult_data::game::GameDir;
+use rexult_data::game::GameKind;
 use rexult_data::palette::Palette;
 use rexult_data::shape::parse_shape;
-use rexult_data::vm::{NumberAsk, Event, ScriptTarget, Stop, Vm, WorldObj};
+use rexult_data::vm::{Event, NumberAsk, ScriptTarget, Stop, Vm, WorldObj};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -178,7 +178,16 @@ impl TalkView {
 
     /// 遊戲內：對世界物件執行 usecode（雙擊事件）。`objs` 是物件快照，`item` 是被點的那個；
     /// `npc_pos` 讓 usecode 看得到 NPC 的位置。執行後用 [`Self::take_world`] 取回變更。
-    pub fn start_object(&mut self, item: usize, func: u32, event: i64, objs: Vec<WorldObj>, npc_pos: &[(usize, (i64, i64, i64))], hour: i64, conts: std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>>) {
+    pub fn start_object(
+        &mut self,
+        item: usize,
+        func: u32,
+        event: i64,
+        objs: Vec<WorldObj>,
+        npc_pos: &[(usize, (i64, i64, i64))],
+        hour: i64,
+        conts: std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>>,
+    ) {
         if !self.compact {
             self.compact = true;
             self.avatar_face = self.face_image(0, 0);
@@ -574,7 +583,26 @@ impl TalkView {
                     self.faces_on.say(true, &m);
                     self.log.push(Line::Note(m))
                 }
-                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } | Event::PathRun { .. } | Event::PathFail { .. } | Event::Sprite { .. } | Event::Lightning | Event::Quake { .. }) => self.scripts.push(e),
+                e @ (Event::Script { .. }
+                | Event::HaltScripts(_)
+                | Event::Summon { .. }
+                | Event::Kill { .. }
+                | Event::Resurrect { .. }
+                | Event::MoveParty { .. }
+                | Event::MoveNpc { .. }
+                | Event::Restart
+                | Event::Schedule { .. }
+                | Event::Alignment { .. }
+                | Event::Nap { .. }
+                | Event::AdvanceTime { .. }
+                | Event::Remove { .. }
+                | Event::Reschedule { .. }
+                | Event::RunSchedule { .. }
+                | Event::PathRun { .. }
+                | Event::PathFail { .. }
+                | Event::Sprite { .. }
+                | Event::Lightning
+                | Event::Quake { .. }) => self.scripts.push(e),
                 // 淡出淡入不等對話結束。
                 Event::Fade { out, cycles } => self.fade = Some((out, cycles)),
             }
@@ -715,34 +743,30 @@ impl TalkView {
             let who = face.map_or(self.selected, |(shape, _)| usize::try_from(shape).ok());
             let name = who.and_then(|n| self.npcs.iter().find(|(i, _)| *i == n).map(|(_, s)| s.clone()));
             rows.push(
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .when_some(im, |d, im| d.child(div().flex_none().border_2().border_color(edge).child(img(im))))
-                    .child(
-                        v_flex()
-                            .id(("npc-speech", idx))
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .px_3()
-                            .py_2()
-                            .bg(parchment)
-                            .text_color(ink)
-                            .border_2()
-                            .border_color(edge)
-                            .rounded_md()
-                            // 不是正在說話的那一位稍微淡一點。
-                            .when(!speaking, |d| d.opacity(0.75))
-                            .when_some(name, |d, n| d.child(div().text_sm().font_weight(FontWeight::BOLD).child(n)))
-                            .children(lines.into_iter().map(|(note, t)| if note { div().text_sm().child(format!("（{t}）")) } else { div().child(t) }))
-                            .when(advance_on_click, |d| {
-                                d.cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
-                                    t.advance();
-                                    cx.notify();
-                                }))
-                            }),
-                    ),
+                h_flex().gap_2().items_start().when_some(im, |d, im| d.child(div().flex_none().border_2().border_color(edge).child(img(im)))).child(
+                    v_flex()
+                        .id(("npc-speech", idx))
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .bg(parchment)
+                        .text_color(ink)
+                        .border_2()
+                        .border_color(edge)
+                        .rounded_md()
+                        // 不是正在說話的那一位稍微淡一點。
+                        .when(!speaking, |d| d.opacity(0.75))
+                        .when_some(name, |d, n| d.child(div().text_sm().font_weight(FontWeight::BOLD).child(n)))
+                        .children(lines.into_iter().map(|(note, t)| if note { div().text_sm().child(format!("（{t}）")) } else { div().child(t) }))
+                        .when(advance_on_click, |d| {
+                            d.cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
+                                t.advance();
+                                cx.notify();
+                            }))
+                        }),
+                ),
             );
         }
         let top = v_flex().gap_2().p_2().children(rows);
@@ -764,39 +788,27 @@ impl TalkView {
             State::Target => h_flex()
                 .gap_2()
                 .child(div().child("請在畫面上點選目標…"))
-                .child(
-                    div().id("cancel-target").cursor_pointer().text_color(keyword).child("［取消］").on_click(cx.listener(|t, _, _, cx| {
-                        t.provide_target(None, None);
-                        cx.notify();
-                    })),
-                )
+                .child(div().id("cancel-target").cursor_pointer().text_color(keyword).child("［取消］").on_click(cx.listener(|t, _, _, cx| {
+                    t.provide_target(None, None);
+                    cx.notify();
+                })))
                 .into_any_element(),
             State::Choice(answers) => h_flex()
                 .gap_x_5()
                 .gap_y_1()
                 .flex_wrap()
                 .children(answers.into_iter().enumerate().map(|(i, a)| {
-                    div()
-                        .id(("ans", i))
-                        .cursor_pointer()
-                        .text_color(keyword)
-                        .font_weight(FontWeight::BOLD)
-                        .hover(|d| d.underline())
-                        .child(if i < 9 { format!("{}.{a}", i + 1) } else { a })
-                        .on_click(cx.listener(move |t, _, _, cx| {
+                    div().id(("ans", i)).cursor_pointer().text_color(keyword).font_weight(FontWeight::BOLD).hover(|d| d.underline()).child(if i < 9 { format!("{}.{a}", i + 1) } else { a }).on_click(
+                        cx.listener(move |t, _, _, cx| {
                             t.choose(i);
                             cx.notify();
-                        }))
+                        }),
+                    )
                 }))
                 .into_any_element(),
-            State::Finished(_) => div()
-                .id("leave")
-                .cursor_pointer()
-                .text_color(keyword)
-                .font_weight(FontWeight::BOLD)
-                .child("▶ 離開對話")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk)))
-                .into_any_element(),
+            State::Finished(_) => {
+                div().id("leave").cursor_pointer().text_color(keyword).font_weight(FontWeight::BOLD).child("▶ 離開對話").on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk))).into_any_element()
+            }
         };
         let bottom = h_flex()
             .gap_2()
@@ -836,25 +848,18 @@ impl Render for TalkView {
                         v_flex()
                             .p_3()
                             .gap_2()
-                            .child(
-                                Checkbox::new("use-patch")
-                                    .label("套用目前的譯文")
-                                    .checked(self.use_patch)
-                                    .on_click(cx.listener(|t, v: &bool, _, cx| {
-                                        t.use_patch = *v;
-                                        if let Some(n) = t.selected {
-                                            t.start(n);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(div().text_xs().text_color(muted).child(
-                                if self.patch.is_none() {
-                                    "（尚無譯文可套用；先在「翻譯」分頁填寫）".to_string()
-                                } else {
-                                    "譯文來自翻譯分頁目前的內容".to_string()
-                                },
-                            ))
+                            .child(Checkbox::new("use-patch").label("套用目前的譯文").checked(self.use_patch).on_click(cx.listener(|t, v: &bool, _, cx| {
+                                t.use_patch = *v;
+                                if let Some(n) = t.selected {
+                                    t.start(n);
+                                }
+                                cx.notify();
+                            })))
+                            .child(div().text_xs().text_color(muted).child(if self.patch.is_none() {
+                                "（尚無譯文可套用；先在「翻譯」分頁填寫）".to_string()
+                            } else {
+                                "譯文來自翻譯分頁目前的內容".to_string()
+                            }))
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -922,35 +927,19 @@ impl Render for TalkView {
                                 v_flex()
                                     .gap_1()
                                     .child(div().font_weight(FontWeight::BOLD).child(match selected {
-                                        Some(n) => format!(
-                                            "#{n} {}",
-                                            self.npcs.iter().find(|(i, _)| *i == n).map(|(_, s)| s.as_str()).unwrap_or("")
-                                        ),
+                                        Some(n) => format!("#{n} {}", self.npcs.iter().find(|(i, _)| *i == n).map(|(_, s)| s.as_str()).unwrap_or("")),
                                         None => "請從左邊選一位 NPC 開始對話".to_string(),
                                     }))
-                                    .child(div().text_xs().text_color(muted).child(
-                                        "原文仍是英文時顯示原版文字；套用譯文後會顯示你填寫的繁體中文。@ 顯示為引號。",
-                                    )),
+                                    .child(div().text_xs().text_color(muted).child("原文仍是英文時顯示原版文字；套用譯文後會顯示你填寫的繁體中文。@ 顯示為引號。")),
                             ),
                     )
-                    .child(
-                        v_flex()
-                            .id("talk-log")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.log_scroll)
-                            .gap_2()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(border)
-                            .children(self.log.iter().map(|l| match l {
-                                Line::Npc(t) => div().child(t.clone()).into_any_element(),
-                                Line::Avatar(t) => div().text_color(primary).child(format!("› {t}")).into_any_element(),
-                                Line::Note(t) => div().text_sm().text_color(muted).child(format!("（{t}）")).into_any_element(),
-                            })),
-                    )
+                    .child(v_flex().id("talk-log").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.log_scroll).gap_2().p_3().rounded_md().border_1().border_color(border).children(
+                        self.log.iter().map(|l| match l {
+                            Line::Npc(t) => div().child(t.clone()).into_any_element(),
+                            Line::Avatar(t) => div().text_color(primary).child(format!("› {t}")).into_any_element(),
+                            Line::Note(t) => div().text_sm().text_color(muted).child(format!("（{t}）")).into_any_element(),
+                        }),
+                    ))
                     .child(match state {
                         State::Idle => div().into_any_element(),
                         State::Click => h_flex()
@@ -969,10 +958,16 @@ impl Render for TalkView {
                             .into_any_element(),
                         State::Number(_, value) => h_flex()
                             .gap_2()
-                            .child(Button::new("num-less").label("◀").on_click(cx.listener(|t, _, _, cx| { t.key("left", cx); })))
+                            .child(Button::new("num-less").label("◀").on_click(cx.listener(|t, _, _, cx| {
+                                t.key("left", cx);
+                            })))
                             .child(div().child(value.to_string()))
-                            .child(Button::new("num-more").label("▶").on_click(cx.listener(|t, _, _, cx| { t.key("right", cx); })))
-                            .child(Button::new("num-ok").label("確定").on_click(cx.listener(|t, _, _, cx| { t.key("enter", cx); })))
+                            .child(Button::new("num-more").label("▶").on_click(cx.listener(|t, _, _, cx| {
+                                t.key("right", cx);
+                            })))
+                            .child(Button::new("num-ok").label("確定").on_click(cx.listener(|t, _, _, cx| {
+                                t.key("enter", cx);
+                            })))
                             .into_any_element(),
                         State::Choice(answers) => h_flex()
                             .gap_2()
@@ -988,9 +983,7 @@ impl Render for TalkView {
                             .gap_3()
                             .items_center()
                             .child(div().text_color(muted).child(why))
-                            .when(self.compact, |d| {
-                                d.child(Button::new("leave").primary().label("離開對話").on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk))))
-                            })
+                            .when(self.compact, |d| d.child(Button::new("leave").primary().label("離開對話").on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk)))))
                             .when_some(selected.filter(|_| !self.compact), |d, n| {
                                 d.child(Button::new("again").label("重新開始").on_click(cx.listener(move |t, _, _, cx| {
                                     t.start(n);

@@ -9,14 +9,13 @@ use rexult_data::font::{BitmapFont, CjkFont, TextRenderer, TextStyle};
 use rexult_data::game::GameDir;
 use rexult_data::palette::Palette;
 use rexult_data::shape::{parse_shape, Frame};
-use std::ops::Range;
 use rexult_ui::make_image;
+use std::ops::Range;
 use std::sync::Arc;
 
 const ARCHIVES: &[&str] = &["SHAPES.VGA", "FACES.VGA", "GUMPS.VGA", "SPRITES.VGA", "FONTS.VGA"];
 const ROW_H: f32 = 28.0;
 const SAMPLE: &str = "Welcome, Avatar!\n@歡迎來到不列顛，旅人！@\n你的名字是什麼？";
-
 
 pub struct GfxView {
     palettes: Option<Flex>,
@@ -119,12 +118,7 @@ impl GfxView {
     }
 
     fn load_font(&mut self) {
-        self.latin = self
-            .archives
-            .last()
-            .and_then(|a| a.as_ref())
-            .and_then(|f| f.get(self.font_no))
-            .and_then(|raw| BitmapFont::from_shape_bytes(raw, -1).ok());
+        self.latin = self.archives.last().and_then(|a| a.as_ref()).and_then(|f| f.get(self.font_no)).and_then(|raw| BitmapFont::from_shape_bytes(raw, -1).ok());
     }
 
     fn rebuild_text(&mut self, cx: &mut Context<Self>) {
@@ -191,14 +185,11 @@ impl Render for GfxView {
         .flex_1();
 
         let archive_buttons = ARCHIVES.iter().enumerate().map(|(i, name)| {
-            Button::new(("arch", i))
-                .label(*name)
-                .when(i == self.arch, |b| b.primary())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.arch = i;
-                    this.set_index(0);
-                    cx.notify();
-                }))
+            Button::new(("arch", i)).label(*name).when(i == self.arch, |b| b.primary()).on_click(cx.listener(move |this, _, _, cx| {
+                this.arch = i;
+                this.set_index(0);
+                cx.notify();
+            }))
         });
 
         let stepper = |id: &'static str, label: String, minus: fn(&mut Self), plus: fn(&mut Self), cx: &mut Context<Self>| {
@@ -217,11 +208,7 @@ impl Render for GfxView {
         };
 
         let checker = theme.muted;
-        let frame_info = self
-            .frames
-            .get(self.frame)
-            .map(|f| format!("{}×{}，錨點 ({}, {})", f.width, f.height, f.xleft, f.yabove))
-            .unwrap_or_default();
+        let frame_info = self.frames.get(self.frame).map(|f| format!("{}×{}，錨點 ({}, {})", f.width, f.height, f.xleft, f.yabove)).unwrap_or_default();
 
         h_flex()
             .size_full()
@@ -289,22 +276,10 @@ impl Render for GfxView {
                             )),
                     )
                     .child(div().text_xs().text_color(muted).child(format!("{}#{}　{}　{}", ARCHIVES[self.arch], self.index, frame_info, self.info)))
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(border)
-                            .bg(checker)
-                            .min_h(px(120.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when_some(self.image.clone(), |d, im| {
-                                let (w, h) = self.frames.get(self.frame).map_or((1, 1), |f| (f.width, f.height));
-                                d.child(img(im).w(px((w * self.scale) as f32)).h(px((h * self.scale) as f32)))
-                            }),
-                    )
+                    .child(div().p_3().rounded_md().border_1().border_color(border).bg(checker).min_h(px(120.)).flex().items_center().justify_center().when_some(self.image.clone(), |d, im| {
+                        let (w, h) = self.frames.get(self.frame).map_or((1, 1), |f| (f.width, f.height));
+                        d.child(img(im).w(px((w * self.scale) as f32)).h(px((h * self.scale) as f32)))
+                    }))
                     .child(div().h_px().bg(border))
                     .child(div().font_weight(FontWeight::BOLD).child("字型預覽：原版點陣字 + 漢字 TrueType"))
                     .child(Textarea::new(&self.text_state).h(px(96.)))
@@ -313,13 +288,7 @@ impl Render for GfxView {
                             .gap_5()
                             .flex_wrap()
                             .items_center()
-                            .child(stepper(
-                                "cjk",
-                                format!("漢字 {}px", self.cjk_px as u32),
-                                |t| t.cjk_px = (t.cjk_px - 1.0).max(8.0),
-                                |t| t.cjk_px = (t.cjk_px + 1.0).min(48.0),
-                                cx,
-                            ))
+                            .child(stepper("cjk", format!("漢字 {}px", self.cjk_px as u32), |t| t.cjk_px = (t.cjk_px - 1.0).max(8.0), |t| t.cjk_px = (t.cjk_px + 1.0).min(48.0), cx))
                             .child(stepper(
                                 "fontno",
                                 format!("原版字型 #{}", self.font_no),
@@ -337,27 +306,17 @@ impl Render for GfxView {
                                 this.antialias = *v;
                                 this.rebuild_text(cx);
                             })))
-                            .child(Checkbox::new("cl").label("拉丁字母也用 TrueType").checked(self.cjk_for_latin).on_click(cx.listener(
-                                |this, v: &bool, _, cx| {
-                                    this.cjk_for_latin = *v;
-                                    this.rebuild_text(cx);
-                                },
-                            ))),
+                            .child(Checkbox::new("cl").label("拉丁字母也用 TrueType").checked(self.cjk_for_latin).on_click(cx.listener(|this, v: &bool, _, cx| {
+                                this.cjk_for_latin = *v;
+                                this.rebuild_text(cx);
+                            }))),
                     )
                     .child(div().text_xs().text_color(muted).child(self.text_info.clone()))
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(border)
-                            .bg(rgb(0x28282b))
-                            .when_some(self.text_image.clone(), |d, im| {
-                                // 以文字影像原尺寸顯示（make_image 已放大 3 倍）。
-                                let (w, h) = (im.size(0).width.0 as f32, im.size(0).height.0 as f32);
-                                d.child(img(im).w(px(w)).h(px(h)))
-                            }),
-                    ),
+                    .child(div().p_3().rounded_md().border_1().border_color(border).bg(rgb(0x28282b)).when_some(self.text_image.clone(), |d, im| {
+                        // 以文字影像原尺寸顯示（make_image 已放大 3 倍）。
+                        let (w, h) = (im.size(0).width.0 as f32, im.size(0).height.0 as f32);
+                        d.child(img(im).w(px(w)).h(px(h)))
+                    })),
             )
     }
 }

@@ -17,11 +17,20 @@ fn main() {
         let mut ctrls = std::collections::BTreeSet::new();
         for e in &x.events {
             match e.msg {
-                Msg::On { ch, vel, .. } if vel > 0 => { on += 1; cur += 1; maxpoly = maxpoly.max(cur); *chans.entry(ch).or_insert(0) += 1; }
+                Msg::On { ch, vel, .. } if vel > 0 => {
+                    on += 1;
+                    cur += 1;
+                    maxpoly = maxpoly.max(cur);
+                    *chans.entry(ch).or_insert(0) += 1;
+                }
                 Msg::On { .. } | Msg::Off { .. } => cur -= 1,
                 Msg::Program { ch, prog } => progs.push((ch, prog)),
-                Msg::Ctrl { ctrl, .. } => { ctrls.insert(ctrl); }
-                Msg::Bend { value, .. } => { bends.push(value); }
+                Msg::Ctrl { ctrl, .. } => {
+                    ctrls.insert(ctrl);
+                }
+                Msg::Bend { value, .. } => {
+                    bends.push(value);
+                }
                 _ => {}
             }
         }

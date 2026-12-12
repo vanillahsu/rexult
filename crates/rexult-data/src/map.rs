@@ -85,7 +85,17 @@ impl ShapeInfos {
         let tfa = std::fs::read(game.file("TFA.DAT")?)?;
         let mut v: Vec<ShapeInfo> = (0..1024usize)
             .map(|i| match tfa.get(i * 3..i * 3 + 3) {
-                Some(t) => ShapeInfo { xtiles: 1 + (t[2] & 7), ytiles: 1 + ((t[2] >> 3) & 7), height: t[0] >> 5, occludes: false, class: t[1] & 15, solid: t[0] & 8 != 0, water: t[0] & 16 != 0, door: t[1] & 32 != 0, translucent: t[2] & 0x80 != 0 },
+                Some(t) => ShapeInfo {
+                    xtiles: 1 + (t[2] & 7),
+                    ytiles: 1 + ((t[2] >> 3) & 7),
+                    height: t[0] >> 5,
+                    occludes: false,
+                    class: t[1] & 15,
+                    solid: t[0] & 8 != 0,
+                    water: t[0] & 16 != 0,
+                    door: t[1] & 32 != 0,
+                    translucent: t[2] & 0x80 != 0,
+                },
                 None => ShapeInfo { xtiles: 1, ytiles: 1, height: 0, occludes: false, class: 0, solid: false, water: false, door: false, translucent: false },
             })
             .collect();
@@ -111,7 +121,11 @@ impl ShapeInfos {
     pub fn dims(&self, shape: u16, frame: u8) -> (i32, i32, i32) {
         let i = self.get(shape);
         let (x, y) = (i.xtiles as i32, i.ytiles as i32);
-        if frame & 0x20 != 0 { (y, x, i.height as i32) } else { (x, y, i.height as i32) }
+        if frame & 0x20 != 0 {
+            (y, x, i.height as i32)
+        } else {
+            (x, y, i.height as i32)
+        }
     }
 }
 
@@ -182,11 +196,7 @@ impl WorldMap {
                 let mut t = [TileRef { shape: 0, frame: 0 }; 256];
                 for (i, tile) in t.iter_mut().enumerate() {
                     let b = &chunks[hdr + (c * 256 + i) * per..][..per];
-                    *tile = if v2 {
-                        TileRef { shape: b[0] as u16 | (b[1] as u16) << 8, frame: b[2] }
-                    } else {
-                        TileRef { shape: b[0] as u16 | ((b[1] & 3) as u16) << 8, frame: (b[1] >> 2) & 0x1f }
-                    };
+                    *tile = if v2 { TileRef { shape: b[0] as u16 | (b[1] as u16) << 8, frame: b[2] } } else { TileRef { shape: b[0] as u16 | ((b[1] & 3) as u16) << 8, frame: (b[1] >> 2) & 0x1f } };
                 }
                 t
             })
@@ -224,7 +234,8 @@ impl WorldMap {
         if let Some(shapes) = game.file("SHAPES.VGA").ok().and_then(|p| Flex::open(p).ok()) {
             let mut flat: std::collections::HashMap<u16, Vec<bool>> = std::collections::HashMap::new();
             let mut is_flat = |t: TileRef| -> bool {
-                let v = flat.entry(t.shape).or_insert_with(|| shapes.get(t.shape as usize).and_then(|d| crate::shape::parse_shape(d).ok()).map_or(Vec::new(), |fr| fr.iter().map(|f| f.flat).collect()));
+                let v =
+                    flat.entry(t.shape).or_insert_with(|| shapes.get(t.shape as usize).and_then(|d| crate::shape::parse_shape(d).ok()).map_or(Vec::new(), |fr| fr.iter().map(|f| f.flat).collect()));
                 v.get(t.frame as usize).copied().unwrap_or(true)
             };
             for cy in 0..CHUNKS_PER_SIDE {
@@ -232,13 +243,38 @@ impl WorldMap {
                     let Some(ter) = terrains.get(chunk_ids[cy * CHUNKS_PER_SIDE + cx] as usize) else { continue };
                     for (i, &t) in ter.iter().enumerate() {
                         if !is_flat(t) {
-                            objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Fixed, tx: (cx * 16 + i % 16) as u16, ty: (cy * 16 + i / 16) as u16, tz: 0, shape: t.shape, frame: t.frame, quality: 0 });
+                            objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject {
+                                kind: ObjKind::Fixed,
+                                tx: (cx * 16 + i % 16) as u16,
+                                ty: (cy * 16 + i / 16) as u16,
+                                tz: 0,
+                                shape: t.shape,
+                                frame: t.frame,
+                                quality: 0,
+                            });
                         }
                     }
                 }
             }
         }
-        Ok(Self { chunk_ids, terrains, objects, missing_ifix, npcs: Vec::new(), anim_tick: 0, bed_shapes: Vec::new(), reshaped: false, barkers: Vec::new(), forge_tops: Default::default(), hide_avatar: false, rescheduled: Default::default(), path_marks: Vec::new(), eggs: Vec::new(), contents: Default::default(), books: Default::default() })
+        Ok(Self {
+            chunk_ids,
+            terrains,
+            objects,
+            missing_ifix,
+            npcs: Vec::new(),
+            anim_tick: 0,
+            bed_shapes: Vec::new(),
+            reshaped: false,
+            barkers: Vec::new(),
+            forge_tops: Default::default(),
+            hide_avatar: false,
+            rescheduled: Default::default(),
+            path_marks: Vec::new(),
+            eggs: Vec::new(),
+            contents: Default::default(),
+            books: Default::default(),
+        })
     }
 
     pub fn tile(&self, tx: usize, ty: usize) -> Option<TileRef> {

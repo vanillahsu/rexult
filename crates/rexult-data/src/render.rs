@@ -78,7 +78,13 @@ fn compare(a: &Placed, b: &Placed) -> i32 {
     let (zcmp, zover) = cmp_ranges(a.zbot, a.ztop, b.zbot, b.ztop);
     if xcmp == 0 && ycmp == 0 && zcmp == 0 {
         let (aw, ah, bw, bh) = (a.x1 - a.x0, a.y1 - a.y0, b.x1 - b.x0, b.y1 - b.y0);
-        return if aw < bw && ah < bh { -1 } else if aw > bw && ah > bh { 1 } else { 0 };
+        return if aw < bw && ah < bh {
+            -1
+        } else if aw > bw && ah > bh {
+            1
+        } else {
+            0
+        };
     }
     if xover && yover && zover {
         if a.zs == 0 {
@@ -184,7 +190,11 @@ impl MapRenderer {
         let Some(f) = self.frame(o.shape, o.frame) else { return false };
         let lft = 4 * o.tz as i32;
         let (x, y) = (wx - (o.tx as i32 * 8 + 7 - lft - f.xleft), wy - (o.ty as i32 * 8 + 7 - lft - f.yabove));
-        x >= 0 && y >= 0 && (x as u32) < f.width && (y as u32) < f.height && f.pixels.get(y as usize * f.width as usize + x as usize).is_some_and(|&p| p != TRANSPARENT && self.xform_of(o.shape, p).is_none())
+        x >= 0
+            && y >= 0
+            && (x as u32) < f.width
+            && (y as u32) < f.height
+            && f.pixels.get(y as usize * f.width as usize + x as usize).is_some_and(|&p| p != TRANSPARENT && self.xform_of(o.shape, p).is_none())
     }
 
     fn frame(&self, shape: u16, frame: u8) -> Option<&Frame> {

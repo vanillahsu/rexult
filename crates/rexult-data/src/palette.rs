@@ -10,7 +10,13 @@ pub struct Palette(pub [[u8; 3]; 256]);
 impl Palette {
     pub fn from_entry(raw: &[u8]) -> Result<Self> {
         let get = |i: usize| -> Option<u8> {
-            let v = if raw.len() == 768 { *raw.get(i)? } else if raw.len() >= 1536 { *raw.get(i * 2)? } else { return None };
+            let v = if raw.len() == 768 {
+                *raw.get(i)?
+            } else if raw.len() >= 1536 {
+                *raw.get(i * 2)?
+            } else {
+                return None;
+            };
             // 6 位元 → 8 位元。
             let v = (v & 63) as u32;
             Some((v * 255 / 63) as u8)

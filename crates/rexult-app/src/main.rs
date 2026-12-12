@@ -137,10 +137,7 @@ impl Viewer {
             .filter(|(_, e)| {
                 (!self.only_untranslated || !e.is_translated())
                     && (!self.only_dialogue || is_dialogue_like(e))
-                    && (q.is_empty()
-                        || e.key.contains(&q)
-                        || e.source.to_lowercase().contains(&q)
-                        || e.target.to_lowercase().contains(&q))
+                    && (q.is_empty() || e.key.contains(&q) || e.source.to_lowercase().contains(&q) || e.target.to_lowercase().contains(&q))
             })
             .map(|(i, _)| i)
             .collect();
@@ -171,12 +168,7 @@ impl Viewer {
         let patch = if self.file.progress().0 == 0 {
             None
         } else {
-            self.game
-                .file("USECODE")
-                .ok()
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|orig| patch::build_usecode_patch(&orig, &self.file).ok())
-                .map(|(bytes, _)| bytes)
+            self.game.file("USECODE").ok().and_then(|p| std::fs::read(p).ok()).and_then(|orig| patch::build_usecode_patch(&orig, &self.file).ok()).map(|(bytes, _)| bytes)
         };
         self.talk.update(cx, |t, _| t.set_patch(patch));
     }
@@ -202,10 +194,7 @@ impl Viewer {
         self.status = match patch::write_patch_dir(&self.game, &self.file, &out) {
             Ok(sum) => {
                 let r = &sum.report;
-                let mut msg = format!(
-                    "已匯出補丁：{} 個函式／{} 個字串、text.flx {} 筆 → {}",
-                    r.functions_patched, r.strings_replaced, sum.text_replaced, out.display()
-                );
+                let mut msg = format!("已匯出補丁：{} 個函式／{} 個字串、text.flx {} 筆 → {}", r.functions_patched, r.strings_replaced, sum.text_replaced, out.display());
                 if !r.failed.is_empty() {
                     msg += &format!("（{} 個函式無法改寫、沿用原版）", r.failed.len());
                 }
@@ -250,13 +239,7 @@ impl Viewer {
                     .min_w_0()
                     .flex_1()
                     .child(div().text_sm().truncate().child(one_line(&e.source)))
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(if e.is_translated() { one_line(&e.target) } else { SharedString::from(e.key.clone()) }),
-                    ),
+                    .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(if e.is_translated() { one_line(&e.target) } else { SharedString::from(e.key.clone()) })),
             )
     }
 
@@ -298,54 +281,33 @@ impl Viewer {
                 v_flex()
                     .gap_1()
                     .child(div().text_xs().text_color(theme.muted_foreground).child("原文（DOS 資料檔）"))
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.muted.opacity(0.4))
-                            .child(e.source.clone()),
-                    ),
+                    .child(div().p_2().rounded_md().border_1().border_color(theme.border).bg(theme.muted.opacity(0.4)).child(e.source.clone())),
             )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("繁體中文譯文"))
-                    .child(Textarea::new(&self.editor).h(px(150.))),
-            )
+            .child(v_flex().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child("繁體中文譯文")).child(Textarea::new(&self.editor).h(px(150.))))
             .children(warnings.into_iter().map(|w| div().text_sm().text_color(theme.danger).child(format!("⚠ {w}"))))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "控制碼：@ = 引號、* = 按鍵繼續、~ = 換段、% = 佔位。譯文須保留相同數量。",
-            ))
+            .child(div().text_xs().text_color(theme.muted_foreground).child("控制碼：@ = 引號、* = 按鍵繼續、~ = 換段、% = 佔位。譯文須保留相同數量。"))
             .child(div().h_px().bg(theme.border))
             .child(div().text_xs().text_color(theme.muted_foreground).child("同一函式的前後文"))
-            .child(
-                v_flex().id("ctx").gap_1().overflow_y_scroll().flex_1().children(ctx_items.into_iter().map(|i| {
-                    let c = &self.file.entries[i];
-                    h_flex()
-                        .id(("ctx", i))
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(i == idx, |d| d.bg(theme.list_active))
-                        .hover(|d| d.bg(theme.accent))
-                        .on_click(cx.listener(move |this, _, window, cx| this.select(i, window, cx)))
-                        .child(div().w(px(46.)).flex_none().text_xs().text_color(theme.muted_foreground).child(
-                            c.key.rsplit(':').next().unwrap_or("").to_string(),
-                        ))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .child(div().text_sm().child(c.source.replace('\n', " ")))
-                                .when(c.is_translated(), |d| {
-                                    d.child(div().text_sm().text_color(theme.primary).child(c.target.replace('\n', " ")))
-                                }),
-                        )
-                })),
-            )
+            .child(v_flex().id("ctx").gap_1().overflow_y_scroll().flex_1().children(ctx_items.into_iter().map(|i| {
+                let c = &self.file.entries[i];
+                h_flex()
+                    .id(("ctx", i))
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(i == idx, |d| d.bg(theme.list_active))
+                    .hover(|d| d.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, window, cx| this.select(i, window, cx)))
+                    .child(div().w(px(46.)).flex_none().text_xs().text_color(theme.muted_foreground).child(c.key.rsplit(':').next().unwrap_or("").to_string()))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().text_sm().child(c.source.replace('\n', " ")))
+                            .when(c.is_translated(), |d| d.child(div().text_sm().text_color(theme.primary).child(c.target.replace('\n', " ")))),
+                    )
+            })))
             .into_any_element()
     }
 }
@@ -380,41 +342,22 @@ impl Render for Viewer {
                     .border_color(border)
                     .child(div().font_weight(FontWeight::BOLD).child(self.title.clone()))
                     .children([(Tab::Text, "翻譯"), (Tab::Gfx, "圖形與字型"), (Tab::Map, "地圖"), (Tab::Talk, "對話")].map(|(t, label)| {
-                        Button::new(("tab", t as usize))
-                            .label(label)
-                            .when(self.tab == t, |b| b.primary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.tab = t;
-                                if t == Tab::Talk {
-                                    this.refresh_talk_patch(cx);
-                                }
-                                cx.notify();
-                            }))
+                        Button::new(("tab", t as usize)).label(label).when(self.tab == t, |b| b.primary()).on_click(cx.listener(move |this, _, _, cx| {
+                            this.tab = t;
+                            if t == Tab::Talk {
+                                this.refresh_talk_patch(cx);
+                            }
+                            cx.notify();
+                        }))
                     }))
-                    .child(div().text_sm().text_color(muted_fg).child(format!(
-                        "已翻譯 {done} / {total}（{:.1}%）",
-                        if total == 0 { 0.0 } else { done as f32 * 100.0 / total as f32 }
-                    )))
+                    .child(div().text_sm().text_color(muted_fg).child(format!("已翻譯 {done} / {total}（{:.1}%）", if total == 0 { 0.0 } else { done as f32 * 100.0 / total as f32 })))
                     .child(div().flex_1())
                     .child(div().text_sm().text_color(muted_fg).child(self.status.clone()))
-                    .child(
-                        Button::new("fill")
-                            .label("相同原文套用")
-                            .on_click(cx.listener(|this, _, window, cx| this.fill_by_source(window, cx))),
-                    )
+                    .child(Button::new("fill").label("相同原文套用").on_click(cx.listener(|this, _, window, cx| this.fill_by_source(window, cx))))
                     .child(Button::new("prev").label("上一筆").on_click(cx.listener(|this, _, w, cx| this.step(-1, w, cx))))
                     .child(Button::new("next").label("下一筆").on_click(cx.listener(|this, _, w, cx| this.step(1, w, cx))))
-                    .child(
-                        Button::new("export")
-                            .label("匯出補丁")
-                            .on_click(cx.listener(|this, _, _, cx| this.export_patch(cx))),
-                    )
-                    .child(
-                        Button::new("save")
-                            .primary()
-                            .label(if self.dirty { "儲存 ●" } else { "儲存" })
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
+                    .child(Button::new("export").label("匯出補丁").on_click(cx.listener(|this, _, _, cx| this.export_patch(cx))))
+                    .child(Button::new("save").primary().label(if self.dirty { "儲存 ●" } else { "儲存" }).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
             )
             .child(if self.tab == Tab::Gfx {
                 div().flex_1().min_h_0().child(self.gfx.clone()).into_any_element()
@@ -441,31 +384,21 @@ impl Render for Viewer {
                                     .child(
                                         h_flex()
                                             .gap_4()
-                                            .child(Checkbox::new("only-dialogue").label("僅對話文字").checked(self.only_dialogue).on_click(
-                                                cx.listener(|this, v: &bool, _, cx| {
-                                                    this.only_dialogue = *v;
-                                                    this.refilter(cx);
-                                                }),
-                                            ))
-                                            .child(Checkbox::new("only-todo").label("僅未翻譯").checked(self.only_untranslated).on_click(
-                                                cx.listener(|this, v: &bool, _, cx| {
-                                                    this.only_untranslated = *v;
-                                                    this.refilter(cx);
-                                                }),
-                                            )),
+                                            .child(Checkbox::new("only-dialogue").label("僅對話文字").checked(self.only_dialogue).on_click(cx.listener(|this, v: &bool, _, cx| {
+                                                this.only_dialogue = *v;
+                                                this.refilter(cx);
+                                            })))
+                                            .child(Checkbox::new("only-todo").label("僅未翻譯").checked(self.only_untranslated).on_click(cx.listener(|this, v: &bool, _, cx| {
+                                                this.only_untranslated = *v;
+                                                this.refilter(cx);
+                                            }))),
                                     )
                                     .child(div().text_xs().text_color(muted_fg).child(format!("符合 {count} 筆"))),
                             )
                             .child(
-                                uniform_list(
-                                    "entries",
-                                    count,
-                                    cx.processor(|this, range: Range<usize>, _, cx| {
-                                        range.map(|pos| this.render_row(pos, cx)).collect::<Vec<_>>()
-                                    }),
-                                )
-                                .track_scroll(&self.scroll)
-                                .flex_1(),
+                                uniform_list("entries", count, cx.processor(|this, range: Range<usize>, _, cx| range.map(|pos| this.render_row(pos, cx)).collect::<Vec<_>>()))
+                                    .track_scroll(&self.scroll)
+                                    .flex_1(),
                             ),
                     )
                     .child(self.render_detail(cx))
@@ -482,10 +415,7 @@ fn locate_game_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("REXULT_GAME_DIR") {
         return Some(p.into());
     }
-    ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"]
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.exists())
+    ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"].iter().map(PathBuf::from).find(|p| p.exists())
 }
 
 fn load(game_dir: PathBuf, tr_path: Option<PathBuf>) -> Result<(GameDir, PathBuf, TranslationFile), Box<dyn std::error::Error>> {
@@ -519,20 +449,13 @@ fn main() {
     let title = game.kind.title().to_string();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
-        cx.bind_keys([
-            KeyBinding::new("cmd-s", Save, None),
-            KeyBinding::new("ctrl-s", Save, None),
-            KeyBinding::new("cmd-]", Next, None),
-            KeyBinding::new("cmd-[", Prev, None),
-        ]);
+        cx.bind_keys([KeyBinding::new("cmd-s", Save, None), KeyBinding::new("ctrl-s", Save, None), KeyBinding::new("cmd-]", Next, None), KeyBinding::new("cmd-[", Prev, None)]);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some(format!("rexult — {title}").into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1240.), px(780.)), cx))),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Viewer::new(title, game, path, file, window, cx)))
-            .map(|(handle, _)| handle)
-            .ok();
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Viewer::new(title, game, path, file, window, cx))).map(|(handle, _)| handle).ok();
         cx.activate(true);
     });
 }

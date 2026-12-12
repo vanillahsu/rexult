@@ -1,29 +1,29 @@
 //! 「遊戲」分頁：最小可玩迴圈——主角在世界裡用方向鍵走動（有碰撞）、鏡頭跟隨、NPC 依日程活動，
 //! 按空白鍵與附近的 NPC 對話（對話框用系統字型顯示繁體中文，可套用目前的譯文）。
 
-use rexult_ui::make_image;
-use rexult_ui::talk_view::{CloseTalk, TalkView};
+use crate::mouse::{self, Release, RightMouse};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{button::*, h_flex, v_flex, ActiveTheme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rexult_data::combat::{self, armor_of};
 use rexult_data::flex::Flex;
 use rexult_data::game::GameDir;
-use rexult_data::map::{pick_key, ContainerKey, ShapeInfos, WorldMap};
-use rexult_data::items::{self, apply_lists, Extra, Synced, BOOK_SHAPE, can_put, contains_shape, flatten, is_hidden, lift_backpack, list_mut, node, split_unstackable, total_weight};
-use rexult_data::state::Item;
-use rexult_data::text::display_name;
-use rexult_data::spells;
-use rexult_data::combat::{self, armor_of};
-use gpui_kit::component::input::{Input, InputState};
 use rexult_data::game::GameKind;
+use rexult_data::items::{self, apply_lists, can_put, contains_shape, flatten, is_hidden, lift_backpack, list_mut, node, split_unstackable, total_weight, Extra, Synced, BOOK_SHAPE};
+use rexult_data::map::{pick_key, ContainerKey, ShapeInfos, WorldMap};
 use rexult_data::names::{FrameNames, NameSources, MISC_BASE};
 use rexult_data::palette::Palette;
 use rexult_data::render::{MapRenderer, View};
-use rexult_data::walk::Collision;
+use rexult_data::spells;
+use rexult_data::state::Item;
 use rexult_data::state::{carried, stored_quality, units, KEY_SHAPE};
+use rexult_data::text::display_name;
+use rexult_data::walk::Collision;
+use rexult_ui::make_image;
+use rexult_ui::talk_view::{CloseTalk, TalkView};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use crate::mouse::{self, Release, RightMouse};
 
 /// 每個計時點（250ms）前進的遊戲分鐘數：一個 3 小時時段約 45 秒。
 const MINUTES_PER_TICK: u32 = 1;
@@ -66,7 +66,15 @@ fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_
                     continue;
                 }
                 map.push((chunk, j, o.kind));
-                base.push(rexult_data::vm::WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                base.push(rexult_data::vm::WorldObj {
+                    shape: o.shape,
+                    frame: o.frame,
+                    quality: o.quality,
+                    pos: (o.tx as i64, o.ty as i64, o.tz as i64),
+                    removed: false,
+                    created: false,
+                    placed: false,
+                });
             }
         }
     }
@@ -91,7 +99,13 @@ fn place_on_ground(map: &mut WorldMap, infos: &ShapeInfos, it: Item, tx: u16, ty
         return;
     }
     let stack = infos.get(shape).class == 3;
-    let quality = if stack { q.min(127) as u8 } else if shape == KEY_SHAPE { q.min(255) as u8 } else { it.quality };
+    let quality = if stack {
+        q.min(127) as u8
+    } else if shape == KEY_SHAPE {
+        q.min(255) as u8
+    } else {
+        it.quality
+    };
     let ci = (ty as usize / 16) * 192 + tx as usize / 16;
     for _ in 0..(if stack { 1 } else { units(shape, q).max(1) }) {
         map.objects[ci].push(FixedObject { kind: ObjKind::Loose, tx, ty, tz, shape, frame, quality });
@@ -114,20 +128,52 @@ fn direction(dx: f32, dy: f32) -> usize {
     }
     let t = dy / dx;
     match (t >= 0.0, dx >= 0.0) {
-        (true, true) => if t <= 0.414 { 2 } else if t <= 2.414 { 1 } else { 0 },
-        (true, false) => if t <= 0.414 { 6 } else if t <= 2.414 { 5 } else { 4 },
-        (false, true) => if t >= -0.414 { 2 } else if t >= -2.414 { 3 } else { 4 },
-        (false, false) => if t >= -0.414 { 6 } else if t >= -2.414 { 7 } else { 0 },
+        (true, true) => {
+            if t <= 0.414 {
+                2
+            } else if t <= 2.414 {
+                1
+            } else {
+                0
+            }
+        }
+        (true, false) => {
+            if t <= 0.414 {
+                6
+            } else if t <= 2.414 {
+                5
+            } else {
+                4
+            }
+        }
+        (false, true) => {
+            if t >= -0.414 {
+                2
+            } else if t >= -2.414 {
+                3
+            } else {
+                4
+            }
+        }
+        (false, false) => {
+            if t >= -0.414 {
+                6
+            } else if t >= -2.414 {
+                7
+            } else {
+                0
+            }
+        }
     }
 }
 
 mod autofight;
 mod death;
+mod effects;
 mod fade;
-mod sleep;
 mod monsters;
 mod scripts;
-mod effects;
+mod sleep;
 mod slider;
 mod walks;
 
@@ -752,9 +798,7 @@ impl GameView {
                                     .chunks(chunk)
                                     .map(|c| {
                                         let col = &col;
-                                        sc.spawn(move || {
-                                            c.iter().map(|r| (r.clone(), col.find_path(r.from, r.goal, r.z, 400_000))).collect::<Vec<_>>()
-                                        })
+                                        sc.spawn(move || c.iter().map(|r| (r.clone(), col.find_path(r.from, r.goal, r.z, 400_000))).collect::<Vec<_>>())
                                     })
                                     .collect();
                                 hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect::<Vec<_>>()
@@ -805,7 +849,8 @@ impl GameView {
             let col = l.col.clone();
             let busy = &self.party_busy;
             let walks = &self.walks;
-            for (_, n) in l.map.npcs.iter_mut().enumerate().skip(1).filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i)) {
+            for (_, n) in l.map.npcs.iter_mut().enumerate().skip(1).filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i))
+            {
                 let d = (n.cur.0 as i32 - ax as i32).abs().max((n.cur.1 as i32 - ay as i32).abs());
                 n.action = None;
                 if d > 24 {
@@ -863,7 +908,18 @@ impl GameView {
 
     /// NPC 的「靠近」usecode（事件 0）：多半是自言自語，有些會觸發劇情。一次一個，劇情進行中就略過。
     fn proximity(&mut self, cx: &mut Context<Self>) {
-        if self.talking || self.session.is_some() || self.confirm_quit || self.combat || self.pending_talk.is_some() || self.right.hold().is_some() || self.drag.as_ref().is_some_and(|d| d.active) || self.fade.level() > 0.0 || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless()) || self.avatar_down() {
+        if self.talking
+            || self.session.is_some()
+            || self.confirm_quit
+            || self.combat
+            || self.pending_talk.is_some()
+            || self.right.hold().is_some()
+            || self.drag.as_ref().is_some_and(|d| d.active)
+            || self.fade.level() > 0.0
+            || !self.calls.is_empty()
+            || self.scripts.iter().any(|r| !r.script.endless())
+            || self.avatar_down()
+        {
             return;
         }
         let Ok(l) = &self.data else { return };
@@ -898,7 +954,11 @@ impl GameView {
         // 開口前先轉向聖者。
         let (dx, dy) = (ax as i32 - npc.cur.0 as i32, ay as i32 - npc.cur.1 as i32);
         npc.facing = if dy.abs() >= dx.abs() {
-            if dy < 0 { 0 } else { 16 }
+            if dy < 0 {
+                0
+            } else {
+                16
+            }
         } else if dx > 0 {
             48
         } else {
@@ -916,76 +976,82 @@ impl GameView {
     /// 讓原地的蛋立刻啟動（Exult `activate_eggs`）。
     pub(crate) fn hatch_eggs(&mut self, to: (i32, i32, i32), from: (i32, i32), cx: &mut Context<Self>) {
         let Ok(l) = &mut self.data else { return };
-            // 踏上蛋的範圍：依 Exult 的啟動條件處理（目前實作傳送蛋）。
+        // 踏上蛋的範圍：依 Exult 的啟動條件處理（目前實作傳送蛋）。
         let hour = (self.clock / 60) as i64;
-            let rng = &mut self.rng;
-            let events = l.map.check_eggs(to, from, hour, || {
-                *rng ^= *rng << 13;
-                *rng ^= *rng >> 7;
-                *rng ^= *rng << 17;
-                (*rng % 100) as u8 + 1
-            });
-            for ev in events {
-                match ev {
-                    rexult_data::state::EggEvent::Teleport(x, y, z) => {
-                        if let Some(a) = l.map.npcs.first_mut() {
-                            a.cur = (x, y);
-                            a.tz = z;
-                        }
-                        self.path.clear();
-                        self.status = format!("傳送到 ({x},{y})").into();
+        let rng = &mut self.rng;
+        let events = l.map.check_eggs(to, from, hour, || {
+            *rng ^= *rng << 13;
+            *rng ^= *rng >> 7;
+            *rng ^= *rng << 17;
+            (*rng % 100) as u8 + 1
+        });
+        for ev in events {
+            match ev {
+                rexult_data::state::EggEvent::Teleport(x, y, z) => {
+                    if let Some(a) = l.map.npcs.first_mut() {
+                        a.cur = (x, y);
+                        a.tz = z;
                     }
-                    rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
-                    rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
-                    rexult_data::state::EggEvent::Weather(w, len) => {
-                        self.weather = (w, len.max(15) as u32);
-                        self.dirty = true;
+                    self.path.clear();
+                    self.status = format!("傳送到 ({x},{y})").into();
+                }
+                rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
+                rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
+                rexult_data::state::EggEvent::Weather(w, len) => {
+                    self.weather = (w, len.max(15) as u32);
+                    self.dirty = true;
+                }
+                rexult_data::state::EggEvent::Monster { data: (d1, d2, d3), x, y, z } => {
+                    // Exult：data3 > 0 時 shape = data3、frame = data2 低 8 位元；否則 shape = data2 低 10 位元、frame = data2 >> 10。
+                    let (shape, frame) = if d3 > 0 { (d3, (d2 & 0xff) as u8) } else { (d2 & 0x3ff, (d2 >> 10) as u8) };
+                    let (sched, align, cnt) = (d1 >> 8, (d1 & 3) as u8, ((d1 & 0xff) >> 2).clamp(1, 6));
+                    let info = l.monsters.get(&shape).copied().unwrap_or_default();
+                    if shape == 0 || l.map.npcs.len() > 400 {
+                        continue;
                     }
-                    rexult_data::state::EggEvent::Monster { data: (d1, d2, d3), x, y, z } => {
-                        // Exult：data3 > 0 時 shape = data3、frame = data2 低 8 位元；否則 shape = data2 低 10 位元、frame = data2 >> 10。
-                        let (shape, frame) = if d3 > 0 { (d3, (d2 & 0xff) as u8) } else { (d2 & 0x3ff, (d2 >> 10) as u8) };
-                        let (sched, align, cnt) = (d1 >> 8, (d1 & 3) as u8, ((d1 & 0xff) >> 2).clamp(1, 6));
-                        let info = l.monsters.get(&shape).copied().unwrap_or_default();
-                        if shape == 0 || l.map.npcs.len() > 400 {
-                            continue;
-                        }
-                        let mut placed = 0;
-                        let first = l.map.npcs.len();
-                        'ring: for r in 1..=5i32 {
-                            for k in 0..(8 * r) {
-                                let (dx, dy) = match k / (2 * r) {
-                                    0 => (-r + k % (2 * r), -r),
-                                    1 => (r, -r + k % (2 * r)),
-                                    2 => (r - k % (2 * r), r),
-                                    _ => (-r, r - k % (2 * r)),
-                                };
-                                let (px, py) = (x as i32 + dx, y as i32 + dy);
-                                if px < 0 || py < 0 || l.map.npcs.iter().any(|n| !n.unused && n.cur == (px as u16, py as u16)) {
-                                    continue;
-                                }
-                                let Some(nz) = l.col.lift_at(px, py, z as i32, 3) else { continue };
-                                let al = if sched == 0 && info.alignment != 1 { 2 } else if align != 0 { align } else { info.alignment };
-                                monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (px as u16, py as u16, nz.clamp(0, 255) as u8), al, &info);
-                                placed += 1;
-                                if placed >= cnt {
-                                    break 'ring;
-                                }
+                    let mut placed = 0;
+                    let first = l.map.npcs.len();
+                    'ring: for r in 1..=5i32 {
+                        for k in 0..(8 * r) {
+                            let (dx, dy) = match k / (2 * r) {
+                                0 => (-r + k % (2 * r), -r),
+                                1 => (r, -r + k % (2 * r)),
+                                2 => (r - k % (2 * r), r),
+                                _ => (-r, r - k % (2 * r)),
+                            };
+                            let (px, py) = (x as i32 + dx, y as i32 + dy);
+                            if px < 0 || py < 0 || l.map.npcs.iter().any(|n| !n.unused && n.cur == (px as u16, py as u16)) {
+                                continue;
+                            }
+                            let Some(nz) = l.col.lift_at(px, py, z as i32, 3) else { continue };
+                            let al = if sched == 0 && info.alignment != 1 {
+                                2
+                            } else if align != 0 {
+                                align
+                            } else {
+                                info.alignment
+                            };
+                            monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (px as u16, py as u16, nz.clamp(0, 255) as u8), al, &info);
+                            placed += 1;
+                            if placed >= cnt {
+                                break 'ring;
                             }
                         }
-                        // 蛇島開場的劇本替身（shape 811，巡邏行程）要照蛋上寫的走到路徑標記。
-                        // 其他蛋怪的行程還沒照做：敵人走動和追打怎麼並存沒有驗證過。
-                        if self.is_si && shape == 811 && sched == 29 {
-                            let r = &l.renderer;
-                            for n in l.map.npcs.iter_mut().skip(first) {
-                                n.set_activity(sched as u8, &|s, f| r.has_frame(s, f));
-                            }
+                    }
+                    // 蛇島開場的劇本替身（shape 811，巡邏行程）要照蛋上寫的走到路徑標記。
+                    // 其他蛋怪的行程還沒照做：敵人走動和追打怎麼並存沒有驗證過。
+                    if self.is_si && shape == 811 && sched == 29 {
+                        let r = &l.renderer;
+                        for n in l.map.npcs.iter_mut().skip(first) {
+                            n.set_activity(sched as u8, &|s, f| r.has_frame(s, f));
                         }
-                        if placed > 0 {
-                            self.status = "有東西出現了！".into();
-                        }
+                    }
+                    if placed > 0 {
+                        self.status = "有東西出現了！".into();
                     }
                 }
             }
+        }
         l.map.sync_npc_objects();
         self.dirty = true;
         for (fun, pos, shape, frame) in std::mem::take(&mut self.pending_eggs) {
@@ -1023,10 +1089,8 @@ impl GameView {
                                 && !l.map.npcs.iter().any(|n| !n.unused && n.shape != 0 && n.cur.0 as i32 == p.0 && n.cur.1 as i32 == p.1)
                         };
                         // 先試與前進方向垂直的兩格，再試其他鄰格。
-                        let to = [(-dy, dx), (dy, -dx), (1, 1), (-1, 1), (1, -1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]
-                            .iter()
-                            .map(|&(mx, my)| (x + mx, y + my))
-                            .find(|&p| p != (x, y) && free(p));
+                        let to =
+                            [(-dy, dx), (dy, -dx), (1, 1), (-1, 1), (1, -1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|&(mx, my)| (x + mx, y + my)).find(|&p| p != (x, y) && free(p));
                         if let Some((tx, ty)) = to {
                             let n = &mut l.map.npcs[i];
                             n.cur = (tx as u16, ty as u16);
@@ -1045,7 +1109,11 @@ impl GameView {
         self.idle = 0;
         let (nx, ny) = (a.cur.0 as i32 + dx, a.cur.1 as i32 + dy);
         let want = if dy.abs() >= dx.abs() {
-            if dy < 0 { 0 } else { 16 }
+            if dy < 0 {
+                0
+            } else {
+                16
+            }
         } else if dx > 0 {
             48
         } else {
@@ -1162,7 +1230,11 @@ impl GameView {
     }
 
     fn hp_text(&self) -> String {
-        self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(String::new(), |a| format!("HP {}/{}　MP {}/{}　防護 {}", a.props[3], a.props[0].max(a.props[3]), a.props[5], a.props[6], self.avatar_prot()))
+        self.data
+            .as_ref()
+            .ok()
+            .and_then(|l| l.map.npcs.first())
+            .map_or(String::new(), |a| format!("HP {}/{}　MP {}/{}　防護 {}", a.props[3], a.props[0].max(a.props[3]), a.props[5], a.props[6], self.avatar_prot()))
     }
 
     fn rand(&mut self, n: u32) -> u32 {
@@ -1296,11 +1368,7 @@ impl GameView {
         if out.hurt > 0 {
             if let Some(a) = self.data.as_mut().ok().and_then(|l| l.map.npcs.first_mut()) {
                 a.props[3] -= out.hurt;
-                self.status = if a.props[3] <= 0 {
-                    "你昏倒了".into()
-                } else {
-                    format!("你受到 {} 點傷害（剩 {}）", out.hurt, a.props[3]).into()
-                };
+                self.status = if a.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {} 點傷害（剩 {}）", out.hurt, a.props[3]).into() };
             }
         }
         for n in out.fallen {
@@ -1369,22 +1437,28 @@ impl GameView {
             .top(px(y))
             .w(px(w))
             .h(px(h))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
-                // 雙擊可能剛開了新視窗，不能再把舊的拉到上面。
-                if ev.click_count < 2 {
-                    t.raise(win);
-                    if t.drag.is_none() {
-                        let off = t.win_off.get(&win).copied().unwrap_or_default();
-                        t.win_drag = Some((win, ev.position, off));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                    // 雙擊可能剛開了新視窗，不能再把舊的拉到上面。
+                    if ev.click_count < 2 {
+                        t.raise(win);
+                        if t.drag.is_none() {
+                            let off = t.win_off.get(&win).copied().unwrap_or_default();
+                            t.win_drag = Some((win, ev.position, off));
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-            }))
+                }),
+            )
             // 與 Exult 相同：右鍵點視窗就關掉它。
-            .on_mouse_down(MouseButton::Right, cx.listener(move |t, _, _, cx| {
-                t.close_win(win);
-                cx.notify();
-            }));
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |t, _, _, cx| {
+                    t.close_win(win);
+                    cx.notify();
+                }),
+            );
         let root = match art {
             Some(a) => root.child(img(a.0).w(px(w)).h(px(h))),
             None => root.bg(rgb(0x7a4f24)).border_2().border_color(rgb(0x3b2410)),
@@ -1459,7 +1533,19 @@ impl GameView {
     }
 
     /// 一件放在 gump 裡的物品（以中心座標 `(cx0, cy0)`，gump 錨點座標系）。
-    fn gump_item(&mut self, id: (&'static str, usize), shape: u16, frame: u8, qty: u16, quality: u8, center: (i32, i32), anchor: (f32, f32), cx: &mut Context<Self>, on_left: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static, hot: Option<f32>) -> Option<gpui::AnyElement> {
+    fn gump_item(
+        &mut self,
+        id: (&'static str, usize),
+        shape: u16,
+        frame: u8,
+        qty: u16,
+        quality: u8,
+        center: (i32, i32),
+        anchor: (f32, f32),
+        cx: &mut Context<Self>,
+        on_left: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+        hot: Option<f32>,
+    ) -> Option<gpui::AnyElement> {
         let (im, w, h, _, _) = self.gump_art.get(false, shape, frame)?;
         let (w, h) = hot.map_or((w, h), |sz| (sz, sz));
         let k = self.scale as f32;
@@ -1491,18 +1577,21 @@ impl GameView {
                 .cursor_pointer()
                 .when(hot.is_none(), |d| d.child(img(im).w(px(w)).h(px(h))))
                 .when(units(shape, qty) > 1, |d| d.child(div().absolute().right_0().bottom_0().text_size(px(8.0 * k)).font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)).child(qty.to_string())))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
-                    if ev.click_count >= 2 {
-                        t.labels.clear();
-                        t.drag = None;
-                        on_left(t, n, cx);
-                    } else {
-                        t.status = name.clone().into();
-                        t.add_label(label_at, name.clone());
-                        t.drag = Some(Drag { src: DragSrc::Item(owner.clone(), n), shape, frame, start: ev.position, pos: ev.position, active: false });
-                        cx.notify();
-                    }
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                        if ev.click_count >= 2 {
+                            t.labels.clear();
+                            t.drag = None;
+                            on_left(t, n, cx);
+                        } else {
+                            t.status = name.clone().into();
+                            t.add_label(label_at, name.clone());
+                            t.drag = Some(Drag { src: DragSrc::Item(owner.clone(), n), shape, frame, start: ev.position, pos: ev.position, active: false });
+                            cx.notify();
+                        }
+                    }),
+                )
                 .into_any_element(),
         )
     }
@@ -1552,7 +1641,15 @@ impl GameView {
             }
             if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
                 kids.push(
-                    div().id("close-cont").absolute().left(px(origin.0 + check.0 as f32 * k - cxl)).top(px(origin.1 + check.1 as f32 * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                    div()
+                        .id("close-cont")
+                        .absolute()
+                        .left(px(origin.0 + check.0 as f32 * k - cxl))
+                        .top(px(origin.1 + check.1 as f32 * k - cya))
+                        .w(px(w))
+                        .h(px(h))
+                        .cursor_pointer()
+                        .child(img(im).w(px(w)).h(px(h)))
                         .on_click(cx.listener(move |t, _, _, cx| {
                             t.close_win(win);
                             cx.notify();
@@ -1566,7 +1663,8 @@ impl GameView {
         }
         // 隊友的物品視窗（左下）：他的主角 gump（穿著的放在欄位上）加一個放其餘物品的背包。
         if let Some(num) = self.npc_view {
-            let (nname, nshape, items): (String, u16, Vec<Item>) = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num)).map_or((String::new(), 0, Vec::new()), |n| (n.name.clone(), n.shape, n.items.clone()));
+            let (nname, nshape, items): (String, u16, Vec<Item>) =
+                self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num)).map_or((String::new(), 0, Vec::new()), |n| (n.name.clone(), n.shape, n.items.clone()));
             let worn = self.npc_worn(&items);
             let gshape = if self.is_si {
                 PAPERDOLL
@@ -1609,7 +1707,15 @@ impl GameView {
                 }
                 if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
                     kids.push(
-                        div().id("close-npc").absolute().left(px(origin.0 + 22.0 * k - cxl)).top(px(origin.1 + (if self.is_si { 133.0 } else { 124.0 }) * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                        div()
+                            .id("close-npc")
+                            .absolute()
+                            .left(px(origin.0 + 22.0 * k - cxl))
+                            .top(px(origin.1 + (if self.is_si { 133.0 } else { 124.0 }) * k - cya))
+                            .w(px(w))
+                            .h(px(h))
+                            .cursor_pointer()
+                            .child(img(im).w(px(w)).h(px(h)))
                             .on_click(cx.listener(|t, _, _, cx| {
                                 t.npc_view = None;
                                 cx.notify();
@@ -1617,7 +1723,9 @@ impl GameView {
                             .into_any_element(),
                     );
                 }
-                kids.push(div().absolute().left(px(origin.0 + 28.0 * k)).top(px(origin.1 + 118.0 * k)).w(px(102.0 * k)).flex().justify_center().text_sm().text_color(muted).child(nname).into_any_element());
+                kids.push(
+                    div().absolute().left(px(origin.0 + 28.0 * k)).top(px(origin.1 + 118.0 * k)).w(px(102.0 * k)).flex().justify_center().text_sm().text_color(muted).child(nname).into_any_element(),
+                );
                 out.push((Win::Npc, root.children(kids).into_any_element()));
             }
             let rest: Vec<usize> = (0..items.len()).filter(|n| !shown.contains(n) && !is_hidden(items[*n].shape)).collect();
@@ -1652,9 +1760,12 @@ impl GameView {
                     let ys = [17.0f32, 26.0, 35.0, 46.0, 55.0, 67.0, 76.0, 86.0, 95.0, 104.0];
                     let (ox, oy) = (xl, ya);
                     let fs = 9.0 * k;
-                    let mut kids = vec![div().absolute().left(px(ox + 30.0 * k)).top(px(oy + 5.0 * k)).w(px(95.0 * k)).flex().justify_center().text_size(px(fs)).text_color(muted).child(name).into_any_element()];
+                    let mut kids =
+                        vec![div().absolute().left(px(ox + 30.0 * k)).top(px(oy + 5.0 * k)).w(px(95.0 * k)).flex().justify_center().text_size(px(fs)).text_color(muted).child(name).into_any_element()];
                     for (v, y) in vals.iter().zip(ys) {
-                        kids.push(div().absolute().left(px(ox)).top(px(oy + y * k - 1.0)).w(px(123.0 * k)).flex().justify_end().text_size(px(fs)).text_color(muted).child(v.to_string()).into_any_element());
+                        kids.push(
+                            div().absolute().left(px(ox)).top(px(oy + y * k - 1.0)).w(px(123.0 * k)).flex().justify_end().text_size(px(fs)).text_color(muted).child(v.to_string()).into_any_element(),
+                        );
                     }
                     // 底部的狀態圖示（睡眠、中毒、魅惑、飢餓、保護、詛咒、麻痺）。
                     let flags = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(0, |a| a.flags);
@@ -1672,7 +1783,15 @@ impl GameView {
                     }
                     if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
                         kids.push(
-                            div().id("close-stats").absolute().left(px(ox + 22.0 * k - cxl)).top(px(oy + 124.0 * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                            div()
+                                .id("close-stats")
+                                .absolute()
+                                .left(px(ox + 22.0 * k - cxl))
+                                .top(px(oy + 124.0 * k - cya))
+                                .w(px(w))
+                                .h(px(h))
+                                .cursor_pointer()
+                                .child(img(im).w(px(w)).h(px(h)))
                                 .on_click(cx.listener(|t, _, _, cx| {
                                     t.show_stats = false;
                                     cx.notify();
@@ -1709,21 +1828,49 @@ impl GameView {
                         if let Some((im, w, h, xl, ya)) = self.gump_art.get(true, spells0 + sp as u16, page as u8) {
                             let n = page * 8 + sp;
                             kids.push(
-                                div().id(("spellbtn", n)).absolute().left(px(ox + ax * k - xl)).top(px(oy + ay * k - ya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                                div()
+                                    .id(("spellbtn", n))
+                                    .absolute()
+                                    .left(px(ox + ax * k - xl))
+                                    .top(px(oy + ay * k - ya))
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .cursor_pointer()
+                                    .child(img(im).w(px(w)).h(px(h)))
                                     .on_click(cx.listener(move |t, _, _, cx| t.cast_spell(n, cx)))
                                     .into_any_element(),
                             );
                         }
                     }
                     let fs = 9.0 * k;
-                    kids.push(div().absolute().left(px(ox + 40.0 * k)).top(px(oy + 18.0 * k)).w(px(44.0 * k)).flex().justify_center().text_size(px(fs)).text_color(muted).child(format!("第{}圈", page + 1)).into_any_element());
+                    kids.push(
+                        div()
+                            .absolute()
+                            .left(px(ox + 40.0 * k))
+                            .top(px(oy + 18.0 * k))
+                            .w(px(44.0 * k))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(fs))
+                            .text_color(muted)
+                            .child(format!("第{}圈", page + 1))
+                            .into_any_element(),
+                    );
                     for (btn, ax, ay, d) in [(lp, 43.0f32, 25.0f32, -1i32), (rp, 137.0, 25.0, 1)] {
                         if (d < 0 && page == 0) || (d > 0 && page >= 8) {
                             continue;
                         }
                         if let Some((im, w, h, xl, ya)) = self.gump_art.get(true, btn, 0) {
                             kids.push(
-                                div().id(("page", btn as usize)).absolute().left(px(ox + ax * k - xl)).top(px(oy + ay * k - ya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                                div()
+                                    .id(("page", btn as usize))
+                                    .absolute()
+                                    .left(px(ox + ax * k - xl))
+                                    .top(px(oy + ay * k - ya))
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .cursor_pointer()
+                                    .child(img(im).w(px(w)).h(px(h)))
                                     .on_click(cx.listener(move |t, _, _, cx| {
                                         t.spell_page = (t.spell_page as i32 + d).clamp(0, 8) as usize;
                                         cx.notify();
@@ -1734,7 +1881,15 @@ impl GameView {
                     }
                     if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
                         kids.push(
-                            div().id("close-spells").absolute().left(px(ox + 23.0 * k - cxl)).top(px(oy + 42.0 * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                            div()
+                                .id("close-spells")
+                                .absolute()
+                                .left(px(ox + 23.0 * k - cxl))
+                                .top(px(oy + 42.0 * k - cya))
+                                .w(px(w))
+                                .h(px(h))
+                                .cursor_pointer()
+                                .child(img(im).w(px(w)).h(px(h)))
                                 .on_click(cx.listener(|t, _, _, cx| {
                                     t.show_spells = false;
                                     cx.notify();
@@ -1750,7 +1905,13 @@ impl GameView {
             return out;
         }
         // 主角 gump（右側）：裝備欄位 + 重量。
-        let actor_shape = if self.is_si { PAPERDOLL } else if self.female { 58 } else { 57 };
+        let actor_shape = if self.is_si {
+            PAPERDOLL
+        } else if self.female {
+            58
+        } else {
+            57
+        };
         let aw = if self.is_si { 133.0 * k } else { self.gump_art.get(true, 57, 0).map_or(260.0, |a| a.1) };
         let actor_x = self.view_w - aw - 8.0 + if self.is_si { 0.0 } else { self.gump_art.get(true, 57, 0).map_or(0.0, |a| a.3) };
         let worn_idx: Vec<(u8, usize)> = self.worn.iter().filter_map(|&(sl, sh)| self.inventory.iter().position(|i| i.shape == sh).map(|n| (sl, n))).collect();
@@ -1785,7 +1946,15 @@ impl GameView {
             }
             if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
                 kids.push(
-                    div().id("close-inv").absolute().left(px(origin.0 + 22.0 * k - cxl)).top(px(origin.1 + (if self.is_si { 133.0 } else { 124.0 }) * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                    div()
+                        .id("close-inv")
+                        .absolute()
+                        .left(px(origin.0 + 22.0 * k - cxl))
+                        .top(px(origin.1 + (if self.is_si { 133.0 } else { 124.0 }) * k - cya))
+                        .w(px(w))
+                        .h(px(h))
+                        .cursor_pointer()
+                        .child(img(im).w(px(w)).h(px(h)))
                         .on_click(cx.listener(|t, _, _, cx| {
                             t.show_inventory = false;
                             cx.notify();
@@ -1793,7 +1962,19 @@ impl GameView {
                         .into_any_element(),
                 );
             }
-            kids.push(div().absolute().left(px(origin.0 + if self.is_si { 33.0 } else { 28.0 } * k)).top(px(origin.1 + if self.is_si { 112.0 } else { 118.0 } * k)).w(px(102.0 * k)).flex().justify_center().text_sm().text_color(muted).child(format!("{load}/{cap}")).into_any_element());
+            kids.push(
+                div()
+                    .absolute()
+                    .left(px(origin.0 + if self.is_si { 33.0 } else { 28.0 } * k))
+                    .top(px(origin.1 + if self.is_si { 112.0 } else { 118.0 } * k))
+                    .w(px(102.0 * k))
+                    .flex()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(format!("{load}/{cap}"))
+                    .into_any_element(),
+            );
             out.push((Win::Actor, root.children(kids).into_any_element()));
         }
         // 背包 gump（主角 gump 左邊）：其餘的物品。
@@ -1806,17 +1987,28 @@ impl GameView {
             let mut kids = Vec::new();
             for (pos, &n) in spread_in_area(rest.len(), area).into_iter().zip(rest.iter()) {
                 let (shape, frame, qty) = (self.inventory[n].shape, self.inventory[n].frame, self.inventory[n].quantity);
-                if let Some(e) = self.gump_item(("pack", n), shape, frame, qty, self.inventory[n].quality, pos, origin, cx, |t, n, cx| {
-                    let Some(sh) = t.inventory.get(n).map(|i| i.shape) else { return };
-                    let eq = t.data.as_ref().is_ok_and(|l| l.ready.get(&sh).is_some_and(|&s| s != 0));
-                    if t.is_container(sh) {
-                        t.activate_container(ContRef::top(Root::Inv), n, sh, cx)
-                    } else if eq {
-                        t.toggle_equip(n, cx)
-                    } else {
-                        t.use_item(vec![n], cx)
-                    }
-                }, None) {
+                if let Some(e) = self.gump_item(
+                    ("pack", n),
+                    shape,
+                    frame,
+                    qty,
+                    self.inventory[n].quality,
+                    pos,
+                    origin,
+                    cx,
+                    |t, n, cx| {
+                        let Some(sh) = t.inventory.get(n).map(|i| i.shape) else { return };
+                        let eq = t.data.as_ref().is_ok_and(|l| l.ready.get(&sh).is_some_and(|&s| s != 0));
+                        if t.is_container(sh) {
+                            t.activate_container(ContRef::top(Root::Inv), n, sh, cx)
+                        } else if eq {
+                            t.toggle_equip(n, cx)
+                        } else {
+                            t.use_item(vec![n], cx)
+                        }
+                    },
+                    None,
+                ) {
                     kids.push(e);
                 }
             }
@@ -1828,7 +2020,11 @@ impl GameView {
     }
 
     fn view_bounds(&self) -> Bounds<Pixels> {
-        if f32::from(self.img_bounds.size.width) > 100.0 { self.img_bounds } else { self.surface_bounds }
+        if f32::from(self.img_bounds.size.width) > 100.0 {
+            self.img_bounds
+        } else {
+            self.surface_bounds
+        }
     }
 
     fn world_px(&self, pos: Point<Pixels>) -> (i32, i32) {
@@ -2064,7 +2260,18 @@ impl GameView {
             };
             // 黑邊黃字，任何底色都看得清楚。
             for (dx, dy, color) in [(-1.0, 0.0, 0x000000), (1.0, 0.0, 0x000000), (0.0, -1.0, 0x000000), (0.0, 1.0, 0x000000), (0.0, 0.0, 0xffe070)] {
-                out.push(div().absolute().left(px(x.max(0.0) + dx)).top(px(y.max(0.0) + dy)).whitespace_nowrap().text_size(px(8.0 * k)).font_weight(FontWeight::BOLD).text_color(rgb(color)).child(label.text.clone()).into_any_element());
+                out.push(
+                    div()
+                        .absolute()
+                        .left(px(x.max(0.0) + dx))
+                        .top(px(y.max(0.0) + dy))
+                        .whitespace_nowrap()
+                        .text_size(px(8.0 * k))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(color))
+                        .child(label.text.clone())
+                        .into_any_element(),
+                );
             }
         }
         out
@@ -2275,7 +2482,15 @@ impl GameView {
         let item_idx = base.len();
         map.push((0, 0, ObjKind::Npc));
         let keeps_count = l.infos.get(shape).class == 3 || shape == KEY_SHAPE;
-        base.push(WorldObj { shape, frame, quality: if keeps_count { qty.min(255) as u8 } else { item_quality }, pos: (ax as i64, ay as i64, az as i64), removed: false, created: false, placed: false });
+        base.push(WorldObj {
+            shape,
+            frame,
+            quality: if keeps_count { qty.min(255) as u8 } else { item_quality },
+            pos: (ax as i64, ay as i64, az as i64),
+            removed: false,
+            created: false,
+            placed: false,
+        });
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         let hour = (self.clock / 60) as i64;
         self.session = Some(ObjSession { inv: Some((path, item_idx)), inv_item: Some((shape, frame, qty)), map, base: base.clone(), chained: self.from_script });
@@ -2538,7 +2753,7 @@ impl GameView {
                 cont_paths.insert(k, paths);
             }
         }
-                let book = self.avatar_book().and_then(|i| i.circles).unwrap_or_default();
+        let book = self.avatar_book().and_then(|i| i.circles).unwrap_or_default();
         self.pushed = Some(Pushed { inv: inv_paths, npcs, conts: cont_paths, book });
         self.talk.update(cx, |t, _| {
             t.set_inventory(inv);
@@ -2633,7 +2848,28 @@ impl GameView {
         let Ok(l) = &self.data else { return };
         let props: Vec<(usize, [i64; 10])> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.props)).collect();
         let combat = self.combat;
-        let now: Vec<(usize, u8, u8)> = l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| (n.num, if n.follow { if combat { 0 } else { 31 } } else { n.action.unwrap_or(n.schedule_type) }, n.alignment)).collect();
+        let now: Vec<(usize, u8, u8)> = l
+            .map
+            .npcs
+            .iter()
+            .take(l.base_npcs)
+            .filter(|n| n.num > 0)
+            .map(|n| {
+                (
+                    n.num,
+                    if n.follow {
+                        if combat {
+                            0
+                        } else {
+                            31
+                        }
+                    } else {
+                        n.action.unwrap_or(n.schedule_type)
+                    },
+                    n.alignment,
+                )
+            })
+            .collect();
         self.talk.update(cx, |t, _| {
             t.set_props(&props);
             t.set_schedules(&now);
@@ -3043,7 +3279,14 @@ impl GameView {
                 let ci = (y * 192 + x) as usize;
                 for (i, o) in l.map.objects[ci].iter().enumerate() {
                     let near = (o.tx as i32 - ax as i32).abs().max((o.ty as i32 - ay as i32).abs()) <= 5;
-                    if near && skip != Some((ci, i)) && o.tz < self.lift_cutoff && l.infos.get(o.shape).class == 6 && !self.locked(o.shape) && l.renderer.object_hit(o, wx, wy) && best.is_none_or(|b| o.tz >= b.0) {
+                    if near
+                        && skip != Some((ci, i))
+                        && o.tz < self.lift_cutoff
+                        && l.infos.get(o.shape).class == 6
+                        && !self.locked(o.shape)
+                        && l.renderer.object_hit(o, wx, wy)
+                        && best.is_none_or(|b| o.tz >= b.0)
+                    {
                         best = Some((o.tz, (o.tx, o.ty, o.tz, o.shape)));
                     }
                 }
@@ -3309,10 +3552,41 @@ impl GameView {
         };
         let Ok(l) = &self.data else { return None };
         let Some(a) = l.map.npcs.first() else { return None };
-        let mut sd = SaveData { clock: self.clock, avatar: (a.cur.0, a.cur.1, a.tz), facing: a.facing, inventory: self.inventory.iter().map(|i| (i.shape, i.frame, i.quantity)).collect(), inventory_tree: Some(self.inventory.clone()), gflags, npc_flags, worn: Some(self.worn.clone()), weather: Some(self.weather), female: self.female, name: l.map.npcs.first().map(|a| a.name.clone()), npc_items: Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| (n.num as u16, n.items.clone())).collect()), monsters: Some(l.map.npcs.iter().skip(l.base_npcs).filter(|n| !n.unused).map(|n| rexult_data::save::SavedMonster { shape: n.shape, frame: n.frame, pos: (n.cur.0, n.cur.1, n.tz), alignment: n.alignment, hp: n.props[3] as i32, items: n.items.clone() }).collect()), ..Default::default() };
+        let mut sd = SaveData {
+            clock: self.clock,
+            avatar: (a.cur.0, a.cur.1, a.tz),
+            facing: a.facing,
+            inventory: self.inventory.iter().map(|i| (i.shape, i.frame, i.quantity)).collect(),
+            inventory_tree: Some(self.inventory.clone()),
+            gflags,
+            npc_flags,
+            worn: Some(self.worn.clone()),
+            weather: Some(self.weather),
+            female: self.female,
+            name: l.map.npcs.first().map(|a| a.name.clone()),
+            npc_items: Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| (n.num as u16, n.items.clone())).collect()),
+            monsters: Some(
+                l.map
+                    .npcs
+                    .iter()
+                    .skip(l.base_npcs)
+                    .filter(|n| !n.unused)
+                    .map(|n| rexult_data::save::SavedMonster { shape: n.shape, frame: n.frame, pos: (n.cur.0, n.cur.1, n.tz), alignment: n.alignment, hp: n.props[3] as i32, items: n.items.clone() })
+                    .collect(),
+            ),
+            ..Default::default()
+        };
         sd.npc_props = Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, n.props)).collect());
         sd.npc_schedules = Some(l.map.rescheduled.keys().filter_map(|&i| l.map.npcs.get(i).map(|n| (n.num as u16, n.schedule.clone()))).collect());
-        sd.npc_places = Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| rexult_data::save::SavedPlace { num: n.num as u16, pos: (n.cur.0, n.cur.1, n.tz), kind: n.action.unwrap_or(n.schedule_type), alignment: n.alignment, held: n.held }).collect());
+        sd.npc_places = Some(
+            l.map
+                .npcs
+                .iter()
+                .take(l.base_npcs)
+                .filter(|n| n.num > 0)
+                .map(|n| rexult_data::save::SavedPlace { num: n.num as u16, pos: (n.cur.0, n.cur.1, n.tz), kind: n.action.unwrap_or(n.schedule_type), alignment: n.alignment, held: n.held })
+                .collect(),
+        );
         sd.capture_world(&l.map);
         Some(sd)
     }
@@ -3618,14 +3892,7 @@ impl GameView {
         // 絕對定位的原點就是遊戲影像的左上角（與 gump 相同）。`surface_bounds` 來自排在影像後面的
         // canvas，原點在影像下方，不能拿來定位。
         let origin = self.view_bounds().origin;
-        Some(
-            div()
-                .absolute()
-                .left(p.x - origin.x - px(xl))
-                .top(p.y - origin.y - px(ya))
-                .child(img(im).w(px(w)).h(px(h)))
-                .into_any_element(),
-        )
+        Some(div().absolute().left(p.x - origin.x - px(xl)).top(p.y - origin.y - px(ya)).child(img(im).w(px(w)).h(px(h))).into_any_element())
     }
 
     /// 主角移動計時：沿路徑走、按住右鍵朝滑鼠走、停下後換回站姿。
@@ -3802,7 +4069,11 @@ impl GameView {
         }
         // 陰天／多雲：整體變暗；霧：往灰白混合。
         if !indoors && matches!(self.weather.0, 4..=6) {
-            let (k, fog) = match self.weather.0 { 4 => (0.9, 0.35), 5 => (0.9, 0.0), _ => (0.75, 0.0) };
+            let (k, fog) = match self.weather.0 {
+                4 => (0.9, 0.35),
+                5 => (0.9, 0.0),
+                _ => (0.75, 0.0),
+            };
             for px in c.rgba.as_chunks_mut::<4>().0 {
                 for ch in &mut px[..3] {
                     *ch = ((*ch as f32 * k) * (1.0 - fog) + 190.0 * fog) as u8;
@@ -4194,35 +4465,28 @@ impl Render for GameView {
                                     .child(
                                         h_flex()
                                             .gap_6()
-                                            .child(div().id("quit-yes").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("是（Y）").on_click(cx.listener(|t, _, _, cx| {
-                                                t.quitting = true;
-                                                cx.quit();
-                                            })))
-                                            .child(div().id("quit-no").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("否（N）").on_click(cx.listener(|t, _, _, cx| {
-                                                t.confirm_quit = false;
-                                                cx.notify();
-                                            }))),
+                                            .child(div().id("quit-yes").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("是（Y）").on_click(cx.listener(
+                                                |t, _, _, cx| {
+                                                    t.quitting = true;
+                                                    cx.quit();
+                                                },
+                                            )))
+                                            .child(div().id("quit-no").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("否（N）").on_click(cx.listener(
+                                                |t, _, _, cx| {
+                                                    t.confirm_quit = false;
+                                                    cx.notify();
+                                                },
+                                            ))),
                                     ),
                             ),
                         )
                     })
-                    .when(talking && !self.talk.read(cx).targeting(), |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .child(self.talk.clone()),
-                        )
-                    })
+                    .when(talking && !self.talk.read(cx).targeting(), |d| d.child(div().absolute().top_0().bottom_0().left_0().right_0().child(self.talk.clone())))
                     .children(cursor),
             )
             .into_any_element()
     }
 }
-
 
 type ArtKey = (u8, u16, u8);
 type ArtImg = Option<(Arc<RenderImage>, f32, f32, f32, f32)>;
@@ -4400,7 +4664,6 @@ fn spread_in_area(n: usize, (ax, ay, aw, ah): (i32, i32, i32, i32)) -> Vec<(i32,
         })
         .collect()
 }
-
 
 /// `READY.DAT` 的欄位碼 → 紙娃娃欄位編號。
 fn pd_spot(slot: u8) -> Option<i32> {

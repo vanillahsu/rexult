@@ -12,7 +12,11 @@ fn main() {
         let mut hist = [0u32; 11];
         for e in &x.events {
             if let Msg::On { ch, note, vel } = e.msg {
-                if vel > 0 && ch != 9 { lo = lo.min(note); hi = hi.max(note); hist[(note / 12) as usize] += 1; }
+                if vel > 0 && ch != 9 {
+                    lo = lo.min(note);
+                    hi = hi.max(note);
+                    hist[(note / 12) as usize] += 1;
+                }
             }
         }
         println!("曲{i}: 音域 {lo}..{hi}  各八度 {hist:?}");

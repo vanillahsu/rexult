@@ -50,11 +50,7 @@ pub struct GameDir {
 
 /// 在 `dir` 底下以不分大小寫尋找檔名（DOS 檔名在 macOS/Linux 上大小寫不定）。
 pub fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-        .map(|e| e.path())
+    std::fs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
 }
 
 impl GameDir {
@@ -74,12 +70,7 @@ impl GameDir {
         let kind = match kind {
             Some(k) => k,
             // SI 才有 INTRO.DAT / MAINMENU.DRV；BG 才有 INTROADM.DAT / ENDGAME.DAT。
-            None if ["INTRO.DAT", "MAINMENU.DRV", "SERPENT.OFX"]
-                .iter()
-                .any(|n| find_file(&static_dir, n).is_some()) =>
-            {
-                GameKind::SerpentIsle
-            }
+            None if ["INTRO.DAT", "MAINMENU.DRV", "SERPENT.OFX"].iter().any(|n| find_file(&static_dir, n).is_some()) => GameKind::SerpentIsle,
             None => GameKind::BlackGate,
         };
         Ok(Self { kind, static_dir })

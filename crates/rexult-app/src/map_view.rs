@@ -1,6 +1,5 @@
 //! 「地圖」分頁：以原版等角投影渲染世界，拖曳平移、縮放、隱藏屋頂，並有全圖縮圖可點選跳轉。
 
-use rexult_ui::make_image;
 use gpui_kit::component::{button::*, checkbox::Checkbox, h_flex, v_flex, ActiveTheme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,6 +8,7 @@ use rexult_data::game::GameDir;
 use rexult_data::map::{ObjKind, ShapeInfos, WorldMap, ALL_LAYERS, TERRAIN_LAYER, TILES_PER_SIDE};
 use rexult_data::palette::Palette;
 use rexult_data::render::{MapRenderer, View};
+use rexult_ui::make_image;
 use std::sync::Arc;
 
 const VIEW_W: f32 = 960.0;
@@ -16,12 +16,8 @@ const VIEW_H: f32 = 640.0;
 const MINI: f32 = 300.0;
 
 /// 圖層開關：（元件 id、標籤、位元）。
-const LAYER_TOGGLES: [(&str, &str, u8); 4] = [
-    ("ly-terrain", "地形", TERRAIN_LAYER),
-    ("ly-fixed", "固定地景", ObjKind::Fixed.bit()),
-    ("ly-loose", "物件", ObjKind::Loose.bit()),
-    ("ly-npc", "NPC", ObjKind::Npc.bit()),
-];
+const LAYER_TOGGLES: [(&str, &str, u8); 4] =
+    [("ly-terrain", "地形", TERRAIN_LAYER), ("ly-fixed", "固定地景", ObjKind::Fixed.bit()), ("ly-loose", "物件", ObjKind::Loose.bit()), ("ly-npc", "NPC", ObjKind::Npc.bit())];
 
 struct Loaded {
     /// 目前擺放 NPC 所用的時段。
@@ -147,9 +143,7 @@ impl MapView {
                                 .chunks(chunk)
                                 .map(|c| {
                                     let col = &col;
-                                    sc.spawn(move || {
-                                        c.iter().map(|r| (r.clone(), col.find_path(r.from, r.goal, r.z, 400_000))).collect::<Vec<_>>()
-                                    })
+                                    sc.spawn(move || c.iter().map(|r| (r.clone(), col.find_path(r.from, r.goal, r.z, 400_000))).collect::<Vec<_>>())
                                 })
                                 .collect();
                             hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect::<Vec<_>>()
@@ -305,10 +299,7 @@ impl Render for MapView {
                                     .border_1()
                                     .border_color(rgb(0xffffff)),
                             )
-                            .child(canvas(
-                                move |bounds, _, cx| entity.update(cx, |t, _| t.mini_bounds = bounds),
-                                |_, _, _, _| {},
-                            ).absolute().size_full())
+                            .child(canvas(move |bounds, _, cx| entity.update(cx, |t, _| t.mini_bounds = bounds), |_, _, _, _| {}).absolute().size_full())
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|t, ev: &MouseDownEvent, _, cx| {
@@ -369,12 +360,10 @@ impl Render for MapView {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(Button::new("play").label(if self.playing { "⏸ 暫停" } else { "▶ NPC 走動" }).on_click(cx.listener(
-                                |t, _, _, cx| {
-                                    t.toggle_play();
-                                    cx.notify();
-                                },
-                            )))
+                            .child(Button::new("play").label(if self.playing { "⏸ 暫停" } else { "▶ NPC 走動" }).on_click(cx.listener(|t, _, _, cx| {
+                                t.toggle_play();
+                                cx.notify();
+                            })))
                             .child(div().text_sm().child(format!("{:02}:{:02}", self.clock / 60, self.clock % 60))),
                     )
                     .child(step(
@@ -390,24 +379,17 @@ impl Render for MapView {
                         },
                         cx,
                     ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .children(LAYER_TOGGLES.iter().map(|&(id, label, bit)| {
-                                Checkbox::new(id).label(label).checked(self.layers & bit != 0).on_click(cx.listener(
-                                    move |t, v: &bool, _, cx| {
-                                        if *v {
-                                            t.layers |= bit;
-                                        } else {
-                                            t.layers &= !bit;
-                                        }
-                                        t.refresh();
-                                        cx.notify();
-                                    },
-                                ))
-                            })),
-                    )
+                    .child(h_flex().gap_2().flex_wrap().children(LAYER_TOGGLES.iter().map(|&(id, label, bit)| {
+                        Checkbox::new(id).label(label).checked(self.layers & bit != 0).on_click(cx.listener(move |t, v: &bool, _, cx| {
+                            if *v {
+                                t.layers |= bit;
+                            } else {
+                                t.layers &= !bit;
+                            }
+                            t.refresh();
+                            cx.notify();
+                        }))
+                    })))
                     .child(
                         h_flex()
                             .gap_1()
@@ -421,10 +403,12 @@ impl Render for MapView {
                                 cx.notify();
                             }))),
                     )
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "tile ({}, {})，視野 {}×{}\n拖曳地圖平移。固定物件（牆、地板、家具、樹）已繪製；可移動物件與 NPC 尚未載入。",
-                        self.tx as i32, self.ty as i32, w, h
-                    ))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("tile ({}, {})，視野 {}×{}\n拖曳地圖平移。固定物件（牆、地板、家具、樹）已繪製；可移動物件與 NPC 尚未載入。", self.tx as i32, self.ty as i32, w, h)),
+                    ),
             )
             .child(
                 div().flex_1().min_w_0().p_3().child(
@@ -442,10 +426,7 @@ impl Render for MapView {
                             let e = cx.entity();
                             canvas(move |b, _, cx| e.update(cx, |t, _| t.surface_bounds = b), |_, _, _, _| {}).absolute().size_full()
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|t, ev: &MouseDownEvent, _, _| t.drag = Some((ev.position, t.tx, t.ty))),
-                        )
+                        .on_mouse_down(MouseButton::Left, cx.listener(|t, ev: &MouseDownEvent, _, _| t.drag = Some((ev.position, t.tx, t.ty))))
                         .on_mouse_move(cx.listener(|t, ev: &MouseMoveEvent, _, cx| {
                             if ev.pressed_button != Some(MouseButton::Left) {
                                 t.drag = None;

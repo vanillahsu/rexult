@@ -10,8 +10,8 @@
 //! 只實作對話需要的 intrinsic；其他一律回傳 0 並記錄在 [`Vm::unimplemented`]。
 //! 尚不支援：32 位元 usecode、class／method 相關指令、`CALLO`（原函式）、腳本（`execute_usecode_array`）。
 
-use crate::script::{Cell, Script, ScriptWorld};
 use crate::game::GameKind;
+use crate::script::{Cell, Script, ScriptWorld};
 use crate::state::Npc;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -168,14 +168,22 @@ fn op_arith(a: Value, b: Value, f: impl Fn(i64, i64) -> i64) -> Value {
 
 fn safe_div(x: i64, y: i64) -> i64 {
     if y == 0 {
-        if x < 0 { i64::MIN } else { i64::MAX }
+        if x < 0 {
+            i64::MIN
+        } else {
+            i64::MAX
+        }
     } else {
         x.wrapping_div(y)
     }
 }
 fn safe_mod(x: i64, y: i64) -> i64 {
     if y == 0 {
-        if x < 0 { i64::MIN } else { i64::MAX }
+        if x < 0 {
+            i64::MIN
+        } else {
+            i64::MAX
+        }
     } else {
         x.wrapping_rem(y)
     }
@@ -279,55 +287,114 @@ impl NumberAsk {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// `SPRITES.VGA` 特效：掛在 `on`（跟著走）或固定在 `at`。
-    Sprite { sprite: crate::effects::Sprite, on: Option<ScriptTarget> },
+    Sprite {
+        sprite: crate::effects::Sprite,
+        on: Option<ScriptTarget>,
+    },
     /// 閃電。
     Lightning,
     /// 地震，`len` 是 Exult 的次數（每次 0.1 秒）。
-    Quake { len: i64 },
+    Quake {
+        len: i64,
+    },
     /// NPC（0 是主角）走到 `to`，到了就對 `run` 的對象呼叫函式；`always` 表示走不到也呼叫。
-    PathRun { npc: usize, to: (i64, i64, i64), run: Option<(u16, ScriptTarget, i64)>, always: bool },
+    PathRun {
+        npc: usize,
+        to: (i64, i64, i64),
+        run: Option<(u16, ScriptTarget, i64)>,
+        always: bool,
+    },
     /// 上一個 `PathRun` 走不到時改呼叫這個。
-    PathFail { run: (u16, ScriptTarget, i64) },
+    PathFail {
+        run: (u16, ScriptTarget, i64),
+    },
     /// NPC 從世界上拿掉（`remove_npc`）。
-    Remove { npc: usize },
+    Remove {
+        npc: usize,
+    },
     /// 換掉 NPC 的日程表（`set_new_schedules`）：`(時段, 活動, x, y)`。
-    Reschedule { npc: usize, entries: Vec<(u8, u8, u16, u16)> },
+    Reschedule {
+        npc: usize,
+        entries: Vec<(u8, u8, u16, u16)>,
+    },
     /// 立刻照目前時段的日程行動（`run_schedule`）。
-    RunSchedule { npc: usize },
+    RunSchedule {
+        npc: usize,
+    },
     /// NPC 說的一段話（已依 `~` 分段）。
     Say(String),
     /// 玩家選擇後，主角說出的話。
     AvatarSays(String),
     /// 顯示 NPC 頭像（FACES.VGA 的 shape、frame）。
-    Face { shape: i64, frame: i64 },
-    RemoveFace { shape: i64 },
+    Face {
+        shape: i64,
+        frame: i64,
+    },
+    RemoveFace {
+        shape: i64,
+    },
     /// 頭上冒出的短句（`item_say`）。
-    Bark { npc: i32, text: String },
+    Bark {
+        npc: i32,
+        text: String,
+    },
     /// 錯誤訊息等。
     Message(String),
     /// 排定一個 script：`delay` 個影格時間（約 200ms）後開始。
-    Script { target: ScriptTarget, ops: Vec<Cell>, delay: u64 },
+    Script {
+        target: ScriptTarget,
+        ops: Vec<Cell>,
+        delay: u64,
+    },
     HaltScripts(ScriptTarget),
     /// 召喚一隻外形 `shape` 的怪物到聖者附近；`caster` 是施法者。
-    Summon { shape: u16, caster: Option<usize> },
+    Summon {
+        shape: u16,
+        caster: Option<usize>,
+    },
     /// usecode 讓 NPC 死亡（`kill_npc`）。
-    Kill { npc: usize },
+    Kill {
+        npc: usize,
+    },
     /// usecode 把整隊（`MoveParty`）或某位 NPC 搬到別處。
-    MoveParty { to: (i64, i64, i64) },
-    MoveNpc { npc: usize, to: (i64, i64, i64) },
+    MoveParty {
+        to: (i64, i64, i64),
+    },
+    MoveNpc {
+        npc: usize,
+        to: (i64, i64, i64),
+    },
     /// NPC 換行程活動、換陣營。
-    Schedule { npc: usize, kind: u8 },
-    Alignment { npc: usize, value: u8 },
+    Schedule {
+        npc: usize,
+        kind: u8,
+    },
+    Alignment {
+        npc: usize,
+        value: u8,
+    },
     /// 畫面淡出（`out`）或淡入。
-    Fade { out: bool, cycles: i64 },
+    Fade {
+        out: bool,
+        cycles: i64,
+    },
     /// 聖者上床睡覺（床的 shape、影格、位置）。
-    Nap { shape: u16, frame: u8, pos: (i64, i64, i64) },
+    Nap {
+        shape: u16,
+        frame: u8,
+        pos: (i64, i64, i64),
+    },
     /// 時間快轉（分鐘）。
-    AdvanceTime { minutes: i64 },
+    AdvanceTime {
+        minutes: i64,
+    },
     /// 重新開始遊戲（離開 Trinsic 前死亡）。
     Restart,
     /// 復活：屍體裡的東西還給本人。`body` 是指定的那具屍體（位置與外形）。
-    Resurrect { npc: usize, body: Option<(i64, i64, i64, u16)> },
+    Resurrect {
+        npc: usize,
+        body: Option<(i64, i64, i64, u16)>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -557,7 +624,8 @@ impl Vm {
             last_created: None,
             timers: HashMap::new(),
             day: 0,
-            menu: None, awaiting_number: None,
+            menu: None,
+            awaiting_number: None,
         }
     }
 
@@ -1599,11 +1667,7 @@ impl Vm {
             }
             0x50 => {
                 let off = i16op!();
-                let v = if off < 0 {
-                    self.statics.get((-off) as usize).cloned()
-                } else {
-                    self.fn_statics.get(&f.id).and_then(|s| s.get(off as usize)).cloned()
-                };
+                let v = if off < 0 { self.statics.get((-off) as usize).cloned() } else { self.fn_statics.get(&f.id).and_then(|s| s.get(off as usize)).cloned() };
                 self.push(v.unwrap_or(Value::Int(0)));
             }
             0x51 => {
@@ -1793,7 +1857,11 @@ impl Vm {
                 let shape = match arg.elem0() {
                     Value::Int(v) => {
                         let s = v.abs();
-                        if s == 356 { 0 } else { s }
+                        if s == 356 {
+                            0
+                        } else {
+                            s
+                        }
                     }
                     other => self.npc_of(&other).map_or(-1, |n| n as i64),
                 };
@@ -1856,9 +1924,7 @@ impl Vm {
                 Value::Undef
             }
             "get_npc_name" => match p(0) {
-                Value::Array(a) if !a.is_empty() => {
-                    Value::Array(a.iter().filter_map(|v| self.name_of(v)).map(Value::Str).collect())
-                }
+                Value::Array(a) if !a.is_empty() => Value::Array(a.iter().filter_map(|v| self.name_of(v)).map(Value::Str).collect()),
                 v => Value::Str(self.name_of(&v).unwrap_or_else(|| "??name??".into())),
             },
             "get_npc_number" => match self.npc_of(&p(0)) {
@@ -2020,14 +2086,32 @@ impl Vm {
             }
             "sprite_effect" => {
                 // (特效, tx, ty, dx, dy, 影格, 次數)
-                let sprite = crate::effects::Sprite { num: p(0).int().clamp(0, 0xffff) as u16, at: (p(1).int() as i32, p(2).int() as i32, 0), follow: None, off: (0, 0), delta: (p(3).int() as i32, p(4).int() as i32), frame: p(5).int(), reps: p(6).int(), age: 0 };
+                let sprite = crate::effects::Sprite {
+                    num: p(0).int().clamp(0, 0xffff) as u16,
+                    at: (p(1).int() as i32, p(2).int() as i32, 0),
+                    follow: None,
+                    off: (0, 0),
+                    delta: (p(3).int() as i32, p(4).int() as i32),
+                    frame: p(5).int(),
+                    reps: p(6).int(),
+                    age: 0,
+                };
                 self.events.push(Event::Sprite { sprite, on: None });
                 Value::Undef
             }
             "obj_sprite_effect" => {
                 // (對象, 特效, -x 位移, -y 位移, dx, dy, 影格, 次數)
                 if let Some(on) = self.script_target(&p(0)) {
-                    let sprite = crate::effects::Sprite { num: p(1).int().clamp(0, 0xffff) as u16, at: (0, 0, 0), follow: None, off: (-p(2).int() as i32, -p(3).int() as i32), delta: (p(4).int() as i32, p(5).int() as i32), frame: p(6).int(), reps: p(7).int(), age: 0 };
+                    let sprite = crate::effects::Sprite {
+                        num: p(1).int().clamp(0, 0xffff) as u16,
+                        at: (0, 0, 0),
+                        follow: None,
+                        off: (-p(2).int() as i32, -p(3).int() as i32),
+                        delta: (p(4).int() as i32, p(5).int() as i32),
+                        frame: p(6).int(),
+                        reps: p(7).int(),
+                        age: 0,
+                    };
                     self.events.push(Event::Sprite { sprite, on: Some(on) });
                 }
                 Value::Undef
@@ -2058,7 +2142,13 @@ impl Vm {
                 let (times, kinds, at) = (list(p(1)), list(p(2)), list(p(3)));
                 // 第五個參數非 0 時座標是 (x, y, z) 三個一組。
                 let step = if parms.len() > 4 && p(4).int() != 0 { 3 } else { 2 };
-                let entries = times.iter().zip(&kinds).zip(at.chunks(step)).filter(|(_, c)| c.len() == step).map(|((&t, &k), c)| (t.clamp(0, 7) as u8, k.clamp(0, 255) as u8, c[0].clamp(0, 3071) as u16, c[1].clamp(0, 3071) as u16)).collect();
+                let entries = times
+                    .iter()
+                    .zip(&kinds)
+                    .zip(at.chunks(step))
+                    .filter(|(_, c)| c.len() == step)
+                    .map(|((&t, &k), c)| (t.clamp(0, 7) as u8, k.clamp(0, 255) as u8, c[0].clamp(0, 3071) as u16, c[1].clamp(0, 3071) as u16))
+                    .collect();
                 self.events.push(Event::Reschedule { npc: n, entries });
                 Value::Undef
             }
@@ -2240,10 +2330,13 @@ impl Vm {
                     let looping = delayed && self.game == GameKind::BlackGate && ops.len() == 3 && ops[2].int() == 0x6f7 && self.frames.last().is_some_and(|f| f.eventid == 2);
                     if !looping {
                         if let Some(target) = self.script_target(&p(0)) {
-                            let ops = ops.iter().map(|v| match v {
-                                Value::Str(t) => Cell::Str(t.to_string()),
-                                v => Cell::Int(v.int()),
-                            }).collect();
+                            let ops = ops
+                                .iter()
+                                .map(|v| match v {
+                                    Value::Str(t) => Cell::Str(t.to_string()),
+                                    v => Cell::Int(v.int()),
+                                })
+                                .collect();
                             let delay = if delayed { p(2).int().clamp(0, 100_000) as u64 } else { 1 };
                             self.events.push(Event::Script { target, ops, delay: delay.max(1) });
                         }
@@ -2321,16 +2414,42 @@ impl Vm {
                 Value::Undef
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
-            "clear_item_say" | "set_conversation_slot"
-            | "play_sound_effect" | "play_sound_effect2"
-            | "revert_schedule" | "approach_avatar" | "set_opponent" | "set_oppressor"
+            "clear_item_say"
+            | "set_conversation_slot"
+            | "play_sound_effect"
+            | "play_sound_effect2"
+            | "revert_schedule"
+            | "approach_avatar"
+            | "set_opponent"
+            | "set_oppressor"
             | "set_polymorph"
-            | "set_time_palette" | "set_light" | "stop_time"
-            | "book_mode" | "call_guards" | "display_area" | "display_map" | "display_runes" | "set_to_attack" | "sit_down" | "view_tile"
-            | "wizard_eye" | "set_camera" | "si_display_map" 
-            | "apply_damage" | "set_attack_mode" | "attack_object"
-            | "set_temperature" | "set_orrery" | "start_blocking_speech" | "run_endgame" | "end_conversation"
-            | "close_gumps" | "close_gump" | "flash_mouse" | "start_speech" | "get_speech_track" => Value::Int(1),
+            | "set_time_palette"
+            | "set_light"
+            | "stop_time"
+            | "book_mode"
+            | "call_guards"
+            | "display_area"
+            | "display_map"
+            | "display_runes"
+            | "set_to_attack"
+            | "sit_down"
+            | "view_tile"
+            | "wizard_eye"
+            | "set_camera"
+            | "si_display_map"
+            | "apply_damage"
+            | "set_attack_mode"
+            | "attack_object"
+            | "set_temperature"
+            | "set_orrery"
+            | "start_blocking_speech"
+            | "run_endgame"
+            | "end_conversation"
+            | "close_gumps"
+            | "close_gump"
+            | "flash_mouse"
+            | "start_speech"
+            | "get_speech_track" => Value::Int(1),
             "set_weather" => {
                 self.set_weather = Some(p(0).int());
                 Value::Int(1)
@@ -2387,7 +2506,7 @@ impl Vm {
             }
             "wearing_fellowship" | "is_pc_inside" | "in_gump_mode" | "in_usecode" => Value::Int(0),
             "mouse_exists" => Value::Int(1),
-            
+
             other => {
                 *self.unimplemented.entry(other.to_string()).or_default() += 1;
                 Value::Int(0)

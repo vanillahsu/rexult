@@ -10,9 +10,13 @@ fn main() {
         let Some(x) = mus.get(i).and_then(Xmidi::parse) else { continue };
         for e in &x.events {
             if let Msg::Ctrl { ch, ctrl, val } = e.msg {
-                seen.entry((ctrl, if ctrl == 114 || ctrl == 0 || ctrl == 32 { val } else { 0 })).or_insert_with(Vec::new) .push((i, ch));
+                seen.entry((ctrl, if ctrl == 114 || ctrl == 0 || ctrl == 32 { val } else { 0 })).or_insert_with(Vec::new).push((i, ch));
             }
         }
     }
-    for ((c, v), l) in &seen { let mut tr: Vec<usize> = l.iter().map(|x| x.0).collect(); tr.dedup(); println!("控制器 {c} 值 {v}: {} 次，曲 {:?}", l.len(), &tr[..tr.len().min(12)]); }
+    for ((c, v), l) in &seen {
+        let mut tr: Vec<usize> = l.iter().map(|x| x.0).collect();
+        tr.dedup();
+        println!("控制器 {c} 值 {v}: {} 次，曲 {:?}", l.len(), &tr[..tr.len().min(12)]);
+    }
 }
