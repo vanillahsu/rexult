@@ -843,6 +843,53 @@ impl Npc {
     }
 }
 
+/// `cur` 這一格不只一個人時，挑附近一個沒人又站得上去的格子（先近圈，同圈挑靠 `toward` 的）。
+fn step_aside(cur: (u16, u16), toward: (u16, u16), occupied: &HashMap<(u16, u16), u8>, lift: impl Fn(i32, i32) -> Option<i32>) -> Option<((u16, u16), i32)> {
+    if occupied.get(&cur).is_none_or(|&c| c < 2) {
+        return None;
+    }
+    (1..=2i32).find_map(|r| {
+        (-r..=r)
+            .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
+            .filter(|&(dx, dy)| dx.abs().max(dy.abs()) == r)
+            .filter_map(|(dx, dy)| {
+                let (x, y) = (cur.0 as i32 + dx, cur.1 as i32 + dy);
+                let tile = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+                if occupied.get(&tile).is_some_and(|&c| c > 0) {
+                    return None;
+                }
+                Some((tile, lift(x, y)?))
+            })
+            .min_by_key(|&((x, y), _)| {
+                let (dx, dy) = ((x as i32 - toward.0 as i32).abs(), (y as i32 - toward.1 as i32).abs());
+                (dx.max(dy), dx + dy)
+            })
+    })
+}
+
+#[cfg(test)]
+mod step_aside_tests {
+    use super::*;
+
+    #[test]
+    fn stacked_followers_spread_out() {
+        let mut occupied = HashMap::from([((10, 10), 3u8), ((12, 10), 1)]);
+        let mut spots = Vec::new();
+        for _ in 0..3 {
+            if let Some((to, _)) = step_aside((10, 10), (12, 10), &occupied, |_, _| Some(0)) {
+                *occupied.entry((10, 10)).or_default() -= 1;
+                *occupied.entry(to).or_default() += 1;
+                spots.push(to);
+            }
+        }
+        // 三個人：兩個挪開、一個留在原格，沒有人再疊在一起。
+        assert_eq!(spots.len(), 2);
+        assert!(occupied.values().all(|&c| c <= 1), "{occupied:?}");
+        // 沒路可站就不動。
+        assert_eq!(step_aside((10, 10), (12, 10), &HashMap::from([((10, 10), 2)]), |_, _| None), None);
+    }
+}
+
 impl WorldMap {
     /// 載入初始遊戲狀態：把可移動物件與 NPC 加進各 chunk 的物件清單。
     pub fn add_initial_state(&mut self, game: &GameDir, infos: &ShapeInfos) -> Result<StateReport> {
@@ -1266,6 +1313,22 @@ impl WorldMap {
             }
             if arrived && n.phase == 0 {
                 Self::pose_npc(n, tick, has_frame);
+            }
+        }
+        // 停下來的隊友不能疊在別人身上：互相堵住時會硬走過去，聖者一停就卡在那裡。
+        if let Some(avatar) = self.npcs.first().map(|a| a.cur) {
+            for n in self.npcs.iter_mut().filter(|n| n.follow && n.num > 0 && !n.unused && !n.scripted && !n.knocked_out() && n.path_goal.is_none_or(|g| g == n.cur)) {
+                let z = n.tz as i32;
+                let Some((to, nz)) = step_aside(n.cur, avatar, &occupied, |x, y| col.lift_at(x, y, z, 3)) else { continue };
+                let (dx, dy) = (to.0 as i32 - n.cur.0 as i32, to.1 as i32 - n.cur.1 as i32);
+                if let Some(c) = occupied.get_mut(&n.cur) {
+                    *c = c.saturating_sub(1);
+                }
+                *occupied.entry(to).or_default() += 1;
+                (n.cur, n.tz) = (to, nz.clamp(0, 255) as u8);
+                n.path.clear();
+                n.path_goal = None;
+                n.walk_frame(dx.signum(), dy.signum(), has_frame);
             }
         }
         self.sync_npc_objects();

@@ -1091,6 +1091,7 @@ impl GameView {
                         continue;
                     }
                     let mut placed = 0;
+                    let mut hostile = false;
                     let first = l.map.npcs.len();
                     'ring: for r in 1..=5i32 {
                         for k in 0..(8 * r) {
@@ -1112,6 +1113,7 @@ impl GameView {
                             } else {
                                 info.alignment
                             };
+                            hostile |= al >= 2;
                             monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (px as u16, py as u16, nz.clamp(0, 255) as u8), al, &info);
                             placed += 1;
                             if placed >= cnt {
@@ -1127,7 +1129,8 @@ impl GameView {
                             n.set_activity(sched as u8, &|s, f| r.has_frame(s, f));
                         }
                     }
-                    if placed > 0 {
+                    // 只提醒敵人：劇情用蛋放的角色（蛇島的隱形替身、索克莎）不該冒出這句。
+                    if hostile {
                         self.status = "有東西出現了！".into();
                     }
                 }
