@@ -39,6 +39,46 @@ fn serpent_isle_roundtrip() {
     run("/Library/Application Support/Exult/serpentisle");
 }
 
+#[test]
+fn area_removal_and_schedule_changes() {
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    use rexult_data::state::ScheduleEntry;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let mut map = WorldMap::load(&g).unwrap();
+    map.add_initial_state(&g, &ShapeInfos::load(&g).unwrap()).unwrap();
+
+    // 清掉某件固定地景所在格子的同款東西，別的格子不動。
+    let target = *map.objects.iter().flatten().find(|o| o.kind != ObjKind::Npc).unwrap();
+    let at = (target.tx as i64, target.ty as i64);
+    let total = |m: &WorldMap| m.objects.iter().map(Vec::len).sum::<usize>();
+    let before = total(&map);
+    let gone = map.remove_from_area(target.shape as i64, target.frame as i64, at, at);
+    assert!(gone >= 1);
+    assert_eq!(total(&map), before - gone);
+    assert_eq!(map.remove_from_area(target.shape as i64, target.frame as i64, at, at), 0);
+
+    let n = map.npcs.iter().position(|n| n.num > 0 && !n.schedule.is_empty()).unwrap();
+    let old = map.npcs[n].schedule.clone();
+    let slot = old[0].slot;
+    let entry = ScheduleEntry { slot, kind: 7, tx: 100, ty: 200 };
+    map.modify_schedule(n, entry);
+    assert_eq!(map.npcs[n].schedule.iter().find(|e| e.slot == slot), Some(&entry));
+    assert_eq!(map.npcs[n].schedule.len(), old.len());
+    map.revert_schedule(n);
+    assert_eq!(map.npcs[n].schedule, old);
+
+    let shape = map.npcs[n].shape;
+    assert!(map.polymorph(n, shape + 1));
+    assert_eq!(map.npcs[n].shape, shape + 1);
+    assert!(!map.polymorph(n, shape));
+    assert_eq!(map.npcs[n].shape, shape);
+    // 聖者換回「聖者外形」就是解除。
+    let avatar = map.npcs[0].shape;
+    assert!(map.polymorph(0, 500));
+    assert!(!map.polymorph(0, 721));
+    assert_eq!(map.npcs[0].shape, avatar);
+}
+
 /// 解析兩款遊戲所有圖形檔的每個 shape，確認不 panic，並統計失敗數。
 #[test]
 fn all_shapes_parse() {
@@ -2468,5 +2508,144 @@ fn blacksmiths_work_the_forge() {
             m.request_paths(other);
             assert!(shape(&m, 739).iter().any(|o| o.3 == 0), "{game} {name}");
         }
+    }
+}
+
+#[test]
+fn ship_parts_stand_in_the_world() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let mut map = WorldMap::load(&g).unwrap();
+    map.add_initial_state(&g, &ShapeInfos::load(&g).unwrap()).unwrap();
+    // 船的零件是世界裡的物件，不是收在船「裡面」。
+    assert!(!map.barges.is_empty());
+    assert!(!map.contents.keys().any(|k| k.3 == 961));
+    let deck = map.objects.iter().flatten().filter(|o| o.shape == 840).count();
+    assert!(deck > 10, "{deck}");
+}
+
+#[test]
+fn original_carpet_usecode_starts_flying() {
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    use rexult_data::vm::{Event, Scene, Stop, Vm, WorldObj};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    // 飛毯：零件全是 shape 840 的那一艘。
+    let carpet = m.barges.iter().position(|b| m.objects.iter().flatten().any(|o| o.shape == 840 && b.contains(o.tx as i32, o.ty as i32))).unwrap();
+    let b = m.barges[carpet];
+    let snap: Vec<WorldObj> = m
+        .objects
+        .iter()
+        .flatten()
+        .filter(|o| o.kind != ObjKind::Npc && b.contains(o.tx as i32, o.ty as i32))
+        .map(|o| WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false })
+        .collect();
+    let part = snap.iter().position(|o| o.shape == 840).unwrap();
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.load_objects(snap);
+    vm.scene = Scene { barges: m.barges.clone(), ..Scene::default() };
+    let at = (b.pos.0 as i64 - 2, b.pos.1 as i64 - 2, b.pos.2 as i64);
+    vm.npcs = vec![rexult_data::vm::NpcInfo { shape: 721, pos: at, ..Default::default() }];
+    let run = |vm: &mut Vm, id: u32, item: rexult_data::vm::Value| {
+        vm.start(id, item, 1, &[]).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..20 {
+            let stop = vm.run();
+            events.extend(vm.drain_events());
+            if !matches!(stop, Stop::Click) {
+                break;
+            }
+        }
+        events
+    };
+    // 雙擊飛毯：聖者坐上座位。
+    let mut events = run(&mut vm, 840, Vm::obj_ref(part));
+    let seated = events.iter().find_map(|e| if let Event::Sit { at, .. } = e { Some(*at) } else { None }).unwrap();
+    // 全隊坐定後由遊戲呼叫駕駛 usecode（0x634），它才讓飛毯起飛。
+    vm.npcs[0].pos = seated;
+    events.extend(run(&mut vm, 0x634, rexult_data::vm::Value::Ptr(0)));
+    eprintln!("DIAG carpet {b:?} events {events:?}; unimpl {:?}", vm.unimplemented);
+    assert!(events.contains(&Event::BargeMove { pos: b.pos, moving: true }));
+}
+
+#[test]
+fn ships_sail_and_turn_with_their_parts() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::walk::Collision;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let mut col = Collision::build(&m, &infos);
+    let total = |m: &WorldMap| m.objects.iter().map(Vec::len).sum::<usize>();
+    let before = total(&m);
+    let (mut sailed, mut turned, mut quarter) = (0, 0, 0);
+    for i in 0..m.barges.len() {
+        for d in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+            let b = m.barges[i];
+            let Some(moved) = m.step_barge(i, d, &col, &infos) else { continue };
+            col.move_objects(&moved.from, &moved.to, &infos);
+            sailed += 1;
+            assert_eq!((m.barges[i].pos.0 as i32, m.barges[i].pos.1 as i32), (b.pos.0 as i32 + d.0, b.pos.1 as i32 + d.1));
+            assert!(moved.from.iter().zip(&moved.to).all(|(a, b)| (b.tx as i32, b.ty as i32) == (a.tx as i32 + d.0, a.ty as i32 + d.1)));
+            break;
+        }
+        // 掉頭再掉回來：東西回到原位。
+        let dir = m.barges[i].dir;
+        let parts = |m: &WorldMap| {
+            let mut v: Vec<_> = m.objects.iter().flatten().filter(|o| m.barges[i].contains(o.tx as i32, o.ty as i32)).map(|o| (o.tx, o.ty, o.shape, o.frame)).collect();
+            v.sort_unstable();
+            v
+        };
+        let was = parts(&m);
+        if m.turn_barge(i, dir + 2, &col, &infos).is_some() {
+            assert!(m.turn_barge(i, dir, &col, &infos).is_some());
+            turned += 1;
+            assert_eq!(parts(&m), was, "船 {i} 掉頭");
+        }
+        // 右轉再左轉（擋住就略過）。
+        col = Collision::build(&m, &infos);
+        let was = parts(&m);
+        if let Some(a) = m.turn_barge(i, dir + 1, &col, &infos) {
+            col.move_objects(&a.from, &a.to, &infos);
+            if let Some(b) = m.turn_barge(i, dir, &col, &infos) {
+                col.move_objects(&b.from, &b.to, &infos);
+                quarter += 1;
+                assert_eq!(parts(&m), was, "船 {i} 轉 90 度");
+            }
+        }
+        // 就地更新的碰撞表要和重建的一樣。
+        let fresh = Collision::build(&m, &infos);
+        let (x0, y0, x1, y1) = m.barges[i].footprint();
+        for y in y0 - 8..=y1 + 8 {
+            for x in x0 - 8..=x1 + 8 {
+                for z in 0..6 {
+                    assert_eq!(col.object_within(x, y, z, z + 1), fresh.object_within(x, y, z, z + 1), "船 {i} ({x},{y},{z})");
+                }
+            }
+        }
+    }
+    eprintln!("DIAG barges {} sailed {sailed} turned {turned} quarter {quarter}", m.barges.len());
+    assert_eq!(total(&m), before);
+    assert!(sailed > 0 && turned > 0 && quarter > 0);
+    // 不管周圍地形（空白碰撞表）：每艘船右轉一圈、再左轉回來，零件和影格都要復原。
+    let open = Collision::empty();
+    for i in 0..m.barges.len() {
+        let dir = m.barges[i].dir;
+        let everything = |m: &WorldMap| {
+            let mut v: Vec<_> = m.objects.iter().flatten().map(|o| (o.tx, o.ty, o.tz, o.shape, o.frame)).collect();
+            v.sort_unstable();
+            v
+        };
+        m.barges[i].moving = true;
+        let was = everything(&m);
+        for turn in [1, 0] {
+            assert!(m.turn_barge(i, dir + turn, &open, &infos).is_some());
+        }
+        m.barges[i].moving = false;
+        let now = everything(&m);
+        assert!(now == was, "船 {i} 右轉再左轉");
     }
 }

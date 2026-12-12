@@ -164,6 +164,11 @@ impl MapRenderer {
         self.sprites = (0..flex.len()).map(|i| flex.get(i).and_then(|r| parse_shape(r).ok()).unwrap_or_default()).collect();
     }
 
+    /// 特效第 0 格的熱點（相對左上角）。
+    pub fn sprite_origin(&self, num: u16) -> Option<(i32, i32)> {
+        self.sprites.get(num as usize).and_then(|f| f.first()).map(|f| (f.xleft, f.yabove))
+    }
+
     /// 某個特效有幾格。
     pub fn sprite_frames(&self, num: u16) -> i64 {
         self.sprites.get(num as usize).map_or(0, |f| f.len() as i64)
@@ -242,6 +247,10 @@ impl MapRenderer {
     }
 
     fn place(&self, o: FixedObject) -> Option<Placed> {
+        // 船本體只是記範圍用的，看不到的是它的零件。
+        if self.infos.get(o.shape).class == crate::barge::CLASS {
+            return None;
+        }
         let f = self.frame(o.shape, o.frame)?;
         let lft = 4 * o.tz as i32;
         let (ax, ay) = (o.tx as i32 * 8 + 7 - lft, o.ty as i32 * 8 + 7 - lft);

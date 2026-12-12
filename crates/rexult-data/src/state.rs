@@ -112,6 +112,8 @@ pub struct Npc {
     pub scripted: bool,
     /// 怪物（蛋孵出的）：不照日程。
     pub monster: bool,
+    /// usecode 指定要打的對手（`set_opponent`）。
+    pub opponent: Option<usize>,
     /// 隨身物品（`npc.dat` 之後的 IREG 內容）。
     pub items: Vec<Item>,
     /// usecode 改過行程或搬過位置：留在原地，到下一個有項目的時段才回到日程。
@@ -509,6 +511,8 @@ fn read_ireg(
     c: &mut Cur,
     (scx, scy): (usize, usize),
     in_container: bool,
+    // 船的零件：清單像容器一樣以結束碼收尾，但東西本身放在世界裡（Exult `Barge_object::add`）。
+    aboard: bool,
     infos: &ShapeInfos,
     mut out: Option<&mut Vec<FixedObject>>,
     mut eggs: Option<&mut Vec<crate::egg::Egg>>,
@@ -516,11 +520,13 @@ fn read_ireg(
     mut contents: Option<&mut Vec<((u16, u16, u8, u16), Vec<Item>)>>,
     mut books: Option<&mut Vec<((u16, u16, u8, u16), [u8; 9])>>,
     mut marks: Option<&mut Vec<PathMark>>,
+    mut stones: Option<&mut Vec<crate::save::Mark>>,
+    mut barges: Option<&mut Vec<crate::barge::Barge>>,
     skipped: &mut usize,
 ) {
     while let Some(entlen) = c.u8() {
         if entlen <= 1 {
-            if in_container {
+            if in_container || aboard {
                 return;
             }
             continue;
@@ -606,8 +612,39 @@ fn read_ireg(
         };
         let quantity = carried(class, shape, qbyte);
         let mut kids = Vec::new();
-        if children {
-            read_ireg(c, (scx, scy), true, infos, None, None, Some(&mut kids), None, None, None, skipped);
+        if children && class == 9 && !in_container {
+            read_ireg(
+                c,
+                (scx, scy),
+                false,
+                true,
+                infos,
+                out.as_deref_mut(),
+                eggs.as_deref_mut(),
+                None,
+                contents.as_deref_mut(),
+                books.as_deref_mut(),
+                marks.as_deref_mut(),
+                stones.as_deref_mut(),
+                barges.as_deref_mut(),
+                skipped,
+            );
+        } else if children {
+            read_ireg(c, (scx, scy), true, false, infos, None, None, Some(&mut kids), None, None, None, stones.as_deref_mut(), None, skipped);
+        }
+        if class == 9 && testlen == 12 && !in_container {
+            if let Some(barges) = barges.as_deref_mut() {
+                let pos = (((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16, tz);
+                barges.push(crate::barge::Barge { pos, xtiles: e[4], ytiles: e[5], dir: (e[7] >> 1) & 3, moving: e[7] & 8 != 0 });
+            }
+        }
+        // virtue stone（類別 11）：原版資料本來就記著目的地。
+        if class == 11 && testlen == 12 {
+            // 目的地全 0 = 還沒記過。
+            if let Some(stones) = stones.as_deref_mut().filter(|_| e[4..7] != [0; 3]) {
+                let chunk = e[6] as u16;
+                stones.push((frame, ((chunk % 12) * 256 + e[4] as u16, (chunk / 12) * 256 + e[5] as u16, e[7])));
+            }
         }
         let circles = (shape == 761 && testlen == 18).then(|| {
             let mut c9 = [0u8; 9];
@@ -717,6 +754,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             held: false,
             roam: None,
             monster: false,
+            opponent: None,
             items: Vec::new(),
             action: None,
             draw: None,
@@ -724,7 +762,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
         if iflag1 != 0 && !unused {
             let mut items = Vec::new();
-            read_ireg(&mut c, (scx, scy), true, infos, None, None, Some(&mut items), None, None, None, skipped);
+            read_ireg(&mut c, (scx, scy), true, false, infos, None, None, Some(&mut items), None, None, None, None, None, skipped);
             if let Some(n) = npcs.last_mut() {
                 n.items = items;
             }
@@ -824,11 +862,28 @@ impl WorldMap {
         let mut contents = Vec::new();
         let mut books = Vec::new();
         let mut marks = Vec::new();
+        let mut stones = Vec::new();
+        let mut barges = Vec::new();
         for sc in 0..144usize {
             let Some(data) = files.get(&format!("u7ireg{sc:02x}")) else { continue };
             let mut out = Vec::new();
             let mut c = Cur { b: data, p: 0 };
-            read_ireg(&mut c, (16 * (sc % 12), 16 * (sc / 12)), false, infos, Some(&mut out), Some(&mut eggs), None, Some(&mut contents), Some(&mut books), Some(&mut marks), &mut rep.skipped_entries);
+            read_ireg(
+                &mut c,
+                (16 * (sc % 12), 16 * (sc / 12)),
+                false,
+                false,
+                infos,
+                Some(&mut out),
+                Some(&mut eggs),
+                None,
+                Some(&mut contents),
+                Some(&mut books),
+                Some(&mut marks),
+                Some(&mut stones),
+                Some(&mut barges),
+                &mut rep.skipped_entries,
+            );
             for o in out {
                 let (cx, cy) = (o.tx as usize / 16, o.ty as usize / 16);
                 if cx < CHUNKS_PER_SIDE && cy < CHUNKS_PER_SIDE {
@@ -840,6 +895,8 @@ impl WorldMap {
 
         self.eggs = eggs;
         self.path_marks = marks;
+        self.virtue_stones = stones;
+        self.barges = barges;
         self.contents = contents.into_iter().collect();
         self.books = books.into_iter().collect();
         if files.contains_key("npc.dat") {
@@ -907,11 +964,84 @@ impl WorldMap {
         self.sync_npc_objects();
     }
 
+    /// 清掉範圍內（含邊界）shape、frame 相符的地上物，NPC 不動。回傳清掉幾件。
+    pub fn remove_from_area(&mut self, shape: i64, frame: i64, from: (i64, i64), to: (i64, i64)) -> usize {
+        let clamp = |v: i64| (v.clamp(0, 3071) / 16) as usize;
+        let mut gone = Vec::new();
+        for cy in clamp(from.1)..=clamp(to.1) {
+            for cx in clamp(from.0)..=clamp(to.0) {
+                let Some(list) = self.objects.get_mut(cy * 192 + cx) else { continue };
+                list.retain(|o| {
+                    let inside = (from.0..=to.0).contains(&(o.tx as i64)) && (from.1..=to.1).contains(&(o.ty as i64));
+                    let wanted = o.shape as i64 == shape && o.frame as i64 == frame;
+                    let remove = o.kind != ObjKind::Npc && inside && wanted;
+                    if remove {
+                        gone.push((o.tx, o.ty, o.tz, o.shape));
+                    }
+                    !remove
+                });
+            }
+        }
+        for key in &gone {
+            self.contents.remove(key);
+            self.books.remove(key);
+        }
+        gone.len()
+    }
+
     /// 劇情換掉 NPC 的日程表。原本那份留著，讀檔時還原。
     pub fn reschedule(&mut self, i: usize, entries: Vec<ScheduleEntry>) {
         let Some(n) = self.npcs.get_mut(i) else { return };
         let old = std::mem::replace(&mut n.schedule, entries);
         self.rescheduled.entry(i).or_insert(old);
+    }
+
+    /// `set_polymorph`：換成別的外形；換回原本的（聖者換成任一種聖者外形也算）就解除。
+    /// 回傳之後是否處於變形狀態。
+    pub fn polymorph(&mut self, i: usize, shape: u16) -> bool {
+        const AVATAR_SHAPES: [u16; 2] = [721, 989];
+        let Some(n) = self.npcs.get_mut(i) else { return false };
+        let original = self.polymorphed.get(&i).copied().unwrap_or(n.shape);
+        let back = shape == original || (i == 0 && AVATAR_SHAPES.contains(&shape));
+        n.shape = if back { original } else { shape };
+        // 站姿，面向不變。
+        n.frame = n.facing;
+        if back {
+            self.polymorphed.remove(&i);
+        } else {
+            self.polymorphed.insert(i, original);
+        }
+        !back
+    }
+
+    /// 解除所有變形（讀檔時先還原再套存檔的）。
+    pub fn restore_shapes(&mut self) {
+        for (i, shape) in std::mem::take(&mut self.polymorphed) {
+            if let Some(n) = self.npcs.get_mut(i) {
+                n.shape = shape;
+            }
+        }
+    }
+
+    /// 改一個時段的活動與地點（沒有這個時段就新增）。
+    pub fn modify_schedule(&mut self, i: usize, entry: ScheduleEntry) {
+        let Some(n) = self.npcs.get(i) else { return };
+        let mut list = n.schedule.clone();
+        match list.iter_mut().find(|e| e.slot == entry.slot) {
+            Some(e) => *e = entry,
+            None => {
+                list.push(entry);
+                list.sort_by_key(|e| e.slot);
+            }
+        }
+        self.reschedule(i, list);
+    }
+
+    /// 把一個 NPC 的日程還原成資料檔的。
+    pub fn revert_schedule(&mut self, i: usize) {
+        if let (Some(old), Some(n)) = (self.rescheduled.remove(&i), self.npcs.get_mut(i)) {
+            n.schedule = old;
+        }
     }
 
     /// 把劇情換過的日程還原成資料檔的。
@@ -1796,6 +1926,7 @@ impl WorldMap {
             held: false,
             roam: None,
             monster: true,
+            opponent: None,
             items: Vec::new(),
             action: None,
             draw: None,

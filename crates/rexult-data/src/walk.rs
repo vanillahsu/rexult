@@ -9,6 +9,7 @@ use std::collections::{BinaryHeap, HashMap};
 /// NPC 身高（lift 單位）：與物件的 z 範圍重疊才算擋住。
 const NPC_HEIGHT: i32 = 3;
 
+#[derive(Clone)]
 pub struct Collision {
     /// 有阻擋物的 tile → 其 z 範圍 `[z0, z1)` 列表。
     solid: HashMap<(u16, u16), Vec<(i32, i32)>>,
@@ -29,6 +30,40 @@ pub struct PathRequest {
 }
 
 impl Collision {
+    /// `(x, y)` 在高度 `[z0, z1)` 之間有沒有擋路的物件（不含地形）。
+    pub fn object_within(&self, x: i32, y: i32, z0: i32, z1: i32) -> bool {
+        let at = (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16);
+        self.solid.get(&at).is_some_and(|v| v.iter().any(|&(a, b)| a < z1 && b > z0))
+    }
+
+    /// 物件搬動後就地更新（不必整張重建）。
+    pub fn move_objects(&mut self, from: &[crate::map::FixedObject], to: &[crate::map::FixedObject], infos: &ShapeInfos) {
+        for (list, add) in [(from, false), (to, true)] {
+            for o in list {
+                let i = infos.get(o.shape);
+                if o.kind == ObjKind::Npc || !i.solid || i.door {
+                    continue;
+                }
+                let (xs, ys, zs) = infos.dims(o.shape, o.frame);
+                let span = (o.tz as i32, o.tz as i32 + zs.max(1));
+                for dy in 0..ys.max(1) {
+                    for dx in 0..xs.max(1) {
+                        let (x, y) = (o.tx as i32 - dx, o.ty as i32 - dy);
+                        if x < 0 || y < 0 {
+                            continue;
+                        }
+                        let tile = self.solid.entry((x as u16, y as u16)).or_default();
+                        if add {
+                            tile.push(span);
+                        } else if let Some(k) = tile.iter().position(|&s| s == span) {
+                            tile.swap_remove(k);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn build(map: &WorldMap, infos: &ShapeInfos) -> Self {
         let mut solid: HashMap<(u16, u16), Vec<(i32, i32)>> = HashMap::new();
         for list in &map.objects {
@@ -37,7 +72,7 @@ impl Collision {
                     continue;
                 }
                 let i = infos.get(o.shape);
-                if !i.solid || i.door {
+                if !i.solid || i.door || i.class == crate::barge::CLASS {
                     continue;
                 }
                 let (xs, ys, zs) = infos.dims(o.shape, o.frame);
@@ -107,6 +142,59 @@ impl Collision {
             }
         }
         self.solid.get(&(x as u16, y as u16)).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z))
+    }
+
+    /// 空無一物的平地（測試用）。
+    pub fn empty() -> Self {
+        let words = (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64);
+        Self { solid: HashMap::new(), terrain: vec![0; words], water: vec![0; words] }
+    }
+
+    /// 放一個 `[z0, z1)` 的擋路物（測試用）。
+    #[cfg(test)]
+    pub(crate) fn add_solid(&mut self, x: u16, y: u16, z0: i32, z1: i32) {
+        self.solid.entry((x, y)).or_default().push((z0, z1));
+    }
+
+    /// 把 `(x, y)` 設成水面（測試用）。
+    #[cfg(test)]
+    pub(crate) fn add_water(&mut self, x: usize, y: usize) {
+        let k = y * TILES_PER_SIDE + x;
+        self.water[k / 64] |= 1 << (k % 64);
+        self.terrain[k / 64] |= 1 << (k % 64);
+    }
+
+    /// `(x, y)` 是不是水面地形。
+    pub fn is_water(&self, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
+            return false;
+        }
+        let k = y as usize * TILES_PER_SIDE + x as usize;
+        self.water[k / 64] >> (k % 64) & 1 != 0
+    }
+
+    /// 佔地 `size = (x, y, z)` 的東西能不能放在 `at`（佔地往 -x、-y 延伸）：不和東西重疊，而且腳下有支撐。
+    /// 照 Exult `is_not_blocked`：任何地形移動方式都算，所以水面不擋。
+    pub fn fits(&self, size: (i32, i32, i32), at: (i32, i32, i32)) -> bool {
+        let ((xs, ys, zs), (tx, ty, z)) = (size, at);
+        let mut supported = z == 0;
+        for y in ty - ys.max(1) + 1..=ty {
+            for x in tx - xs.max(1) + 1..=tx {
+                if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
+                    return false;
+                }
+                let k = y as usize * TILES_PER_SIDE + x as usize;
+                if z == 0 && (self.terrain[k / 64] & !self.water[k / 64]) >> (k % 64) & 1 != 0 {
+                    return false;
+                }
+                let iv = self.intervals(x, y);
+                if iv.iter().any(|&(a, b)| a < z + zs.max(1) && b > z) {
+                    return false;
+                }
+                supported |= iv.iter().any(|&(_, b)| b == z);
+            }
+        }
+        supported
     }
 
     fn intervals(&self, x: i32, y: i32) -> &[(i32, i32)] {

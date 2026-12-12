@@ -11,10 +11,13 @@
 //! 尚不支援：32 位元 usecode、class／method 相關指令、`CALLO`（原函式）、腳本（`execute_usecode_array`）。
 
 use crate::game::GameKind;
+use crate::map::ShapeInfos;
 use crate::script::{Cell, Script, ScriptWorld};
 use crate::state::Npc;
-use std::collections::{HashMap, VecDeque};
+use crate::walk::Collision;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// usecode 值。`Undef` 是「未初始化」，多數情況下視為整數 0。
 #[derive(Debug, Clone, PartialEq)]
@@ -323,6 +326,103 @@ pub enum Event {
         npc: usize,
         entries: Vec<(u8, u8, u16, u16)>,
     },
+    /// `reset_conv_face`：說話中的頭像換回第 0 格。
+    ResetFace,
+    /// `set_conversation_slot`：改由第 `slot` 個頭像說話。
+    FaceSlot {
+        slot: usize,
+    },
+    /// 拿掉這個 NPC 頭上的字（`clear_item_say`）。
+    ClearSay {
+        npc: usize,
+    },
+    Picture(Picture),
+    /// `cause_light`：照亮 `minutes` 個遊戲分鐘。
+    Light {
+        minutes: i64,
+    },
+    /// `ambient_light`／`infravision`：黑暗中也看得清楚。
+    Ambient(bool),
+    /// 鏡頭移到某個 NPC（0 = 回到聖者）或地點。
+    Camera {
+        npc: Option<usize>,
+        at: (u16, u16),
+    },
+    /// `stop_time`，毫秒。
+    StopTime {
+        ms: i64,
+    },
+    /// 關掉這個位置的容器視窗。
+    CloseGump {
+        at: (i64, i64, i64),
+    },
+    /// NPC 坐到椅子上。
+    Sit {
+        npc: usize,
+        at: (i64, i64, i64),
+    },
+    /// 游標提示（Exult `flash_shape`）。
+    Flash {
+        shape: i64,
+    },
+    Armageddon,
+    /// `telekenesis`：之後 script 呼叫這個函式時當成雙擊。
+    Telekinesis {
+        function: u16,
+    },
+    /// 開始或停止駕駛位於 `pos` 的船。
+    BargeMove {
+        pos: (u16, u16, u8),
+        moving: bool,
+    },
+    /// 位於 `pos` 的船轉向（0 北、1 東、2 南、3 西）。
+    BargeTurn {
+        pos: (u16, u16, u8),
+        dir: u8,
+    },
+    /// NPC 換外形（`set_polymorph`）；換回原本的就解除。
+    Polymorph {
+        npc: usize,
+        shape: u16,
+    },
+    /// 指定對手（`set_opponent`）。
+    Opponent {
+        npc: usize,
+        target: usize,
+    },
+    /// `set_to_attack`：之後 script 的攻擊指令才出手。
+    SetToAttack {
+        npc: usize,
+        aim: Aim,
+        weapon: u16,
+    },
+    /// 一道飛行中的彈道（`attack_object`）。
+    Bolt {
+        from: (i64, i64),
+        to: (i64, i64),
+    },
+    /// 附近的人起來打聖者（`attack_avatar`）。
+    AttackAvatar,
+    /// 收起所有視窗（`close_gumps`）。
+    CloseGumps,
+    /// 清掉範圍內 shape、frame 相符的地上物（`remove_from_area`）。
+    RemoveArea {
+        shape: i64,
+        frame: i64,
+        from: (i64, i64),
+        to: (i64, i64),
+    },
+    /// 日程還原成資料檔的（`revert_schedule`）。
+    RevertSchedule {
+        npc: usize,
+    },
+    /// 改日程表的一個時段（`modify_schedule`）。
+    ModifySchedule {
+        npc: usize,
+        slot: u8,
+        kind: u8,
+        at: (u16, u16),
+    },
     /// 立刻照目前時段的日程行動（`run_schedule`）。
     RunSchedule {
         npc: usize,
@@ -401,6 +501,13 @@ pub enum Event {
         npc: usize,
         body: Option<(i64, i64, i64, u16)>,
     },
+}
+
+/// `set_to_attack` 瞄準的東西。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim {
+    Npc(usize),
+    Tile(u16, u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +596,12 @@ enum SayItem {
 /// VM 所知的 NPC 執行期狀態。
 #[derive(Debug, Clone, Default)]
 pub struct NpcInfo {
+    /// 最後打它的 NPC（`get_oppressor`；0 = 聖者或沒有）。
+    pub oppressor: i64,
+    /// `set_attack_mode` 的值（目前只記著，戰鬥行為不分模式）。
+    pub attack_mode: i64,
+    /// 蛇島的體溫（`set_temperature`）。
+    pub temperature: i64,
     pub name: String,
     pub shape: i64,
     pub flags: u64,
@@ -558,7 +671,49 @@ pub struct WorldObj {
     pub placed: bool,
 }
 
+/// 查地圖用的資料（遊戲端在執行前給）：擋路物、各 shape 的大小、哪些是武器。
+#[derive(Clone)]
+pub struct WorldFacts {
+    pub col: Arc<Collision>,
+    pub infos: Arc<ShapeInfos>,
+    /// 武器 shape → 傷害。
+    pub weapons: Arc<HashMap<u16, u8>>,
+    /// 護甲 shape → 防禦。
+    pub armor: Arc<HashMap<u16, u8>>,
+    /// 依 shape 的重量（十分之一石）。
+    pub weights: Arc<Vec<u8>>,
+}
+
+/// 只有遊戲端知道的畫面狀態，執行前給。
+#[derive(Debug, Clone, Default)]
+pub struct Scene {
+    /// 聖者頭上有屋頂。
+    pub indoors: bool,
+    /// 開著任何物品視窗。
+    pub gumps: bool,
+    /// 正在播的曲號（沒有是 -1）。
+    pub music: i64,
+    /// 正在跑 script 的 NPC 與物件位置。
+    pub busy_npcs: Vec<usize>,
+    pub busy_at: Vec<(i64, i64, i64)>,
+    /// 船（行進與否會被 usecode 改）。
+    pub barges: Vec<crate::barge::Barge>,
+}
+
+/// 蓋住畫面、點一下才收的圖。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picture {
+    /// `SPRITES.VGA` 的圖（布地圖）；`locate` = 有六分儀，在圖上標出位置。
+    Sprite { shape: u16, locate: bool },
+    /// 水晶球看遠方：以 `(x, y)` 為中心的地圖。
+    Area { x: u16, y: u16 },
+}
+
 pub const FLAG_DEAD: u32 = 4;
+/// 船本體的 shape。
+const BARGE_SHAPE: u16 = 961;
+/// 飛毯能不能降落。
+const FLAG_OKAY_TO_LAND: i64 = 21;
 pub const FLAG_IN_PARTY: u32 = 6;
 pub const FLAG_MET: u32 = 28;
 
@@ -625,6 +780,17 @@ pub struct Vm {
     /// `get_cont_items` 產生的暫存物件：快照索引 → (擁有者, 在其清單中的位置)；擁有者 `Ok(npc)` 或 `Err(物件索引)`。
     transient: std::collections::HashMap<usize, (Result<usize, usize>, usize)>,
     last_created: Option<usize>,
+    /// 查地圖用的資料；沒給就當作查不到。
+    pub facts: Option<WorldFacts>,
+    /// 快照裡代表「背包中正在使用的那件東西」的索引。
+    pub held: Option<usize>,
+    /// 蛇島鑰匙圈上的鑰匙（quality）。
+    pub keyring: BTreeSet<u16>,
+    /// `save_pos` 記下的位置。
+    pub saved_pos: Option<(u16, u16, u8)>,
+    /// virtue stone 記下的位置（影格 = 哪一顆）。
+    pub marks: BTreeMap<u8, (u16, u16, u8)>,
+    pub scene: Scene,
 }
 
 impl Vm {
@@ -671,6 +837,12 @@ impl Vm {
             cont: Default::default(),
             transient: Default::default(),
             last_created: None,
+            facts: None,
+            held: None,
+            keyring: BTreeSet::new(),
+            saved_pos: None,
+            marks: BTreeMap::new(),
+            scene: Scene { music: -1, ..Scene::default() },
             timers: HashMap::new(),
             day: 0,
             menu: None,
@@ -753,6 +925,7 @@ impl Vm {
                 ident: n.ident as i64,
                 pos: (n.tx as i64, n.ty as i64, n.tz as i64),
                 items: n.items.iter().map(|i| (i.shape, i.frame, i.quantity, i.quality)).collect(),
+                ..Default::default()
             })
             .collect();
     }
@@ -908,6 +1081,254 @@ impl Vm {
             }
         }
         out
+    }
+
+    /// `is_water([x, y, z])`，或 Exult 擴充的 `[物件, x, y, z]`。
+    fn is_water(&self, v: &Value) -> bool {
+        let Value::Array(a) = v else { return false };
+        let Some(f) = &self.facts else { return false };
+        if a.len() == 4 {
+            if let Some(o) = self.obj_of(&a[0]).and_then(|i| self.objs.get(i)) {
+                return f.infos.get(o.shape).water;
+            }
+        }
+        let skip = usize::from(a.len() == 4);
+        match (a.get(skip), a.get(skip + 1)) {
+            (Some(x), Some(y)) => f.col.is_water(x.int() as i32, y.int() as i32),
+            _ => false,
+        }
+    }
+
+    /// `is_not_blocked([x, y, z], shape, frame)`：那個位置放得下這個 shape 嗎。
+    fn is_not_blocked(&self, at: &Value, shape: i64, frame: i64) -> bool {
+        let Value::Array(a) = at else { return false };
+        let [x, y, z, ..] = a.as_slice() else { return false };
+        // 沒有地圖資料（命令列試跑）：當作放得下。
+        let Some(f) = &self.facts else { return true };
+        let at = (x.int() as i32, y.int() as i32, z.int() as i32);
+        let size = f.infos.dims(shape.clamp(0, 0x3ff) as u16, frame.clamp(0, 255) as u8);
+        // 站在那裡的 NPC 也擋。
+        let occupied = self.npcs.iter().any(|n| {
+            let (nx, ny, nz) = (n.pos.0 as i32, n.pos.1 as i32, n.pos.2 as i32);
+            nx <= at.0 && nx > at.0 - size.0.max(1) && ny <= at.1 && ny > at.1 - size.1.max(1) && (nz - at.2).abs() < 3
+        });
+        !occupied && f.col.fits(size, at)
+    }
+
+    /// 手上（慣用手或雙手）拿的武器 shape；沒有是 0。
+    fn weapon_of(&self, npc: usize) -> i64 {
+        use crate::monsters::slot::{BOTH, LHAND};
+        let Some(f) = &self.facts else { return 0 };
+        self.worn.get(&npc).and_then(|w| w.iter().find(|&&(sl, shape, _)| (sl == LHAND || sl == BOTH) && f.weapons.contains_key(&shape))).map_or(0, |w| w.1 as i64)
+    }
+
+    /// `remove_from_area(shape, frame, [x, y], [x, y])`：照 Exult 只清 shape、frame 都相符的
+    /// （沒有「不限」這回事）。快照裡的先標記掉，快照外的交給遊戲端清。
+    fn remove_from_area(&mut self, shape: i64, frame: i64, from: &Value, to: &Value) {
+        let from = (from.elem(0).int(), from.elem(1).int());
+        let to = (to.elem(0).int(), to.elem(1).int());
+        if to.0 < from.0 || to.1 < from.1 {
+            return;
+        }
+        for (i, o) in self.objs.iter_mut().enumerate() {
+            let inside = (from.0..=to.0).contains(&o.pos.0) && (from.1..=to.1).contains(&o.pos.1);
+            let wanted = o.shape as i64 == shape && o.frame as i64 == frame;
+            // 身上、背包裡的東西不在地圖上。
+            if inside && wanted && self.held != Some(i) && !self.transient.contains_key(&i) {
+                o.removed = true;
+            }
+        }
+        self.events.push(Event::RemoveArea { shape, frame, from, to });
+    }
+
+    fn damage(&mut self, npc: usize, strength: i64, weapon: i64, kind: i64) {
+        let armor = self.facts.as_ref().map_or(0, |f| self.worn.get(&npc).map_or(0, |w| w.iter().filter_map(|&(_, s, _)| f.armor.get(&s)).map(|&a| a as i64).sum()));
+        let mut seed = self.rng;
+        let lost = crate::combat::usecode_damage(strength, weapon, kind, armor, &mut |n| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as u32
+        });
+        self.rng = seed;
+        self.npcs[npc].props[3] -= lost;
+    }
+
+    fn weapon_points(&self, shape: i64) -> Option<i64> {
+        self.facts.as_ref()?.weapons.get(&u16::try_from(shape).ok()?).map(|&d| d as i64)
+    }
+
+    /// `set_to_attack(npc, 目標或 [?, x, y], 武器)`：不是武器就失敗。
+    fn set_to_attack(&mut self, from: &Value, to: &Value, weapon: i64) -> bool {
+        let Some(npc) = self.npc_of(from) else { return false };
+        if self.weapon_points(weapon).is_none() {
+            return false;
+        }
+        let aim = match (self.npc_of(to), to) {
+            (Some(t), _) => Aim::Npc(t),
+            (None, v) if self.obj_of(v).is_some() => match self.pos_of(v) {
+                Some(at) => Aim::Tile(at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16),
+                None => return false,
+            },
+            (None, Value::Array(a)) if a.len() >= 3 => Aim::Tile(a[1].int().clamp(0, 3071) as u16, a[2].int().clamp(0, 3071) as u16),
+            _ => return false,
+        };
+        self.events.push(Event::SetToAttack { npc, aim, weapon: weapon as u16 });
+        true
+    }
+
+    /// `attack_object(攻擊者, 目標, 武器)`：立刻出手。打 NPC 會受傷；打東西只看得到彈道。
+    fn attack_object(&mut self, from: &Value, to: &Value, weapon: i64) -> bool {
+        let (Some(a), Some(b)) = (self.pos_of(from), self.pos_of(to)) else { return false };
+        if let Some(t) = self.npc_of(to) {
+            let strength = self.npc_of(from).map_or(0, |n| self.npcs[n].props[0]);
+            let points = self.weapon_points(weapon).unwrap_or(1);
+            self.damage(t, strength, points, 0);
+        }
+        self.events.push(Event::Bolt { from: (a.0, a.1), to: (b.0, b.1) });
+        true
+    }
+
+    /// `can_avatar_reach_pos([x, y, z])`。
+    fn can_reach(&self, at: &Value) -> bool {
+        let Value::Array(a) = at else { return false };
+        let (Some(f), Some(avatar), [x, y, ..]) = (&self.facts, self.npcs.first(), a.as_slice()) else { return false };
+        let clamp = |v: i64| v.clamp(0, 3071) as u16;
+        let (from, to) = ((clamp(avatar.pos.0), clamp(avatar.pos.1)), (clamp(x.int()), clamp(y.int())));
+        from.0.abs_diff(to.0).max(from.1.abs_diff(to.1)) <= 1 || f.col.find_path(from, to, avatar.pos.2 as i32, 20_000).is_some()
+    }
+
+    /// 船本身，或物件／NPC 所在的那艘（Exult `Get_barge`）。
+    fn barge_of(&mut self, v: &Value) -> Option<usize> {
+        if let Some(i) = self.obj_of(v).filter(|&i| self.objs[i].shape == BARGE_SHAPE) {
+            let pos = self.objs[i].pos;
+            return self.scene.barges.iter().position(|b| (b.pos.0 as i64, b.pos.1 as i64, b.pos.2 as i64) == pos);
+        }
+        let at = self.pos_of(v)?;
+        crate::barge::barge_at(&self.scene.barges, (at.0 as i32, at.1 as i32, at.2 as i32))
+    }
+
+    /// 第 `b` 艘船在物件清單裡的代表（沒有就建一個隱形的）。
+    fn barge_object(&mut self, b: usize) -> Option<Value> {
+        let barge = self.scene.barges.get(b)?;
+        let pos = (barge.pos.0 as i64, barge.pos.1 as i64, barge.pos.2 as i64);
+        let i = match self.objs.iter().position(|o| o.shape == BARGE_SHAPE && !o.removed && o.pos == pos) {
+            Some(i) => i,
+            None => {
+                self.objs.push(WorldObj { shape: BARGE_SHAPE, frame: 0, quality: 0, pos, removed: false, created: false, placed: true });
+                self.objs.len() - 1
+            }
+        };
+        Some(Self::obj_ref(i))
+    }
+
+    /// 與行進、降落有關的旗標（Exult `Is_moving_barge_flag` 與 `okay_to_land`）。
+    fn barge_flag(&mut self, item: &Value, flag: i64) -> Option<bool> {
+        let moving = matches!(flag, 10 | 26) || (flag == 17 && self.game == GameKind::SerpentIsle);
+        if !moving && flag != FLAG_OKAY_TO_LAND {
+            return None;
+        }
+        let Some(b) = self.barge_of(item).and_then(|b| self.scene.barges.get(b)).copied() else { return Some(false) };
+        if moving {
+            return Some(b.moving);
+        }
+        let Some(facts) = &self.facts else { return Some(false) };
+        let (x0, y0, x1, y1) = b.footprint();
+        let lift = b.pos.2 as i32;
+        Some((y0..=y1).all(|y| (x0..=x1).all(|x| !facts.col.is_water(x, y) && !facts.col.object_within(x, y, 0, lift))))
+    }
+
+    /// `set_item_flag`／`clear_item_flag` 的行進旗標。
+    fn drive(&mut self, item: &Value, flag: i64, on: bool) {
+        if !(matches!(flag, 10 | 26) || (flag == 17 && self.game == GameKind::SerpentIsle)) {
+            return;
+        }
+        let Some(b) = self.barge_of(item) else { return };
+        let Some(barge) = self.scene.barges.get_mut(b) else { return };
+        if barge.moving != on {
+            barge.moving = on;
+            let pos = barge.pos;
+            self.events.push(Event::BargeMove { pos, moving: on });
+        }
+    }
+
+    /// 蓋上一張圖並等玩家點一下。
+    fn show_picture(&mut self, picture: Picture) {
+        self.events.push(Event::Picture(picture));
+        self.say_queue.push_back(SayItem::Click);
+    }
+
+    /// `display_map`（0）與蛇島的 `si_display_map`。
+    fn show_map(&mut self, which: i64) {
+        let shape = match which {
+            0 => 22,
+            1..=4 => 56 + which as u16,
+            5 => 52,
+            _ => return,
+        };
+        // 六分儀（shape 650）讓布地圖標出所在位置。
+        let locate = which == 0 && self.count_of(&[Ok(0)], 650, -359, -359) > 0;
+        self.show_picture(Picture::Sprite { shape, locate });
+    }
+
+    /// 走到聖者身邊；已經夠近或走得成回 true。
+    fn approach_avatar(&mut self, who: &Value) -> bool {
+        let Some(n) = self.npc_of(who).filter(|&n| n != 0 && !self.dead(n)) else { return false };
+        let Some(avatar) = self.npcs.first().map(|a| a.pos) else { return false };
+        let at = self.npcs[n].pos;
+        if (at.0 - avatar.0).abs().max((at.1 - avatar.1).abs()) >= 10 {
+            self.events.push(Event::PathRun { npc: n, to: avatar, run: None, always: false });
+        }
+        true
+    }
+
+    /// `fire_projectile(發射者, 方向 0–7, 飛彈, 傷害, …)`：直線飛 31 格，打到第一個 NPC 為止。
+    fn fire_projectile(&mut self, from: &Value, dir: i64, points: i64) {
+        const DIRS: [(i64, i64); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
+        let Some(start) = self.pos_of(from) else { return };
+        let shooter = self.npc_of(from);
+        let (dx, dy) = DIRS[dir.rem_euclid(8) as usize];
+        let mut end = (start.0 + 31 * dx, start.1 + 31 * dy);
+        for step in 1..=31 {
+            let tile = (start.0 + step * dx, start.1 + step * dy);
+            let hit = self.npcs.iter().enumerate().find(|(i, n)| Some(*i) != shooter && n.shape != 0 && (n.pos.0, n.pos.1) == tile && n.flags >> FLAG_DEAD & 1 == 0).map(|(i, _)| i);
+            if let Some(t) = hit {
+                self.damage(t, 0, points, 0);
+                end = tile;
+                break;
+            }
+        }
+        self.events.push(Event::Bolt { from: (start.0, start.1), to: end });
+    }
+
+    /// 黑門的天象儀：依 `state`（0–9）重排太陽儀旁的八顆行星（Exult 的位移表）。
+    fn set_orrery(&mut self, at: &Value, state: i64) {
+        #[rustfmt::skip]
+        const OFFSETS: [[(i64, i64); 8]; 10] = [
+            [(2, -3), (3, -3), (1, -6), (6, -2), (7, -1), (8, 1), (-4, 8), (9, -2)],
+            [(3, -1), (4, -1), (-5, -3), (3, 6), (7, 2), (4, 7), (-8, 4), (8, 5)],
+            [(3, 1), (3, 2), (-3, 4), (-5, 4), (2, 7), (-2, 8), (-9, 1), (2, 9)],
+            [(1, 3), (1, 4), (4, 3), (-5, -3), (-4, 6), (-7, 4), (-9, -1), (-4, 9)],
+            [(-2, 3), (-2, 4), (5, -2), (5, -4), (-7, 2), (-8, 1), (-8, -4), (-8, 6)],
+            [(-4, 1), (-5, 1), (-5, -3), (6, 3), (-7, -2), (-7, -4), (-7, -6), (-10, 1)],
+            [(-4, 9), (-5, -1), (-3, 4), (-3, 6), (-6, -4), (-5, -6), (-7, -6), (-10, -2)],
+            [(-4, 2), (-4, -3), (4, 3), (-6, 1), (-5, -5), (-3, -7), (-4, -8), (-8, -6)],
+            [(-3, -3), (-3, -4), (5, -2), (-3, -5), (-1, -7), (0, -8), (-1, -9), (-5, -9)],
+            [(0, -4), (0, -5), (1, -6), (1, -6), (1, -7), (1, -8), (1, -9), (-1, -10)],
+        ];
+        let (Some(offsets), Value::Array(a)) = (usize::try_from(state).ok().and_then(|s| OFFSETS.get(s)), at) else { return };
+        let [x, y, z, ..] = a.as_slice() else { return };
+        let (x, y, z) = (x.int(), y.int(), z.int());
+        let near = |p: (i64, i64, i64), c: (i64, i64)| (p.0 - c.0).abs().max((p.1 - c.1).abs()) <= 24;
+        let Some(center) = self.objs.iter().find(|o| o.shape == 765 && !o.removed && near(o.pos, (x, y))).map(|o| (o.pos.0, o.pos.1)) else { return };
+        for o in &mut self.objs {
+            if o.shape == 988 && o.frame <= 7 && near(o.pos, center) {
+                o.removed = true;
+            }
+        }
+        for (frame, &(dx, dy)) in offsets.iter().enumerate() {
+            self.objs.push(WorldObj { shape: 988, frame: frame as u8, quality: 0, pos: (x + dx, y + dy, z), removed: false, created: true, placed: true });
+        }
     }
 
     /// Exult 的 `find_object`：回傳第一件符合的物品，找不到是 0。
@@ -1814,6 +2235,7 @@ impl Vm {
     pub fn load_objects(&mut self, objs: Vec<WorldObj>) {
         self.objs = objs;
         self.last_created = None;
+        self.held = None;
     }
 
     /// 世界物件在 usecode 裡的參考值。
@@ -2028,10 +2450,14 @@ impl Vm {
             "part_of_day" => Value::Int(self.hour / 3),
             "get_item_flag" => {
                 let f = p(1).int();
+                if let Some(on) = self.barge_flag(&p(0), f) {
+                    return Value::Int(on as i64);
+                }
                 Value::Int(self.npc_of(&p(0)).is_some_and(|n| (0..64).contains(&f) && self.npcs[n].flags >> f & 1 != 0) as i64)
             }
             "set_item_flag" | "clear_item_flag" => {
                 let f = p(1).int();
+                self.drive(&p(0), f, name == "set_item_flag");
                 if let (Some(n), true) = (self.npc_of(&p(0)), (0..64).contains(&f)) {
                     if name == "set_item_flag" {
                         self.npcs[n].flags |= 1 << f;
@@ -2238,6 +2664,273 @@ impl Vm {
                 }
                 Value::Undef
             }
+            // 物品在誰身上：NPC 或容器；地上的東西回 0。袋中袋在這裡是攤平的，直接回持有的人。
+            "get_container" => match self.obj_of(&p(0)) {
+                Some(i) if self.held == Some(i) => Value::Ptr(0),
+                Some(i) => match self.transient.get(&i).map(|t| t.0) {
+                    Some(Ok(n)) => Value::Ptr(n as i32),
+                    Some(Err(o)) => Self::obj_ref(o),
+                    None => Value::Int(0),
+                },
+                None => Value::Int(0),
+            },
+            "is_water" => Value::Int(self.is_water(&p(0)) as i64),
+            "is_not_blocked" => Value::Int(self.is_not_blocked(&p(0), p(1).int(), p(2).int()) as i64),
+            "get_weapon" => Value::Int(self.npc_of(&p(0)).map_or(0, |n| self.weapon_of(n))),
+            "remove_from_area" => {
+                self.remove_from_area(p(0).int(), p(1).int(), &p(2), &p(3));
+                Value::Undef
+            }
+            "revert_schedule" => {
+                if let Some(n) = self.npc_of(&p(0)).filter(|&n| n != 0) {
+                    self.events.push(Event::RevertSchedule { npc: n });
+                }
+                Value::Undef
+            }
+            "modify_schedule" => {
+                let at = |i: usize| p(3).elem(i).int().clamp(0, 3071) as u16;
+                if let Some(n) = self.npc_of(&p(0)).filter(|&n| n != 0) {
+                    let (slot, kind) = (p(1).int().clamp(0, 7) as u8, p(2).int().clamp(0, 255) as u8);
+                    self.events.push(Event::ModifySchedule { npc: n, slot, kind, at: (at(0), at(1)) });
+                }
+                Value::Undef
+            }
+            "set_polymorph" => {
+                if let Some(n) = self.npc_of(&p(0)) {
+                    let shape = p(1).int().clamp(0, 0x3ff) as u16;
+                    self.npcs[n].shape = shape as i64;
+                    self.events.push(Event::Polymorph { npc: n, shape });
+                }
+                Value::Undef
+            }
+            "set_opponent" => {
+                if let (Some(n), Some(t)) = (self.npc_of(&p(0)), self.npc_of(&p(1))) {
+                    self.events.push(Event::Opponent { npc: n, target: t });
+                }
+                Value::Undef
+            }
+            "set_oppressor" => {
+                if let (Some(n), Some(t)) = (self.npc_of(&p(0)), self.npc_of(&p(1))) {
+                    if n != t {
+                        self.npcs[n].oppressor = t as i64;
+                    }
+                }
+                Value::Undef
+            }
+            "get_oppressor" => Value::Int(self.npc_of(&p(0)).map_or(0, |n| self.npcs[n].oppressor)),
+            "set_attack_mode" => {
+                if let Some(n) = self.npc_of(&p(0)) {
+                    self.npcs[n].attack_mode = p(1).int();
+                }
+                Value::Undef
+            }
+            "get_attack_mode" => Value::Int(self.npc_of(&p(0)).map_or(0, |n| self.npcs[n].attack_mode)),
+            "set_to_attack" => Value::Int(self.set_to_attack(&p(0), &p(1), p(2).int()) as i64),
+            "attack_object" => Value::Int(self.attack_object(&p(0), &p(1), p(2).int()) as i64),
+            "apply_damage" => {
+                let target = p(3);
+                if let Some(n) = self.npc_of(&target) {
+                    self.damage(n, p(0).int(), p(1).int(), p(2).int());
+                    Value::Int(1)
+                } else {
+                    Value::Int(self.obj_of(&target).is_some() as i64)
+                }
+            }
+            "attack_avatar" => {
+                self.events.push(Event::AttackAvatar);
+                Value::Undef
+            }
+            "close_gumps" => {
+                self.events.push(Event::CloseGumps);
+                Value::Int(1)
+            }
+            // 影格含旋轉位元（32）。
+            "set_item_frame_rot" => {
+                if let Some(i) = self.obj_of(&p(0)) {
+                    let frame = p(1).int().clamp(0, 255) as u8;
+                    self.objs[i].frame = frame;
+                    if let Some(e) = self.entry_of(i) {
+                        e.1 = frame;
+                    }
+                }
+                Value::Undef
+            }
+            "get_item_frame_rot" => Value::Int(self.obj_of(&p(0)).map_or(0, |i| self.objs[i].frame as i64)),
+            "set_lift" => {
+                let lift = p(1).int();
+                if let (Some(i), true) = (self.obj_of(&p(0)), (0..20).contains(&lift)) {
+                    self.objs[i].pos.2 = lift;
+                }
+                Value::Undef
+            }
+            "a_or_an" => {
+                let vowel = matches!(p(0), Value::Str(ref s) if s.starts_with(|c| "aeiouyAEIOUY".contains(c)));
+                Value::Str(if vowel { "an" } else { "a" }.into())
+            }
+            "can_avatar_reach_pos" => Value::Int(self.can_reach(&p(0)) as i64),
+            "save_pos" => {
+                if let Some(pos) = self.pos_of(&p(0)) {
+                    self.saved_pos = Some((pos.0.clamp(0, 3071) as u16, pos.1.clamp(0, 3071) as u16, pos.2.clamp(0, 255) as u8));
+                }
+                Value::Undef
+            }
+            "teleport_to_saved_pos" => {
+                if self.npc_of(&p(0)) == Some(0) {
+                    // 沒記過就用 Exult 的預設地點。
+                    let (x, y, z) = self.saved_pos.unwrap_or((719, 2608, 1));
+                    self.events.push(Event::MoveParty { to: (x as i64, y as i64, z as i64) });
+                }
+                Value::Undef
+            }
+            "reset_conv_face" => {
+                self.events.push(Event::ResetFace);
+                Value::Undef
+            }
+            "set_conversation_slot" => {
+                self.events.push(Event::FaceSlot { slot: p(0).int().clamp(0, 7) as usize });
+                Value::Undef
+            }
+            "clear_item_say" => {
+                if let Some(n) = self.npc_of(&p(0)) {
+                    self.events.push(Event::ClearSay { npc: n });
+                }
+                Value::Undef
+            }
+            "display_map" => {
+                self.show_map(0);
+                Value::Undef
+            }
+            "si_display_map" => {
+                self.show_map(p(0).int());
+                Value::Undef
+            }
+            "display_area" => {
+                let v = p(0);
+                if v.array_len() >= 3 {
+                    let at = |i: usize| v.elem(i).int().clamp(0, 3071) as u16;
+                    self.show_picture(Picture::Area { x: at(0), y: at(1) });
+                }
+                Value::Undef
+            }
+            "cause_light" => {
+                self.events.push(Event::Light { minutes: (p(0).int() / 20).max(0) });
+                Value::Undef
+            }
+            "ambient_light" => {
+                self.events.push(Event::Ambient(p(0).int() == 0));
+                Value::Undef
+            }
+            "infravision" => {
+                if self.npc_of(&p(0)).is_some_and(|n| n == 0 || self.npcs[n].flags >> FLAG_IN_PARTY & 1 != 0) {
+                    self.events.push(Event::Ambient(p(1).int() != 0));
+                }
+                Value::Undef
+            }
+            "set_camera" => {
+                let target = p(0);
+                let npc = self.npc_of(&target);
+                if let Some(at) = self.pos_of(&target) {
+                    self.events.push(Event::CloseGumps);
+                    self.events.push(Event::Camera { npc, at: (at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16) });
+                }
+                Value::Undef
+            }
+            "view_tile" => {
+                let v = p(0);
+                if v.array_len() >= 2 {
+                    let at = |i: usize| v.elem(i).int().clamp(0, 3071) as u16;
+                    self.events.push(Event::Camera { npc: None, at: (at(0), at(1)) });
+                }
+                Value::Undef
+            }
+            "stop_time" => {
+                self.events.push(Event::StopTime { ms: p(0).int().clamp(0, 10_000) * 250 });
+                Value::Undef
+            }
+            "close_gump" => {
+                if let Some(at) = self.obj_of(&p(0)).map(|i| self.objs[i].pos) {
+                    self.events.push(Event::CloseGump { at });
+                }
+                Value::Undef
+            }
+            "sit_down" => {
+                if let (Some(n), Some(at)) = (self.npc_of(&p(0)), self.obj_of(&p(1)).map(|i| self.objs[i].pos)) {
+                    self.events.push(Event::Sit { npc: n, at });
+                }
+                Value::Undef
+            }
+            "flash_mouse" => {
+                self.events.push(Event::Flash { shape: p(0).need_int() });
+                Value::Undef
+            }
+            "armageddon" => {
+                self.events.push(Event::Armageddon);
+                Value::Undef
+            }
+            "approach_avatar" => Value::Int(self.approach_avatar(&p(0)) as i64),
+            "get_music_track" => Value::Int(self.scene.music),
+            "is_pc_inside" => Value::Int(self.scene.indoors as i64),
+            "in_gump_mode" => Value::Int(self.scene.gumps as i64),
+            "in_usecode" => {
+                let busy = match self.npc_of(&p(0)) {
+                    Some(n) => self.scene.busy_npcs.contains(&n),
+                    None => self.obj_of(&p(0)).is_some_and(|i| self.scene.busy_at.contains(&self.objs[i].pos)),
+                };
+                Value::Int(busy as i64)
+            }
+            "get_item_weight" => Value::Int(self.obj_of(&p(0)).map_or(0, |i| self.facts.as_ref().and_then(|f| f.weights.get(self.objs[i].shape as usize)).map_or(0, |&w| w as i64))),
+            "get_temperature" => Value::Int(self.npc_of(&p(0)).map_or(0, |n| self.npcs[n].temperature)),
+            "set_temperature" => {
+                if let Some(n) = self.npc_of(&p(0)) {
+                    self.npcs[n].temperature = p(1).int();
+                }
+                Value::Undef
+            }
+            "mark_virtue_stone" => {
+                if let (Some(i), Some(a)) = (self.obj_of(&p(0)), self.npcs.first()) {
+                    let at = (a.pos.0.clamp(0, 3071) as u16, a.pos.1.clamp(0, 3071) as u16, a.pos.2.clamp(0, 255) as u8);
+                    self.marks.insert(self.objs[i].frame, at);
+                }
+                Value::Undef
+            }
+            "recall_virtue_stone" => {
+                if let Some((x, y, z)) = self.obj_of(&p(0)).and_then(|i| self.marks.get(&self.objs[i].frame).copied()) {
+                    self.events.push(Event::CloseGumps);
+                    self.events.push(Event::MoveParty { to: (x as i64, y as i64, z as i64) });
+                }
+                Value::Undef
+            }
+            "fire_projectile" => {
+                self.fire_projectile(&p(0), p(1).int(), p(3).int());
+                Value::Undef
+            }
+            "set_orrery" => {
+                self.set_orrery(&p(0), p(1).int());
+                Value::Undef
+            }
+            "get_barge" => self.barge_of(&p(0)).and_then(|b| self.barge_object(b)).unwrap_or(Value::Int(0)),
+            "on_barge" => {
+                let aboard = self
+                    .barge_of(&Value::Ptr(0))
+                    .and_then(|b| self.scene.barges.get(b))
+                    .is_some_and(|b| self.npcs.iter().enumerate().filter(|(i, n)| *i == 0 || n.flags >> FLAG_IN_PARTY & 1 != 0).all(|(_, n)| b.contains(n.pos.0 as i32, n.pos.1 as i32)));
+                Value::Int(aboard as i64)
+            }
+            "set_barge_dir" => {
+                if let Some(b) = self.barge_of(&p(0)).and_then(|b| self.scene.barges.get(b)) {
+                    self.events.push(Event::BargeTurn { pos: b.pos, dir: (p(1).int().rem_euclid(8) / 2) as u8 });
+                }
+                Value::Undef
+            }
+            "telekenesis" => {
+                self.events.push(Event::Telekinesis { function: p(0).int().clamp(0, 0xffff) as u16 });
+                Value::Undef
+            }
+            "add_to_keyring" => {
+                self.keyring.insert(p(0).int().clamp(0, 0xffff) as u16);
+                Value::Undef
+            }
+            "is_on_keyring" => Value::Int(u16::try_from(p(0).int()).is_ok_and(|k| self.keyring.contains(&k)) as i64),
             "remove_item" => {
                 if let Some(i) = self.obj_of(&p(0)) {
                     self.objs[i].removed = true;
@@ -2493,44 +3186,21 @@ impl Vm {
                 }
                 Value::Int(1)
             }
-            "init_conversation" => {
+            "init_conversation" | "end_conversation" => {
                 self.events.push(Event::RemoveFace { shape: -1 });
                 Value::Undef
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
-            "clear_item_say"
-            | "set_conversation_slot"
-            | "play_sound_effect"
+            "play_sound_effect"
             | "play_sound_effect2"
-            | "revert_schedule"
-            | "approach_avatar"
-            | "set_opponent"
-            | "set_oppressor"
-            | "set_polymorph"
             | "set_time_palette"
             | "set_light"
-            | "stop_time"
             | "book_mode"
-            | "call_guards"
-            | "display_area"
-            | "display_map"
-            | "set_to_attack"
-            | "sit_down"
-            | "view_tile"
             | "wizard_eye"
-            | "set_camera"
-            | "si_display_map"
-            | "apply_damage"
-            | "set_attack_mode"
-            | "attack_object"
-            | "set_temperature"
-            | "set_orrery"
             | "start_blocking_speech"
             | "run_endgame"
-            | "end_conversation"
-            | "close_gumps"
-            | "close_gump"
-            | "flash_mouse"
+            | "stop_arresting"
+            | "call_guards"
             | "start_speech"
             | "get_speech_track" => Value::Int(1),
             "set_weather" => {
@@ -2571,8 +3241,7 @@ impl Vm {
                 let owners = if o == 0 { self.party_owners() } else { self.owners_of(&p(0)) };
                 Value::Int(self.remove_of(&owners, p(o).int(), p(o + 1).int(), p(o + 3).int(), p(o + 2).int()) as i64)
             }
-            "get_barge" | "is_water" | "get_item_weight" | "get_oppressor" | "on_barge" => Value::Int(0),
-            "get_container" | "get_skin_colour" | "get_temperature" => Value::Int(0),
+            "get_skin_colour" => Value::Int(0),
             // is_readied(npc, 欄位, shape, frame)
             "is_readied" => {
                 let found = self.npc_of(&p(0)).and_then(|n| self.readied(n, p(1).int(), p(2).int(), p(3).int()));
@@ -2588,7 +3257,6 @@ impl Vm {
                 let amulet = if self.game == GameKind::BlackGate { 0x16 } else { 3 };
                 Value::Int(self.readied(0, amulet, 955, 1).is_some() as i64)
             }
-            "is_not_blocked" => Value::Int(1),
             "roll_to_win" => Value::Int((self.rand(100) < 60) as i64),
             "is_pc_female" => Value::Int(self.female as i64),
             // 與 Exult 相同的參數順序：add_spell(法術, ?, 書)，其餘是（書, 法術）。
@@ -2602,7 +3270,6 @@ impl Vm {
                 self.book = [0; 9];
                 Value::Undef
             }
-            "is_pc_inside" | "in_gump_mode" | "in_usecode" => Value::Int(0),
             "mouse_exists" => Value::Int(1),
 
             other => {
@@ -2749,6 +3416,96 @@ mod tests {
         // 同一次執行裡被拿走就不算穿著了。
         vm.inv.retain(|i| i.0 != 955);
         assert_eq!(vm.readied(0, 0x16, 955, 1), None);
+    }
+
+    #[test]
+    fn map_queries_use_the_facts_from_the_game() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo::default());
+        let at = |x: i64, y: i64, z: i64| Value::Array(vec![Value::Int(x), Value::Int(y), Value::Int(z)]);
+        assert!(!vm.is_water(&at(5, 5, 0)) && vm.is_not_blocked(&at(5, 5, 0), 1, 0), "沒給地圖：沒有水、放得下");
+        let mut col = Collision::empty();
+        col.add_water(5, 5);
+        col.add_solid(10, 10, 0, 2);
+        vm.facts = Some(WorldFacts { col: Arc::new(col), infos: Arc::new(ShapeInfos::default()), weapons: Arc::new([(623, 5)].into()), armor: Arc::default(), weights: Arc::default() });
+        assert!(vm.is_water(&at(5, 5, 0)));
+        assert!(!vm.is_water(&at(6, 5, 0)));
+        assert!(vm.is_not_blocked(&at(5, 5, 0), 1, 0), "水面不擋");
+        assert!(!vm.is_not_blocked(&at(10, 10, 0), 1, 0), "有東西");
+        assert!(vm.is_not_blocked(&at(10, 10, 2), 1, 0), "疊在那東西上面");
+        assert!(!vm.is_not_blocked(&at(20, 20, 2), 1, 0), "懸空");
+        vm.npcs[0].pos = (30, 30, 0);
+        assert!(!vm.is_not_blocked(&at(30, 30, 0), 1, 0), "有人站著");
+
+        // 手上拿的武器；火把（不在武器表）不算。
+        use crate::monsters::slot;
+        vm.worn.insert(0, vec![(slot::LHAND, 595, 0)]);
+        assert_eq!(vm.weapon_of(0), 0);
+        vm.worn.insert(0, vec![(slot::NECK, 955, 0), (slot::BOTH, 623, 0)]);
+        assert_eq!(vm.weapon_of(0), 623);
+    }
+
+    #[test]
+    fn remove_from_area_marks_only_what_lies_on_the_ground() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo { pos: (12, 12, 0), ..Default::default() });
+        add_items(&mut vm.inv, 1, 700, 0, 0);
+        let obj = |shape: u16, x: i64| WorldObj { shape, frame: 0, quality: 0, pos: (x, 12, 0), removed: false, created: false, placed: false };
+        vm.load_objects(vec![obj(700, 12), obj(700, 90), obj(701, 12)]);
+        let carried = vm.items_of(Ok(0), 700, -359, -359);
+        assert_eq!(carried.len(), 1);
+        let corner = |v: i64| Value::Array(vec![Value::Int(v), Value::Int(v)]);
+        vm.remove_from_area(700, 0, &corner(10), &corner(20));
+        assert_eq!(vm.objs.iter().map(|o| o.removed).collect::<Vec<_>>(), vec![true, false, false, false]);
+        assert_eq!(vm.drain_events(), vec![Event::RemoveArea { shape: 700, frame: 0, from: (10, 10), to: (20, 20) }]);
+    }
+
+    #[test]
+    fn scripted_combat_hurts_and_aims() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo { props: [30, 0, 0, 30, 0, 0, 0, 0, 0, 0], ..Default::default() });
+        vm.npcs.push(NpcInfo { props: [30, 0, 0, 200, 0, 0, 0, 0, 0, 0], ..Default::default() });
+        let (avatar, other) = (Value::Ptr(0), Value::Ptr(1));
+        assert!(!vm.set_to_attack(&avatar, &other, 547), "不知道是不是武器就不瞄準");
+        vm.facts =
+            Some(WorldFacts { col: Arc::new(Collision::empty()), infos: Arc::new(ShapeInfos::default()), weapons: Arc::new([(547, 10)].into()), armor: Arc::default(), weights: Arc::default() });
+        assert!(vm.set_to_attack(&avatar, &other, 547));
+        let tile = Value::Array(vec![Value::Int(0), Value::Int(40), Value::Int(50), Value::Int(0)]);
+        assert!(vm.set_to_attack(&avatar, &tile, 547));
+        assert!(vm.attack_object(&avatar, &other, 547));
+        // 力量 30 → 1..10，加武器 1..10。
+        let hp = vm.npcs[1].props[3];
+        assert!((180..=198).contains(&hp), "{hp}");
+        assert_eq!(
+            vm.drain_events(),
+            vec![Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 }, Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 }, Event::Bolt { from: (0, 0), to: (0, 0) },]
+        );
+    }
+
+    #[test]
+    fn maps_projectiles_and_orrery() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo { shape: 721, pos: (10, 10, 0), ..Default::default() });
+        vm.npcs.push(NpcInfo { shape: 500, pos: (15, 10, 0), props: [10, 0, 0, 200, 0, 0, 0, 0, 0, 0], ..Default::default() });
+        // 往東飛，打到第一個 NPC 就停。
+        vm.fire_projectile(&Value::Ptr(0), 2, 5);
+        assert!(vm.npcs[1].props[3] < 200);
+        assert_eq!(vm.drain_events(), vec![Event::Bolt { from: (10, 10), to: (15, 10) }]);
+        // 沒有六分儀：地圖不標位置。
+        vm.show_map(0);
+        vm.show_map(9);
+        assert_eq!(vm.drain_events(), vec![Event::Picture(Picture::Sprite { shape: 22, locate: false })]);
+        // 天象儀：舊行星拿掉、太陽（影格 8 以上）留著，再排 8 顆。
+        let obj = |shape, frame, x| WorldObj { shape, frame, quality: 0, pos: (x, 50, 2), removed: false, created: false, placed: true };
+        vm.objs = vec![obj(765, 0, 50), obj(988, 3, 52), obj(988, 8, 53)];
+        vm.set_orrery(&Value::Array(vec![Value::Int(50), Value::Int(50), Value::Int(2)]), 0);
+        assert!(vm.objs[1].removed && !vm.objs[2].removed);
+        assert_eq!(vm.objs.len(), 11);
+        assert_eq!(vm.objs[3].pos, (52, 47, 2));
     }
 
     #[test]

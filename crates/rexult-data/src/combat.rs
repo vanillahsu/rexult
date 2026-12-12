@@ -56,8 +56,9 @@ fn alive(n: &Npc) -> bool {
     !n.unused && n.shape != 0 && n.flags & DEAD == 0 && !n.scripted
 }
 
+/// 敵方：邪惡或混亂陣營，或劇情叫它來打聖者的路人。
 fn hostile(n: &Npc) -> bool {
-    alive(n) && !n.follow && n.alignment >= 2
+    alive(n) && !n.follow && (n.alignment >= 2 || n.opponent == Some(0))
 }
 
 /// 敵方會打的對象：善良陣營的怪物與沒昏倒的隊友。其他善良 NPC（居民）不算。
@@ -74,6 +75,22 @@ pub fn avatar_target(npcs: &[Npc], current: Option<usize>) -> Option<usize> {
     chosen.or_else(|| npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n) && n.flags & INVISIBLE == 0 && near(n)).min_by_key(|(_, n)| distance(n.cur, a.cur)).map(|(i, _)| i))
 }
 
+/// usecode 的 `apply_damage` 傷害（Exult `Actor::apply_damage`）。`kind` 3 以上（閃電、毒、靈體、音波）無視護甲。
+pub fn usecode_damage(strength: i64, weapon: i64, kind: i64, armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> i64 {
+    if weapon >= 127 {
+        return 127;
+    }
+    let mut up_to = |n: i64| if n > 0 { 1 + roll(n.min(1000) as u32) as i64 } else { 0 };
+    let mut damage = up_to(weapon);
+    if kind != 3 {
+        damage += up_to(strength / 3);
+    }
+    if !(3..=5).contains(&kind) {
+        damage -= up_to(armor);
+    }
+    damage.max(0)
+}
+
 /// 每 250ms 一輪。`npcs[0]` 是聖者；`avatar_armor` 是聖者穿戴的防禦值；`roll(n)` 回傳 `0..n`。
 pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Outcome {
     let mut out = Outcome::default();
@@ -82,7 +99,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
     for i in 1..npcs.len() {
         let Some(n) = npcs.get(i) else { continue };
         let foe = hostile(n);
-        if !foe && (!friendly(n) || (n.follow && !field.party_fights)) {
+        // 劇情指定的對手：不論陣營都打它，直到它倒下。
+        let forced = n.opponent.filter(|&t| t != i && alive(n) && npcs.get(t).is_some_and(|v| alive(v) && !v.knocked_out()));
+        if forced.is_none() && !foe && (!friendly(n) || (n.follow && !field.party_fights)) {
             continue;
         }
         let (pos, z) = (n.cur, n.tz);
@@ -100,6 +119,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             .min();
         let avatar_up = npcs.first().is_some_and(|a| !a.knocked_out());
         let target = match nearest {
+            _ if forced.is_some() => forced,
             Some((d, j)) if !foe || d < d_avatar || !avatar_up => Some(j),
             _ if foe && avatar_up => Some(0),
             // 沒有醒著的對手了，才打昏倒的（Exult 同樣如此），重傷到一定程度就會死。
@@ -125,7 +145,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             continue;
         };
         n.action = None;
-        out.engaged |= foe;
+        out.engaged |= foe || forced.is_some();
         // 重傷的怪物逃跑：挑一個離聖者最遠的相鄰可走格。
         if foe && n.monster && n.props[3] * 4 < n.props[0] && n.props[0] > 4 {
             let mut best: Option<(i32, (u16, u16))> = None;
@@ -218,4 +238,21 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usecode_damage_follows_exult() {
+        // 每次都擲最大值。
+        let mut max = |n: u32| n - 1;
+        assert_eq!(usecode_damage(30, 8, 0, 0, &mut max), 18);
+        assert_eq!(usecode_damage(30, 8, 0, 5, &mut max), 13, "護甲會抵掉");
+        assert_eq!(usecode_damage(30, 8, 3, 5, &mut max), 8, "閃電不看力量也不看護甲");
+        assert_eq!(usecode_damage(30, 8, 4, 5, &mut max), 18, "靈體傷害無視護甲");
+        assert_eq!(usecode_damage(0, 127, 0, 50, &mut max), 127);
+        assert_eq!(usecode_damage(0, 1, 0, 50, &mut max), 0);
+    }
 }

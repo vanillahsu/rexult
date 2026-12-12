@@ -71,6 +71,8 @@ pub struct ShapeInfo {
     pub solid: bool,
     /// TFA：水（NPC 不下水）。
     pub water: bool,
+    /// TFA：船的零件（跟著船走、隨船轉向換影格）。
+    pub barge_part: bool,
     /// TFA：門（NPC 會自己開，視為可通行）。
     pub door: bool,
     /// 半透明（光暈、玻璃）：高位調色盤值要和底下的顏色混合。
@@ -94,9 +96,10 @@ impl ShapeInfos {
                     solid: t[0] & 8 != 0,
                     water: t[0] & 16 != 0,
                     door: t[1] & 32 != 0,
+                    barge_part: t[1] & 64 != 0,
                     translucent: t[2] & 0x80 != 0,
                 },
-                None => ShapeInfo { xtiles: 1, ytiles: 1, height: 0, occludes: false, class: 0, solid: false, water: false, door: false, translucent: false },
+                None => ShapeInfo { xtiles: 1, ytiles: 1, height: 0, occludes: false, class: 0, solid: false, water: false, door: false, translucent: false, barge_part: false },
             })
             .collect();
         if let Ok(p) = game.file("OCCLUDE.DAT") {
@@ -114,7 +117,18 @@ impl ShapeInfos {
     }
 
     pub fn get(&self, shape: u16) -> ShapeInfo {
-        self.0.get(shape as usize).copied().unwrap_or(ShapeInfo { xtiles: 1, ytiles: 1, height: 0, occludes: false, class: 0, solid: false, water: false, door: false, translucent: false })
+        self.0.get(shape as usize).copied().unwrap_or(ShapeInfo {
+            xtiles: 1,
+            ytiles: 1,
+            height: 0,
+            occludes: false,
+            class: 0,
+            solid: false,
+            water: false,
+            door: false,
+            translucent: false,
+            barge_part: false,
+        })
     }
 
     /// 依影格決定的 x/y tile 數（影格 bit 5 代表鏡射，x/y 對調）。
@@ -148,6 +162,8 @@ pub struct WorldMap {
     pub missing_ifix: Vec<usize>,
     /// 初始遊戲狀態中的角色（由 [`crate::state`] 載入）。
     pub npcs: Vec<crate::state::Npc>,
+    /// 變形中的 NPC → 原本的 shape。
+    pub polymorphed: std::collections::HashMap<usize, u16>,
     /// NPC 動作動畫的計數（每次 `advance_npcs` 加一）。
     pub anim_tick: u32,
     /// 睡覺日程要找的床 shape（Exult `Sleep_schedule`；由 `add_initial_state` 依遊戲設定）。
@@ -168,6 +184,12 @@ pub struct WorldMap {
     pub eggs: Vec<crate::egg::Egg>,
     /// 容器的內容物，鍵為容器的 `(tx, ty, tz, shape)`。
     pub contents: std::collections::HashMap<ContainerKey, Vec<crate::state::Item>>,
+    /// 開局時 virtue stone 記著的目的地（依影格）。
+    pub virtue_stones: Vec<crate::save::Mark>,
+    /// 船、馬車、飛毯（零件是 `objects` 裡的一般物件）。
+    pub barges: Vec<crate::barge::Barge>,
+    /// 行進中的船上的東西（船的序號, 物件）。
+    pub cargo: Option<(usize, Vec<FixedObject>)>,
     /// 放在世界裡（不在容器中）的法術書各自的法術。
     pub books: std::collections::HashMap<ContainerKey, [u8; 9]>,
 }
@@ -263,6 +285,7 @@ impl WorldMap {
             objects,
             missing_ifix,
             npcs: Vec::new(),
+            polymorphed: Default::default(),
             anim_tick: 0,
             bed_shapes: Vec::new(),
             reshaped: false,
@@ -273,6 +296,9 @@ impl WorldMap {
             path_marks: Vec::new(),
             eggs: Vec::new(),
             contents: Default::default(),
+            virtue_stones: Vec::new(),
+            barges: Vec::new(),
+            cargo: None,
             books: Default::default(),
         })
     }

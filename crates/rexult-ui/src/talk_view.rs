@@ -12,7 +12,7 @@ use rexult_data::game::GameDir;
 use rexult_data::game::GameKind;
 use rexult_data::palette::Palette;
 use rexult_data::shape::parse_shape;
-use rexult_data::vm::{Event, NumberAsk, ScriptTarget, Stop, Vm, WorldObj};
+use rexult_data::vm::{Event, NumberAsk, Picture, ScriptTarget, Stop, Vm, WorldObj};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -61,7 +61,11 @@ pub struct TalkView {
     /// 目前這一頁（上次按「繼續」之後）從 `log` 的哪裡開始。
     page_start: usize,
     /// 正在顯示的告示牌（牌子編號、各行、是否蛇文）。
+    /// 見 [`Self::set_held`]。
+    held: Option<usize>,
     sign: Option<(u16, Vec<String>, bool)>,
+    /// 蓋住畫面的地圖或水晶球影像。
+    picture: Option<Picture>,
     faces: Option<Flex>,
     palette: Option<Palette>,
     patch: Option<Vec<u8>>,
@@ -110,7 +114,9 @@ impl TalkView {
             female: false,
             avatar_name: None,
             page_start: 0,
+            held: None,
             sign: None,
+            picture: None,
             faces,
             palette,
             patch: None,
@@ -214,6 +220,7 @@ impl TalkView {
             }
         }
         vm.load_objects(objs);
+        vm.held = self.held.take();
         vm.cont = conts;
         // item >= 2^30：表示 usecode 的 item 是第 `item - 2^30` 號 NPC（例如施法者）。
         let iv = if item >= 1 << 30 { rexult_data::vm::Value::Ptr((item - (1 << 30)) as i32) } else { Vm::obj_ref(item) };
@@ -376,9 +383,39 @@ impl TalkView {
         }
     }
 
-    /// 收起告示牌；之後沒有別的話要說就直接回到遊戲。
+    pub fn picture(&self) -> Option<Picture> {
+        self.picture
+    }
+
+    /// 只有遊戲端知道的畫面狀態；下次執行 usecode 時生效。
+    pub fn set_scene(&mut self, scene: rexult_data::vm::Scene) {
+        if let Ok(vm) = &mut self.vm {
+            vm.scene = scene;
+        }
+    }
+
+    pub fn marks(&self) -> Vec<(u8, (u16, u16, u8))> {
+        self.vm.as_ref().map_or_else(|_| Vec::new(), |vm| vm.marks.iter().map(|(&k, &v)| (k, v)).collect())
+    }
+
+    /// 原版資料裡 virtue stone 的目的地；玩家自己記過的不覆蓋。
+    pub fn seed_marks(&mut self, marks: &[(u8, (u16, u16, u8))]) {
+        if let Ok(vm) = &mut self.vm {
+            for &(frame, at) in marks {
+                vm.marks.entry(frame).or_insert(at);
+            }
+        }
+    }
+
+    pub fn set_marks(&mut self, marks: &[(u8, (u16, u16, u8))]) {
+        if let Ok(vm) = &mut self.vm {
+            vm.marks = marks.iter().copied().collect();
+        }
+    }
+
+    /// 收起告示牌、地圖；之後沒有別的話要說就直接回到遊戲。
     pub fn dismiss_sign(&mut self, cx: &mut Context<Self>) {
-        if self.sign.is_none() {
+        if self.sign.is_none() && self.picture.is_none() {
             return;
         }
         self.advance();
@@ -415,6 +452,52 @@ impl TalkView {
         }
         let vm = self.vm.as_ref().ok()?;
         Some((vm.export_flags(), vm.npcs.iter().map(|n| n.flags).collect()))
+    }
+
+    /// 鑰匙圈（存檔用）。
+    pub fn keyring(&self) -> Vec<u16> {
+        self.vm.as_ref().map_or_else(|_| Vec::new(), |vm| vm.keyring.iter().copied().collect())
+    }
+
+    pub fn set_keyring(&mut self, keys: &[u16]) {
+        if let Ok(vm) = &mut self.vm {
+            vm.keyring = keys.iter().copied().collect();
+        }
+    }
+
+    pub fn saved_pos(&self) -> Option<(u16, u16, u8)> {
+        self.vm.as_ref().ok().and_then(|vm| vm.saved_pos)
+    }
+
+    pub fn set_saved_pos(&mut self, pos: Option<(u16, u16, u8)>) {
+        if let Ok(vm) = &mut self.vm {
+            vm.saved_pos = pos;
+        }
+    }
+
+    /// 讓 usecode 看到 NPC 目前的外形與是否變形中：`(編號, shape, 變形)`。
+    pub fn set_shapes(&mut self, shapes: &[(usize, u16, bool)]) {
+        if let Ok(vm) = &mut self.vm {
+            for &(n, shape, polymorphed) in shapes {
+                if let Some(info) = vm.npcs.get_mut(n) {
+                    info.shape = shape as i64;
+                    // Exult `Obj_flags::polymorph`。
+                    info.flags = info.flags & !(1 << 32) | u64::from(polymorphed) << 32;
+                }
+            }
+        }
+    }
+
+    /// 查地圖用的資料；下次執行 usecode 時生效。
+    pub fn set_facts(&mut self, facts: rexult_data::vm::WorldFacts) {
+        if let Ok(vm) = &mut self.vm {
+            vm.facts = Some(facts);
+        }
+    }
+
+    /// 快照中代表背包物品的索引，在下一次 [`Self::start_object`] 生效。
+    pub fn set_held(&mut self, item: usize) {
+        self.held = Some(item);
     }
 
     /// 讀檔用：還原旗標；之後的對話都沿用這個 VM。
@@ -546,14 +629,15 @@ impl TalkView {
                 vm.hour = self.hour;
             }
         } else {
-            let old = if self.compact { self.vm.as_ref().ok().map(|v| (v.export_flags(), v.npcs.clone())) } else { None };
+            let old = if self.compact { self.vm.as_ref().ok().map(|v| (v.export_flags(), v.npcs.clone(), v.keyring.clone(), v.facts.clone(), v.saved_pos, v.marks.clone())) } else { None };
             match Vm::for_game(&self.game, patch) {
                 Ok(mut vm) => {
                     vm.hour = self.hour;
                     vm.female = self.female;
-                    if let Some((flags, npcs)) = old {
+                    if let Some((flags, npcs, keyring, facts, saved_pos, marks)) = old {
                         vm.load_flags(&flags);
                         vm.npcs = npcs;
+                        (vm.keyring, vm.facts, vm.saved_pos, vm.marks) = (keyring, facts, saved_pos, marks);
                     }
                     if let (Some(name), Some(a)) = (&self.avatar_name, vm.npcs.first_mut()) {
                         a.name = name.clone();
@@ -574,6 +658,7 @@ impl TalkView {
     fn advance(&mut self) {
         self.page_start = self.log.len();
         self.sign = None;
+        self.picture = None;
         let Ok(vm) = &mut self.vm else { return };
         let stop = vm.run();
         let events = vm.drain_events();
@@ -598,6 +683,15 @@ impl TalkView {
                     self.log.push(Line::Note(lines.join("\n")));
                     self.sign = Some((gump, lines, serpentine));
                 }
+                Event::ResetFace => {
+                    self.faces_on.reset();
+                    faces_changed = true;
+                }
+                Event::FaceSlot { slot } => {
+                    self.faces_on.pick(slot);
+                    faces_changed = true;
+                }
+                Event::Picture(p) => self.picture = Some(p),
                 Event::RemoveFace { shape } => {
                     self.faces_on.remove(shape);
                     faces_changed = true;
@@ -629,6 +723,27 @@ impl TalkView {
                 | Event::AdvanceTime { .. }
                 | Event::Remove { .. }
                 | Event::Reschedule { .. }
+                | Event::RemoveArea { .. }
+                | Event::Polymorph { .. }
+                | Event::Opponent { .. }
+                | Event::SetToAttack { .. }
+                | Event::Bolt { .. }
+                | Event::AttackAvatar
+                | Event::CloseGumps
+                | Event::ClearSay { .. }
+                | Event::Light { .. }
+                | Event::Ambient(_)
+                | Event::Camera { .. }
+                | Event::StopTime { .. }
+                | Event::CloseGump { .. }
+                | Event::Sit { .. }
+                | Event::Flash { .. }
+                | Event::Armageddon
+                | Event::Telekinesis { .. }
+                | Event::BargeMove { .. }
+                | Event::BargeTurn { .. }
+                | Event::RevertSchedule { .. }
+                | Event::ModifySchedule { .. }
                 | Event::RunSchedule { .. }
                 | Event::PathRun { .. }
                 | Event::PathFail { .. }
@@ -684,7 +799,7 @@ impl TalkView {
 
     /// 鍵盤操作：空白／Enter 繼續或離開；數字鍵 1–9 選第幾個關鍵字。回傳是否處理了按鍵。
     pub fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        if matches!(self.state, State::Click) && self.sign.is_some() && matches!(key, "space" | "enter") {
+        if matches!(self.state, State::Click) && (self.sign.is_some() || self.picture.is_some()) && matches!(key, "space" | "enter") {
             self.dismiss_sign(cx);
             return true;
         }
@@ -742,7 +857,7 @@ impl TalkView {
 impl TalkView {
     /// 遊戲內的對話畫面（仿原版）：NPC 的臉與台詞框在畫面上方，主角的臉與可選的關鍵字在下方，世界仍看得見。
     fn render_compact(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.sign.is_some() {
+        if self.sign.is_some() || self.picture.is_some() {
             return div().into_any_element();
         }
         let parchment = rgb(0xe8dab0);
@@ -1067,6 +1182,22 @@ impl Faces {
         }
         self.speaker = Some(shape);
         self.fresh = false;
+    }
+
+    /// `set_conversation_slot`：換第 `slot` 個頭像說話。
+    fn pick(&mut self, slot: usize) {
+        if let Some(shape) = self.slots.get(slot).map(|f| f.shape) {
+            self.speaker = Some(shape);
+            self.fresh = false;
+        }
+    }
+
+    /// `reset_conv_face`：說話中的頭像換回第 0 格。
+    fn reset(&mut self) {
+        let speaker = self.speaker;
+        if let Some(f) = self.slots.iter_mut().find(|f| Some(f.shape) == speaker) {
+            f.frame = 0;
+        }
     }
 
     /// `remove_npc_face`：拿掉這位（連同台詞）；`shape < 0` 代表全部清掉。

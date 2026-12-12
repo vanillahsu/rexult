@@ -6,6 +6,9 @@ use crate::map::{FixedObject, ObjKind, WorldMap};
 use crate::state::Item;
 use crate::{fmt_err, Result};
 
+/// virtue stone 的記號：（影格, 位置）。
+pub type Mark = (u8, (u16, u16, u8));
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SaveData {
     /// 遊戲時鐘（分鐘）。
@@ -40,6 +43,16 @@ pub struct SaveData {
     pub npc_places: Option<Vec<SavedPlace>>,
     /// 劇情換過的日程（NPC 編號, 日程）；舊存檔沒有。接在 `npc_places` 後面。
     pub npc_schedules: Option<Vec<(u16, Vec<crate::state::ScheduleEntry>)>>,
+    /// 鑰匙圈上的鑰匙；舊存檔沒有。接在 `npc_schedules` 後面。
+    pub keyring: Option<Vec<u16>>,
+    /// 變形中的 NPC（編號, 原本 shape, 現在 shape）；舊存檔沒有。接在 `keyring` 後面。
+    pub polymorphs: Option<Vec<(u16, u16, u16)>>,
+    /// `save_pos` 記下的位置；接在 `polymorphs` 後面。
+    pub saved_pos: Option<(u16, u16, u8)>,
+    /// virtue stone 記下的位置（影格, 位置）；舊存檔沒有。接在 `polymorphs` 那段之後。
+    pub marks: Option<Vec<Mark>>,
+    /// 船的位置與狀態；舊存檔沒有。接在 `marks` 後面。
+    pub barges: Option<Vec<crate::barge::Barge>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +298,45 @@ impl SaveData {
                                                         w.u16(e.ty);
                                                     }
                                                 }
+                                                if let Some(keys) = &self.keyring {
+                                                    w.u32(keys.len() as u32);
+                                                    for &k in keys {
+                                                        w.u16(k);
+                                                    }
+                                                    if let Some(list) = &self.polymorphs {
+                                                        w.u32(list.len() as u32);
+                                                        for &(num, original, now) in list {
+                                                            w.u16(num);
+                                                            w.u16(original);
+                                                            w.u16(now);
+                                                        }
+                                                        let pos = self.saved_pos.unwrap_or((u16::MAX, 0, 0));
+                                                        w.u16(pos.0);
+                                                        w.u16(pos.1);
+                                                        w.u8(pos.2);
+                                                        if let Some(marks) = &self.marks {
+                                                            w.u32(marks.len() as u32);
+                                                            for &(frame, (x, y, z)) in marks {
+                                                                w.u8(frame);
+                                                                w.u16(x);
+                                                                w.u16(y);
+                                                                w.u8(z);
+                                                            }
+                                                            if let Some(barges) = &self.barges {
+                                                                w.u32(barges.len() as u32);
+                                                                for b in barges {
+                                                                    w.u16(b.pos.0);
+                                                                    w.u16(b.pos.1);
+                                                                    w.u8(b.pos.2);
+                                                                    w.u8(b.xtiles);
+                                                                    w.u8(b.ytiles);
+                                                                    w.u8(b.dir);
+                                                                    w.u8(u8::from(b.moving));
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -396,6 +448,39 @@ impl SaveData {
                                                         all.push((num, list));
                                                     }
                                                     s.npc_schedules = Some(all);
+                                                    if let Some(n) = r.u32() {
+                                                        let mut keys = Vec::new();
+                                                        for _ in 0..n {
+                                                            keys.push(r.u16()?);
+                                                        }
+                                                        s.keyring = Some(keys);
+                                                        if let Some(n) = r.u32() {
+                                                            let mut list = Vec::new();
+                                                            for _ in 0..n {
+                                                                list.push((r.u16()?, r.u16()?, r.u16()?));
+                                                            }
+                                                            s.polymorphs = Some(list);
+                                                            if let Some(x) = r.u16() {
+                                                                let pos = (x, r.u16()?, r.u8()?);
+                                                                s.saved_pos = (x != u16::MAX).then_some(pos);
+                                                                if let Some(n) = r.u32() {
+                                                                    let mut marks = Vec::new();
+                                                                    for _ in 0..n {
+                                                                        marks.push((r.u8()?, (r.u16()?, r.u16()?, r.u8()?)));
+                                                                    }
+                                                                    s.marks = Some(marks);
+                                                                    if let Some(n) = r.u32() {
+                                                                        let mut barges = Vec::new();
+                                                                        for _ in 0..n {
+                                                                            let pos = (r.u16()?, r.u16()?, r.u8()?);
+                                                                            barges.push(crate::barge::Barge { pos, xtiles: r.u8()?, ytiles: r.u8()?, dir: r.u8()?, moving: r.u8()? != 0 });
+                                                                        }
+                                                                        s.barges = Some(barges);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -434,5 +519,14 @@ mod schedule_tests {
         };
         let back = SaveData::from_bytes(&data.to_bytes()).ok();
         assert_eq!(back.and_then(|b| b.npc_schedules), data.npc_schedules);
+        // 鑰匙圈接在最後面；沒有它的舊存檔照樣讀得回來。
+        let keyed = SaveData { keyring: Some(vec![3, 250]), ..data };
+        assert_eq!(SaveData::from_bytes(&keyed.to_bytes()).ok().and_then(|b| b.keyring), Some(vec![3, 250]));
+        let more = SaveData { polymorphs: Some(vec![(28, 500, 658)]), saved_pos: Some((719, 2608, 1)), ..keyed };
+        let back = SaveData::from_bytes(&more.to_bytes()).ok();
+        assert_eq!(back.map(|b| (b.polymorphs, b.saved_pos)), Some((more.polymorphs.clone(), more.saved_pos)));
+        let marked = SaveData { saved_pos: None, marks: Some(vec![(3, (10, 20, 0))]), ..more };
+        let back = SaveData::from_bytes(&marked.to_bytes()).ok();
+        assert_eq!(back.map(|b| (b.saved_pos, b.marks)), Some((None, marked.marks)));
     }
 }

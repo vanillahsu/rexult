@@ -3,11 +3,11 @@
 
 use super::effects::LIGHTNING_TICKS;
 use super::walks::{Run, Walk};
-use super::{GameView, LabelAt, Loaded};
+use super::{GameView, LabelAt, Loaded, Root};
 use gpui_kit::Context;
 use rexult_data::map::{FixedObject, ObjKind};
 use rexult_data::script::{Cell, Script, ScriptWorld};
-use rexult_data::vm::{Event, ScriptTarget, WorldObj};
+use rexult_data::vm::{Aim, Event, ScriptTarget, WorldObj};
 
 /// 同時最多幾個 script（避免重複觸發的無限迴圈越積越多）。
 const MAX_SCRIPTS: usize = 64;
@@ -72,6 +72,22 @@ pub(crate) struct Running {
     wait: u64,
 }
 
+impl Running {
+    pub fn npc(&self) -> Option<usize> {
+        match self.target {
+            Target::Npc(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub fn object_at(&self) -> Option<(i64, i64, i64)> {
+        match self.target {
+            Target::Obj { x, y, z, .. } => Some((x as i64, y as i64, z as i64)),
+            _ => None,
+        }
+    }
+}
+
 /// 等沒有其他事在執行時再呼叫的 usecode 函式。
 pub(crate) struct Call {
     pub function: u16,
@@ -88,6 +104,8 @@ struct Effects {
     calls: Vec<Call>,
     music: Option<(i64, bool)>,
     weather: Option<i64>,
+    /// script 要出手的 NPC。
+    attacks: Vec<usize>,
     /// 影像要重畫。
     changed: bool,
     /// 門變了：只要重算關著的門。
@@ -183,6 +201,19 @@ impl ScriptWorld for World<'_> {
     }
 
     fn lift(&mut self, delta: i32) {
+        // 船（飛毯）：上面的東西和人一起升降。
+        if let Target::Obj { x, y, z, shape } = *self.target {
+            if self.l.infos.get(shape).class == rexult_data::barge::CLASS {
+                if let Some(i) = self.l.map.barges.iter().position(|b| b.pos == (x, y, z)) {
+                    let dz = delta.clamp(-(z as i32), 10 - z as i32);
+                    let m = self.l.map.lift_barge(i, dz, &self.l.infos);
+                    std::sync::Arc::make_mut(&mut self.l.col).move_objects(&m.from, &m.to, &self.l.infos);
+                    *self.target = Target::Obj { x, y, z: (z as i32 + dz) as u8, shape };
+                    self.fx.changed = true;
+                }
+                return;
+            }
+        }
         let up = |z: u8| (z as i32 + delta).clamp(0, 10) as u8;
         if let Some(n) = self.npc() {
             n.tz = up(n.tz);
@@ -265,6 +296,12 @@ impl ScriptWorld for World<'_> {
         self.fx.music = Some((track, repeat));
     }
 
+    fn attack(&mut self) {
+        if let Target::Npc(n) = *self.target {
+            self.fx.attacks.push(n);
+        }
+    }
+
     fn weather(&mut self, kind: i64) {
         // 與 Exult 相同：0xff 一律停；其他只在已經有天氣時才換。
         if kind == 0xff || self.weather_now != 0 {
@@ -293,6 +330,65 @@ fn place(target: ScriptTarget, objs: &[WorldObj], sess: &[(usize, usize, ObjKind
 const PATH_FAIL_EVENT: i64 = 14;
 
 impl GameView {
+    /// 末日法術：除了聖者和少數例外（不列顛王、巴特林等），在場的人都死（Exult `Armageddon_death`）。
+    fn armageddon(&mut self) {
+        const SAFE_BG: [u16; 3] = [403, 466, 482];
+        const SAFE_SI: [u16; 1] = [318];
+        let safe: &[u16] = if self.is_si { &SAFE_SI } else { &SAFE_BG };
+        let Ok(l) = &self.data else { return };
+        let Some(at) = l.map.npcs.first().map(|a| a.cur) else { return };
+        let dying: Vec<usize> = l
+            .map
+            .npcs
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, n)| !n.unused && n.shape != 0 && !safe.contains(&n.shape) && (!n.monster || n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 40))
+            .map(|(i, _)| i)
+            .collect();
+        self.deaths.extend(dying);
+    }
+
+    /// `attack_avatar`：附近最多三個中立的路人轉而攻擊聖者。
+    fn attack_avatar(&mut self) {
+        let Ok(l) = &mut self.data else { return };
+        let Some(at) = l.map.npcs.first().map(|a| a.cur) else { return };
+        l.map
+            .npcs
+            .iter_mut()
+            .skip(1)
+            // 睡著、死亡、麻痺的不算。
+            .filter(|n| !n.unused && n.shape != 0 && !n.follow && n.alignment == 0 && n.flags & (1 << 1 | 1 << 4 | 1 << 7) == 0 && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 20)
+            .take(3)
+            .for_each(|n| n.opponent = Some(0));
+    }
+
+    /// `set_to_attack` 之後的那一下。
+    fn usecode_attack(&mut self, attacker: usize, cx: &mut Context<Self>) {
+        let Some((aim, weapon)) = self.pending_attacks.remove(&attacker) else { return };
+        let mut seed = self.rand(1000) + 1;
+        let Ok(l) = &mut self.data else { return };
+        let Some((from, strength)) = l.map.npcs.get(attacker).map(|n| (n.cur, n.props[0])) else { return };
+        let to = match aim {
+            Aim::Npc(t) => l.map.npcs.get(t).map(|n| n.cur),
+            Aim::Tile(x, y) => Some((x, y)),
+        };
+        let Some(to) = to else { return };
+        self.bolts.push((from.0 as f32, from.1 as f32, to.0 as f32, to.1 as f32, 0));
+        self.dirty = true;
+        let Aim::Npc(t) = aim else { return };
+        let points = l.weapons.get(&weapon).copied().unwrap_or(1) as i64;
+        let lost = rexult_data::combat::usecode_damage(strength, points, 0, 0, &mut |n| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n.max(1)
+        });
+        let Some(victim) = l.map.npcs.get_mut(t) else { return };
+        victim.props[3] -= lost;
+        if t != 0 && victim.is_dying() {
+            self.bury(t, cx);
+        }
+    }
+
     /// usecode 執行完後，把排定的 script 收進來。`objs` 是這次快照的最後狀態（沒有快照就是空的）。
     /// `chained`：這批是劇情 script 自己接續呼叫產生的。
     pub(crate) fn queue_scripts(&mut self, events: Vec<Event>, objs: &[WorldObj], sess: &[(usize, usize, ObjKind)], chained: bool) {
@@ -341,6 +437,134 @@ impl GameView {
                     if let Ok(l) = &mut self.data {
                         let entries = entries.into_iter().map(|(slot, kind, tx, ty)| rexult_data::state::ScheduleEntry { slot, kind, tx, ty }).collect();
                         l.map.reschedule(npc, entries);
+                    }
+                    continue;
+                }
+                Event::RemoveArea { shape, frame, from, to } => {
+                    if let Ok(l) = &mut self.data {
+                        if l.map.remove_from_area(shape, frame, from, to) > 0 {
+                            self.closed_doors = l.map.closed_door_tiles(&l.infos);
+                            l.col = std::sync::Arc::new(rexult_data::walk::Collision::build(&l.map, &l.infos));
+                            self.dirty = true;
+                        }
+                    }
+                    continue;
+                }
+                Event::Polymorph { npc, shape } => {
+                    if let Ok(l) = &mut self.data {
+                        l.map.polymorph(npc, shape);
+                        l.map.sync_npc_objects();
+                        self.dirty = true;
+                    }
+                    continue;
+                }
+                Event::Opponent { npc, target } => {
+                    if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(npc)) {
+                        n.opponent = Some(target);
+                    }
+                    continue;
+                }
+                Event::SetToAttack { npc, aim, weapon } => {
+                    self.pending_attacks.insert(npc, (aim, weapon));
+                    continue;
+                }
+                Event::Bolt { from, to } => {
+                    self.bolts.push((from.0 as f32, from.1 as f32, to.0 as f32, to.1 as f32, 0));
+                    self.dirty = true;
+                    continue;
+                }
+                Event::AttackAvatar => {
+                    self.attack_avatar();
+                    continue;
+                }
+                Event::CloseGumps => {
+                    self.close_all();
+                    continue;
+                }
+                Event::ClearSay { npc } => {
+                    self.labels.retain(|l| l.at != LabelAt::Npc(npc));
+                    continue;
+                }
+                Event::Light { minutes } => {
+                    self.light = self.light.saturating_add(minutes.clamp(0, 1440) as u32);
+                    self.dirty = true;
+                    continue;
+                }
+                Event::Ambient(on) => {
+                    self.ambient = on;
+                    self.dirty = true;
+                    continue;
+                }
+                Event::Camera { npc, at } => {
+                    self.camera = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map(|a| a.cur).filter(|_| npc != Some(0)).map(|avatar| (npc, at, avatar));
+                    self.dirty = true;
+                    continue;
+                }
+                Event::StopTime { ms } => {
+                    // 世界的 tick 是 250 毫秒。
+                    self.time_stop = (ms.max(0) as u32).div_ceil(250);
+                    continue;
+                }
+                Event::CloseGump { at } => {
+                    self.open.retain(|o| !matches!(o.r.root, Root::World(k) if (k.0 as i64, k.1 as i64, k.2 as i64) == at));
+                    continue;
+                }
+                Event::Telekinesis { function } => {
+                    self.telekinesis = Some(function);
+                    continue;
+                }
+                Event::BargeMove { pos, moving } => {
+                    self.set_barge_moving(pos, moving);
+                    continue;
+                }
+                Event::BargeTurn { pos, dir } => {
+                    self.turn_barge_at(pos, dir);
+                    continue;
+                }
+                Event::Sit { npc, at } => {
+                    let seat =
+                        self.data.as_ref().ok().and_then(|l| {
+                            l.map.objects[chunk_of(at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16)].iter().find(|o| (o.tx as i64, o.ty as i64, o.tz as i64) == at).map(|o| o.shape)
+                        });
+                    if let Ok(l) = &mut self.data {
+                        let renderer = &l.renderer;
+                        if let Some(n) = l.map.npcs.get_mut(npc) {
+                            (n.cur, n.tz) = ((at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16), at.2.clamp(0, 255) as u8);
+                            n.set_activity(16, &|s, f| renderer.has_frame(s, f));
+                        }
+                        l.map.sync_npc_objects();
+                        self.dirty = true;
+                    }
+                    if let Some(seat) = seat {
+                        self.board_if_seated(seat);
+                    }
+                    continue;
+                }
+                Event::Flash { shape } => {
+                    self.status = match shape {
+                        2 => "超出範圍",
+                        3 => "彈藥不足",
+                        4 => "太重了",
+                        5 => "放不下",
+                        7 => "被擋住了",
+                        _ => "不行",
+                    }
+                    .into();
+                    continue;
+                }
+                Event::Armageddon => {
+                    self.armageddon();
+                    continue;
+                }
+                Event::RevertSchedule { npc } => {
+                    if let Ok(l) = &mut self.data {
+                        l.map.revert_schedule(npc);
+                    }
+                    continue;
+                }
+                Event::ModifySchedule { npc, slot, kind, at: (tx, ty) } => {
+                    if let Ok(l) = &mut self.data {
+                        l.map.modify_schedule(npc, rexult_data::state::ScheduleEntry { slot, kind, tx, ty });
                     }
                     continue;
                 }
@@ -493,12 +717,20 @@ impl GameView {
         if let Some((t, rep)) = fx.music {
             self.music.play(t, rep);
         }
+        for n in std::mem::take(&mut fx.attacks) {
+            self.usecode_attack(n, cx);
+        }
         if let Some(w) = fx.weather {
             self.weather = (w.clamp(0, 6) as u8, 15);
             self.dirty = true;
         }
         for (at, text) in fx.labels {
             self.add_label(at, text);
+        }
+        for c in &mut fx.calls {
+            if self.telekinesis == Some(c.function) {
+                (c.event, self.telekinesis) = (1, None);
+            }
         }
         self.calls.append(&mut fx.calls);
         self.mark_scripted();

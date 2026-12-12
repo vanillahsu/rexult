@@ -26,6 +26,8 @@ pub trait ScriptWorld {
     fn near(&self, dist: i64) -> bool;
     fn music(&mut self, track: i64, repeat: bool);
     fn weather(&mut self, kind: i64);
+    /// `set_to_attack` 之後的出手。
+    fn attack(&mut self) {}
 }
 
 /// 指令後面跟著幾格參數（可有可無的那一格不算，它本身讀成指令也無害）。
@@ -253,7 +255,7 @@ impl Script {
                     w.weather(self.int(at + 1) & 0xff);
                 }
                 0x78 => i += 2,
-                0x7a => {}
+                0x7a => w.attack(),
                 0x61..=0x70 => {
                     let f = (w.frame() & 48) | (op - 0x61) as u8;
                     w.set_frame(f);

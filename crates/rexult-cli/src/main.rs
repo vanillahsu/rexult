@@ -473,6 +473,30 @@ fn run() -> R<()> {
                         | Event::AdvanceTime { .. }
                         | Event::Remove { .. }
                         | Event::Reschedule { .. }
+                        | Event::RemoveArea { .. }
+                        | Event::Polymorph { .. }
+                        | Event::Opponent { .. }
+                        | Event::SetToAttack { .. }
+                        | Event::Bolt { .. }
+                        | Event::AttackAvatar
+                        | Event::CloseGumps
+                        | Event::ResetFace
+                        | Event::FaceSlot { .. }
+                        | Event::ClearSay { .. }
+                        | Event::Picture(_)
+                        | Event::Light { .. }
+                        | Event::Ambient(_)
+                        | Event::Camera { .. }
+                        | Event::StopTime { .. }
+                        | Event::CloseGump { .. }
+                        | Event::Sit { .. }
+                        | Event::Flash { .. }
+                        | Event::Armageddon
+                        | Event::Telekinesis { .. }
+                        | Event::BargeMove { .. }
+                        | Event::BargeTurn { .. }
+                        | Event::RevertSchedule { .. }
+                        | Event::ModifySchedule { .. }
                         | Event::RunSchedule { .. }
                         | Event::PathRun { .. }
                         | Event::PathFail { .. }

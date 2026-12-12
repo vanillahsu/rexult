@@ -31,6 +31,10 @@ impl GameView {
     pub(super) fn bury(&mut self, num: usize, cx: &mut Context<Self>) {
         let kind = self.body_kind();
         let Ok(l) = &mut self.data else { return };
+        // 變形中死掉的先變回原形（Exult 做屍體前同樣如此）。
+        if let Some(&original) = l.map.polymorphed.get(&num) {
+            l.map.polymorph(num, original);
+        }
         let Some(t) = l.map.npcs.get_mut(num).filter(|_| num > 0) else { return };
         t.flags |= DEAD;
         t.unused = true;

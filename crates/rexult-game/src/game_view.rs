@@ -172,6 +172,8 @@ mod death;
 mod effects;
 mod fade;
 mod monsters;
+mod picture;
+mod sailing;
 mod scripts;
 mod sign;
 mod sleep;
@@ -183,6 +185,11 @@ pub(crate) struct Loaded {
     pub(crate) renderer: MapRenderer,
     pub(crate) col: Arc<Collision>,
     pub(crate) infos: ShapeInfos,
+    /// 給 usecode VM 查地圖用。
+    shared_infos: Arc<ShapeInfos>,
+    shared_weapons: Arc<std::collections::HashMap<u16, u8>>,
+    shared_armor: Arc<std::collections::HashMap<u16, u8>>,
+    shared_weights: Arc<Vec<u8>>,
     /// 每個 shape 的重量（`WGTVOL.DAT`；0 = 拿不動）。
     weights: Vec<u8>,
     /// 每個 shape 的體積（`WGTVOL.DAT`）；容器的體積就是容量上限。
@@ -238,6 +245,9 @@ impl ContRef {
         c
     }
 }
+
+/// usecode 移開的鏡頭：（跟著的 NPC, 地點, 設定時聖者的位置）。
+type Camera = (Option<usize>, (u16, u16), (u16, u16));
 
 /// 浮在物件上的名稱（Exult 單擊物品時的 `Text_effect`），約兩秒後消失。
 struct Label {
@@ -451,6 +461,20 @@ pub struct GameView {
     worn: Vec<(u8, u16)>,
     /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
     bolts: Vec<(f32, f32, f32, f32, u8)>,
+    /// 照明術剩下的遊戲分鐘。
+    light: u32,
+    /// `ambient_light`：黑暗中也看得清楚。
+    ambient: bool,
+    /// `stop_time` 剩下的 tick。
+    time_stop: u32,
+    /// usecode 移開的鏡頭：（跟著的 NPC, 地點, 設定時聖者的位置）。聖者一走動就回來。
+    camera: Option<Camera>,
+    /// 念力法術指定的函式：下次被呼叫時算雙擊。
+    telekinesis: Option<u16>,
+    /// 水晶球影像的快取：（中心, 倍率）→ 圖。
+    area_art: Option<((u16, u16, u32), Arc<gpui::RenderImage>)>,
+    /// `set_to_attack` 還沒出手的：攻擊者 → (瞄準處, 武器)。
+    pending_attacks: std::collections::HashMap<usize, (rexult_data::vm::Aim, u16)>,
     labels: Vec<Label>,
     /// 目前天氣（1 雪 2 雨）與剩餘分鐘。
     weather: (u8, u32),
@@ -565,7 +589,33 @@ impl GameView {
             let shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
-            Ok(Loaded { map, renderer, col, infos, weights, volumes, misc_names, frame_names, names, monsters, weapons, armor, shots, ammo_family, equip, ready, base_npcs })
+            let shared_infos = Arc::new(infos.clone());
+            let shared_weapons = Arc::new(weapons.clone());
+            let shared_armor = Arc::new(armor.clone());
+            let shared_weights = Arc::new(weights.clone());
+            Ok(Loaded {
+                map,
+                renderer,
+                col,
+                infos,
+                shared_infos,
+                shared_weapons,
+                shared_armor,
+                shared_weights,
+                weights,
+                volumes,
+                misc_names,
+                frame_names,
+                names,
+                monsters,
+                weapons,
+                armor,
+                shots,
+                ammo_family,
+                equip,
+                ready,
+                base_npcs,
+            })
         })();
         let talk = cx.new(|cx| TalkView::new(game, window, cx));
         let sub = cx.subscribe(&talk, |this: &mut Self, _, _: &CloseTalk, cx| {
@@ -650,6 +700,13 @@ impl GameView {
             cur_root: (0.0, 0.0),
             worn: Vec::new(),
             bolts: Vec::new(),
+            light: 0,
+            ambient: false,
+            time_stop: 0,
+            camera: None,
+            telekinesis: None,
+            area_art: None,
+            pending_attacks: Default::default(),
             labels: Vec::new(),
             weather: (0, 0),
             open: Vec::new(),
@@ -768,6 +825,7 @@ impl GameView {
             cx.notify();
         }
         self.clock = (self.clock + MINUTES_PER_TICK) % 1440;
+        self.light = self.light.saturating_sub(MINUTES_PER_TICK);
         if self.weather.0 != 0 {
             self.weather.1 = self.weather.1.saturating_sub(MINUTES_PER_TICK);
             if self.weather.1 == 0 {
@@ -788,6 +846,11 @@ impl GameView {
             }
             self.bolts.retain(|b| b.4 <= 5);
             self.dirty = true;
+        }
+        // 時間停止：時鐘、NPC、戰鬥都不動；主角照走（另一個計時器）。
+        if self.time_stop > 0 {
+            self.time_stop -= 1;
+            return;
         }
         let slot = (self.clock / 180) as u8;
         let Ok(l) = &mut self.data else { return };
@@ -858,7 +921,15 @@ impl GameView {
             let col = l.col.clone();
             let busy = &self.party_busy;
             let walks = &self.walks;
-            for (_, n) in l.map.npcs.iter_mut().enumerate().skip(1).filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i))
+            // 行進中站在船上的人不要自己走動。
+            let riding = l.map.moving_barge().map(|i| l.map.riders(i)).unwrap_or_default();
+            for (_, n) in l
+                .map
+                .npcs
+                .iter_mut()
+                .enumerate()
+                .skip(1)
+                .filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i) && !riding.contains(i))
             {
                 let d = (n.cur.0 as i32 - ax as i32).abs().max((n.cur.1 as i32 - ay as i32).abs());
                 n.action = None;
@@ -2505,7 +2576,10 @@ impl GameView {
         self.session = Some(ObjSession { inv: Some((path, item_idx)), inv_item: Some((shape, frame, qty)), map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
-        self.talk.update(cx, |t, _| t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts));
+        self.talk.update(cx, |t, _| {
+            t.set_held(item_idx);
+            t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts);
+        });
         if self.talk.read(cx).active() {
             self.talking = true;
             if self.talk.read(cx).targeting() {
@@ -2765,7 +2839,19 @@ impl GameView {
         let book = self.avatar_book().and_then(|i| i.circles).unwrap_or_default();
         self.pushed = Some(Pushed { inv: inv_paths, npcs, conts: cont_paths, book });
         let worn = self.worn_by_all();
+        let stones = self.data.as_ref().map_or_else(|_| Vec::new(), |l| l.map.virtue_stones.clone());
+        let facts = self.data.as_ref().ok().map(|l| rexult_data::vm::WorldFacts {
+            col: l.col.clone(),
+            infos: l.shared_infos.clone(),
+            weapons: l.shared_weapons.clone(),
+            armor: l.shared_armor.clone(),
+            weights: l.shared_weights.clone(),
+        });
         self.talk.update(cx, |t, _| {
+            if let Some(facts) = facts {
+                t.set_facts(facts);
+                t.seed_marks(&stones);
+            }
             t.set_inventory(inv);
             t.set_worn(worn);
             t.set_npc_items(npc_lists);
@@ -2881,7 +2967,18 @@ impl GameView {
                 )
             })
             .collect();
+        let scene = rexult_data::vm::Scene {
+            indoors: self.lift_cutoff != 255,
+            gumps: !self.open.is_empty() || self.show_inventory,
+            music: self.music.current.map_or(-1, |t| t as i64),
+            busy_npcs: self.scripts.iter().filter_map(|r| r.npc()).collect(),
+            busy_at: self.scripts.iter().filter_map(|r| r.object_at()).collect(),
+            barges: self.data.as_ref().map_or_else(|_| Vec::new(), |l| l.map.barges.clone()),
+        };
+        let shapes: Vec<(usize, u16, bool)> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.shape, l.map.polymorphed.contains_key(&n.num))).collect();
         self.talk.update(cx, |t, _| {
+            t.set_shapes(&shapes);
+            t.set_scene(scene);
             t.set_props(&props);
             t.set_schedules(&now);
             t.set_in_combat(combat);
@@ -3584,6 +3681,11 @@ impl GameView {
             gflags,
             npc_flags,
             worn: Some(self.worn.clone()),
+            keyring: Some(self.talk.read(cx).keyring()),
+            polymorphs: Some(l.map.polymorphed.iter().filter(|(&i, _)| i < l.base_npcs).filter_map(|(&i, &original)| l.map.npcs.get(i).map(|n| (n.num as u16, original, n.shape))).collect()),
+            saved_pos: self.talk.read(cx).saved_pos(),
+            marks: Some(self.talk.read(cx).marks()),
+            barges: self.data.as_ref().ok().map(|l| l.map.barges.clone()),
             weather: Some(self.weather),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
@@ -3652,6 +3754,24 @@ impl GameView {
         let Ok(l) = &mut self.data else { return };
         sd.apply_world(&mut l.map);
         l.map.npcs.truncate(l.base_npcs);
+        self.pending_attacks.clear();
+        l.map.cargo = None;
+        match &sd.barges {
+            Some(barges) => l.map.barges = barges.clone(),
+            // 舊存檔沒記船：至少不要停在行進中。
+            None => l.map.barges.iter_mut().for_each(|b| b.moving = false),
+        }
+        (self.light, self.ambient, self.time_stop, self.camera) = (0, false, 0, None);
+        self.telekinesis = None;
+        l.map.npcs.iter_mut().for_each(|n| n.opponent = None);
+        l.map.restore_shapes();
+        for &(num, original, now) in sd.polymorphs.iter().flatten() {
+            let i = num as usize;
+            if let Some(n) = l.map.npcs.get_mut(i) {
+                n.shape = original;
+                l.map.polymorph(i, now);
+            }
+        }
         l.map.restore_schedules();
         for (num, list) in sd.npc_schedules.iter().flatten() {
             l.map.reschedule(*num as usize, list.clone());
@@ -3723,6 +3843,12 @@ impl GameView {
         self.talk.update(cx, |t, _| {
             t.forget_monsters(base);
             t.import_state(&sd.gflags, &sd.npc_flags);
+            t.set_keyring(sd.keyring.as_deref().unwrap_or_default());
+            t.set_saved_pos(sd.saved_pos);
+            // 舊存檔沒有記號：沿用原版資料裡的。
+            if let Some(marks) = &sd.marks {
+                t.set_marks(marks);
+            }
             // 定身中不能存檔，帶著這個旗標的只有舊版存的檔（當時沒照做）：清掉才走得動。
             t.clear_npc_flag(0, DONT_MOVE);
         });
@@ -3929,6 +4055,9 @@ impl GameView {
             return;
         }
         self.next_step = now + Duration::from_millis(PATH_STEP_MS);
+        if self.sail(now, cx) {
+            return;
+        }
         if let Some(p) = self.right.hold() {
             self.path.clear();
             self.pending_talk = None;
@@ -4045,8 +4174,13 @@ impl GameView {
     }
 
     fn render_view(&mut self) {
-        let Some((ax, ay)) = self.avatar() else { return };
+        let Some(avatar) = self.avatar() else { return };
+        if self.camera.is_some_and(|c| c.2 != avatar) {
+            self.camera = None;
+        }
         let Ok(l) = &self.data else { return };
+        // 鏡頭被移開時看那邊；屋頂仍依聖者所在判斷。
+        let (ax, ay) = self.camera.map_or(avatar, |(npc, at, _)| npc.and_then(|n| l.map.npcs.get(n)).map_or(at, |n| n.cur));
         let az = l.map.npcs.first().map_or(0, |a| a.tz as i32);
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
         let view = View {
@@ -4055,7 +4189,7 @@ impl GameView {
             w,
             h,
             // 頭上有屋頂或樓板時，隱藏它與更高的東西（Exult 的 skip_above_actor），才看得到室內。
-            lift_cutoff: l.col.ceiling(ax as i32, ay as i32, az).map_or(255, |c| c.clamp(1, 255) as u8),
+            lift_cutoff: l.col.ceiling(avatar.0 as i32, avatar.1 as i32, az).map_or(255, |c| c.clamp(1, 255) as u8),
             layers: rexult_data::map::ALL_LAYERS,
         };
         self.view_origin = (view.tx, view.ty);
@@ -4075,6 +4209,8 @@ impl GameView {
         } else {
             (m - 18 * 60) as f32 / 120.0
         };
+        // 有光源時夜色淡很多。
+        let night = if self.light > 0 || self.ambient { night * 0.2 } else { night };
         if night > 0.0 {
             let (kr, kg, kb) = (1.0 - 0.5 * night, 1.0 - 0.45 * night, 1.0 - 0.2 * night);
             for px in c.rgba.as_chunks_mut::<4>().0 {
@@ -4225,6 +4361,9 @@ impl Render for GameView {
                     })))
                     .child(Button::new("combat").label(if self.combat { "戰鬥：開（C）" } else { "戰鬥：關（C）" }).on_click(cx.listener(|t, _, _, cx| {
                         t.combat = !t.combat;
+                        if t.combat {
+                            t.stop_barges();
+                        }
                         cx.notify();
                     })))
                     .child(div().text_sm().child(self.hp_text()))
@@ -4416,6 +4555,9 @@ impl Render for GameView {
                             }
                             "c" => {
                                 t.combat = !t.combat;
+                                if t.combat {
+                                    t.stop_barges();
+                                }
                                 cx.notify();
                             }
                             "i" => {
@@ -4451,6 +4593,7 @@ impl Render for GameView {
                     .children(gumps_ui)
                     .children(self.slider_ui(cx))
                     .children(self.sign_ui(cx))
+                    .children(self.picture_ui(cx))
                     .when(self.choosing, |d| {
                         let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {
                             div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))
@@ -4564,6 +4707,7 @@ struct GumpArt {
     gumps: Option<Flex>,
     shapes: Option<Flex>,
     paperdol: Option<Flex>,
+    sprites: Option<Flex>,
     pal: Option<Palette>,
     cache: std::collections::HashMap<ArtKey, ArtImg>,
     scale: u32,
@@ -4573,7 +4717,7 @@ impl GumpArt {
     fn new(game: &GameDir) -> Self {
         let open = |n: &str| game.file(n).ok().and_then(|p| Flex::open(p).ok());
         let pal = open("PALETTES.FLX").and_then(|f| Palette::from_flex(&f, 0).ok());
-        Self { gumps: open("GUMPS.VGA"), shapes: open("SHAPES.VGA"), paperdol: open("PAPERDOL.VGA"), pal, cache: Default::default(), scale: 2 }
+        Self { gumps: open("GUMPS.VGA"), shapes: open("SHAPES.VGA"), paperdol: open("PAPERDOL.VGA"), sprites: open("SPRITES.VGA"), pal, cache: Default::default(), scale: 2 }
     }
 
     /// 取影像與（寬、高、xleft、yabove，單位是螢幕像素）。
@@ -4588,6 +4732,11 @@ impl GumpArt {
         self.get_k(u8::from(gump), shape, frame)
     }
 
+    /// `SPRITES.VGA`（布地圖、水晶球外框）。
+    fn get_sprite(&mut self, shape: u16) -> ArtImg {
+        self.get_k(3, shape, 0)
+    }
+
     /// `PAPERDOL.VGA`（蛇島的紙娃娃部件）。
     fn get_pd(&mut self, shape: u16, frame: u8) -> ArtImg {
         self.get_k(2, shape, frame)
@@ -4600,6 +4749,7 @@ impl GumpArt {
         let v = (|| {
             let flex = match kind {
                 1 => self.gumps.as_ref()?,
+                3 => self.sprites.as_ref()?,
                 2 => self.paperdol.as_ref()?,
                 _ => self.shapes.as_ref()?,
             };
