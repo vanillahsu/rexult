@@ -1,0 +1,261 @@
+//! NPC 走動用的碰撞與尋路：依 TFA 的 solid／water 旗標建立阻擋資料，再用 A* 找路。
+//!
+//! 簡化：只考慮 tile 層級的阻擋（不管物件的精確高度剖面），門視為可通行，不處理樓梯與傳送。
+
+use crate::map::{ObjKind, ShapeInfos, WorldMap, TILES_PER_SIDE};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+/// NPC 身高（lift 單位）：與物件的 z 範圍重疊才算擋住。
+const NPC_HEIGHT: i32 = 3;
+
+pub struct Collision {
+    /// 有阻擋物的 tile → 其 z 範圍 `[z0, z1)` 列表。
+    solid: HashMap<(u16, u16), Vec<(i32, i32)>>,
+    /// 地形 tile 是否阻擋（solid 或 water），每格一個 bit：索引 `y * TILES_PER_SIDE + x`。
+    terrain: Vec<u64>,
+    /// 水面 tile（同樣的索引）：走不過去，但不擋視線。
+    water: Vec<u64>,
+}
+
+/// 一筆尋路請求（可交給背景執行緒）。
+#[derive(Debug, Clone)]
+pub struct PathRequest {
+    /// `WorldMap::npcs` 的索引。
+    pub idx: usize,
+    pub from: (u16, u16),
+    pub goal: (u16, u16),
+    pub z: i32,
+}
+
+impl Collision {
+    pub fn build(map: &WorldMap, infos: &ShapeInfos) -> Self {
+        let mut solid: HashMap<(u16, u16), Vec<(i32, i32)>> = HashMap::new();
+        for list in &map.objects {
+            for o in list {
+                if o.kind == ObjKind::Npc {
+                    continue;
+                }
+                let i = infos.get(o.shape);
+                if !i.solid || i.door {
+                    continue;
+                }
+                let (xs, ys, zs) = infos.dims(o.shape, o.frame);
+                let z0 = o.tz as i32;
+                let z1 = z0 + zs.max(1);
+                // 物件佔據的 tile 往 -x、-y 方向延伸（與繪製一致）。
+                for dy in 0..ys.max(1) {
+                    for dx in 0..xs.max(1) {
+                        let (x, y) = (o.tx as i32 - dx, o.ty as i32 - dy);
+                        if x >= 0 && y >= 0 {
+                            solid.entry((x as u16, y as u16)).or_default().push((z0, z1));
+                        }
+                    }
+                }
+            }
+        }
+        let side = TILES_PER_SIDE;
+        let mut terrain = vec![0u64; (side * side).div_ceil(64)];
+        let mut water = terrain.clone();
+        for y in 0..side {
+            for x in 0..side {
+                if let Some(t) = map.tile(x, y) {
+                    let i = infos.get(t.shape);
+                    if i.solid || i.water {
+                        let k = y * side + x;
+                        terrain[k / 64] |= 1 << (k % 64);
+                        if i.water {
+                            water[k / 64] |= 1 << (k % 64);
+                        }
+                    }
+                }
+            }
+        }
+        Self { solid, terrain, water }
+    }
+
+    /// 兩點之間的直線（不含兩端）看不看得過去；遠程攻擊用。牆和物件擋、水面不擋，
+    /// `closed` 另外指出擋視線的格子（關著的門不在 `solid` 裡）。
+    pub fn clear_line(&self, from: (i32, i32), to: (i32, i32), z: i32, closed: &dyn Fn(i32, i32) -> bool) -> bool {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let n = dx.abs().max(dy.abs());
+        (1..n).all(|i| {
+            let (x, y) = (from.0 + (dx * i * 2 + n).div_euclid(2 * n), from.1 + (dy * i * 2 + n).div_euclid(2 * n));
+            !closed(x, y) && !self.blocks_sight(x, y, z)
+        })
+    }
+
+    /// 擋視線的是高到胸口（`z + 2`）以上的物件，以及不是水面的阻擋地形；矮桌、椅子看得過去。
+    fn blocks_sight(&self, x: i32, y: i32, z: i32) -> bool {
+        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
+            return true;
+        }
+        let k = y as usize * TILES_PER_SIDE + x as usize;
+        let ground = z == 0 && (self.terrain[k / 64] & !self.water[k / 64]) >> (k % 64) & 1 != 0;
+        ground || self.solid.get(&(x as u16, y as u16)).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z + 2))
+    }
+
+    /// `(x, y)` 在高度 `z` 是否被擋住。
+    pub fn blocked(&self, x: i32, y: i32, z: i32) -> bool {
+        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
+            return true;
+        }
+        if z == 0 {
+            let k = y as usize * TILES_PER_SIDE + x as usize;
+            if self.terrain[k / 64] >> (k % 64) & 1 != 0 {
+                return true;
+            }
+        }
+        self.solid.get(&(x as u16, y as u16)).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z))
+    }
+
+    fn intervals(&self, x: i32, y: i32) -> &[(i32, i32)] {
+        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
+            return &[];
+        }
+        self.solid.get(&(x as u16, y as u16)).map_or(&[], |v| v.as_slice())
+    }
+
+    /// 站在 `(x, y)`、目前高度 `lift` 的角色（身高 `height`）走上這格後的新高度；擋住回傳 `None`。
+    /// 照 Exult 的 `Chunk_cache::is_blocked`：可以往上踏 1 階（樓梯、平台）、往下掉最多 1 階。
+    pub fn lift_at(&self, x: i32, y: i32, lift: i32, height: i32) -> Option<i32> {
+        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
+            return None;
+        }
+        let iv = self.intervals(x, y);
+        let blocked_at = |l: i32| iv.iter().any(|&(a, b)| a <= l && l < b);
+        // 高度 >= l 的最低被擋位置。
+        let lowest_ge = |l: i32| iv.iter().filter(|&&(_, b)| b > l).map(|&(a, _)| a.max(l)).min();
+        // 高度 < l 的最高被擋位置，沒有回傳 -1。
+        let highest_lt = |l: i32| iv.iter().filter(|&&(a, _)| a < l).map(|&(_, b)| (b - 1).min(l - 1)).max().unwrap_or(-1);
+        let max_lift = (lift + 1).min(255);
+        let mut nl = lift;
+        let mut found = false;
+        while nl <= max_lift {
+            if !blocked_at(nl) && lowest_ge(nl).is_none_or(|h| h >= nl + height) {
+                found = true;
+                break;
+            }
+            nl += 1;
+        }
+        if !found {
+            nl = highest_lt(lift) + 1;
+            if nl >= lift {
+                return None;
+            }
+            if lowest_ge(nl).is_some_and(|h| h < nl + height) {
+                return None;
+            }
+        }
+        if nl <= lift {
+            nl = highest_lt(lift) + 1;
+            if lift - nl > 1 {
+                return None;
+            }
+            if lowest_ge(nl).is_some_and(|h| h < nl + height) {
+                return None;
+            }
+        }
+        if nl == 0 {
+            let k = y as usize * TILES_PER_SIDE + x as usize;
+            if self.terrain[k / 64] >> (k % 64) & 1 != 0 {
+                return None;
+            }
+        }
+        Some(nl)
+    }
+
+    /// 頭上有東西（屋頂、樓板）時，回傳它的最低高度；用來決定要隱藏哪些樓層。
+    /// 照 Exult 的 `Map_chunk::is_roof`：從高於站立處 4 的位置往上找最低的被擋位置。
+    pub fn ceiling(&self, x: i32, y: i32, lift: i32) -> Option<i32> {
+        let from = lift + 4;
+        self.intervals(x, y).iter().filter(|&&(_, b)| b > from).map(|&(a, _)| a.max(from)).min()
+    }
+
+    /// A* 找路（八方向，不穿越斜角）。起點與終點本身即使被擋也允許（坐椅子、躺床）。
+    /// 最多展開 `budget` 個節點；找不到回傳 `None`。路徑不含起點。
+    pub fn find_path(&self, from: (u16, u16), to: (u16, u16), z: i32, budget: usize) -> Option<Vec<(u16, u16)>> {
+        if from == to {
+            return Some(Vec::new());
+        }
+        let h = |p: (i32, i32)| (p.0 - to.0 as i32).abs().max((p.1 - to.1 as i32).abs());
+        let start = (from.0 as i32, from.1 as i32);
+        let goal = (to.0 as i32, to.1 as i32);
+        let mut open = BinaryHeap::new();
+        let mut g: HashMap<(i32, i32), i32> = HashMap::new();
+        let mut came: HashMap<(i32, i32), (i32, i32)> = HashMap::new();
+        g.insert(start, 0);
+        open.push(Reverse((h(start), 0, start)));
+        let mut expanded = 0;
+        while let Some(Reverse((_, cost, cur))) = open.pop() {
+            if cur == goal {
+                let mut path = vec![(cur.0 as u16, cur.1 as u16)];
+                let mut c = cur;
+                while let Some(&p) = came.get(&c) {
+                    if p == start {
+                        break;
+                    }
+                    path.push((p.0 as u16, p.1 as u16));
+                    c = p;
+                }
+                path.reverse();
+                return Some(path);
+            }
+            if cost > g[&cur] {
+                continue;
+            }
+            expanded += 1;
+            if expanded > budget {
+                return None;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                let n = (cur.0 + dx, cur.1 + dy);
+                if n != goal && self.blocked(n.0, n.1, z) {
+                    continue;
+                }
+                if dx != 0 && dy != 0 && (self.blocked(cur.0 + dx, cur.1, z) || self.blocked(cur.0, cur.1 + dy, z)) {
+                    continue;
+                }
+                let nc = cost + 1;
+                if g.get(&n).is_none_or(|&old| nc < old) {
+                    g.insert(n, nc);
+                    came.insert(n, cur);
+                    open.push(Reverse((nc + h(n), nc, n)));
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    #[test]
+    fn wall_blocks_the_line() {
+        let bits = vec![0u64; (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64)];
+        let mut col = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        let open = |_: i32, _: i32| false;
+        assert!(col.clear_line((10, 10), (16, 13), 0, &open));
+        col.solid.insert((13, 12), vec![(0, 5)]);
+        col.solid.insert((13, 11), vec![(0, 5)]);
+        assert!(!col.clear_line((10, 10), (16, 13), 0, &open));
+        assert!(!col.clear_line((16, 13), (10, 10), 0, &open));
+        // 兩端自己佔的格子不算。
+        col.solid.clear();
+        col.solid.insert((10, 10), vec![(0, 5)]);
+        col.solid.insert((16, 13), vec![(0, 5)]);
+        assert!(col.clear_line((10, 10), (16, 13), 0, &open));
+        // 水面走不過去但看得過去；關著的門擋視線。
+        let k = 12 * TILES_PER_SIDE + 13;
+        col.terrain[k / 64] |= 1 << (k % 64);
+        col.water[k / 64] |= 1 << (k % 64);
+        assert!(col.blocked(13, 12, 0) && col.clear_line((10, 10), (16, 13), 0, &open));
+        // 高度 2 的桌子看得過去。
+        col.solid.insert((13, 12), vec![(0, 2)]);
+        col.solid.insert((13, 11), vec![(0, 2)]);
+        assert!(col.clear_line((10, 10), (16, 13), 0, &open));
+        assert!(!col.clear_line((10, 10), (16, 13), 0, &|x, y| (x, y) == (13, 12) || (x, y) == (13, 11)));
+    }
+}

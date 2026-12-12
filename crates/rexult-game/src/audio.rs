@@ -1,0 +1,168 @@
+//! 音樂播放：`ADLIBMUS.DAT` 的曲目經 [`rexult_audio`] 的 OPL 模擬器合成，再由 cpal 送到喇叭。
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rexult_audio::{opl::RATE, synth, xmidi::Xmidi};
+use rexult_data::flex::Flex;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+pub struct Music {
+    player: Arc<Mutex<synth::Player>>,
+    songs: Option<Flex>,
+    _stream: Option<cpal::Stream>,
+    pub current: Option<usize>,
+    pub muted: bool,
+    pub status: String,
+}
+
+impl Music {
+    pub fn new(game_dir: &Path) -> Self {
+        let st = game_dir.join("static");
+        // 黑門用 U7VOICE.FLX 第 1 項的音色庫（Exult 也是），蛇島用 XMIDI.AD。
+        let find = |name: &str| std::fs::read_dir(&st).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        let u7 = find("U7VOICE.FLX").and_then(|p| Flex::open(p).ok()).and_then(|f| f.get(1).map(synth::parse_u7voice)).filter(|t| !t.is_empty());
+        let timbres = u7.unwrap_or_else(|| find("XMIDI.AD").and_then(|p| std::fs::read(p).ok()).map(|b| synth::parse_timbres(&b)).unwrap_or_default());
+        let player = Arc::new(Mutex::new(synth::Player::new(timbres)));
+        let songs = find("ADLIBMUS.DAT").and_then(|p| Flex::open(p).ok());
+        let (stream, status) = match Self::open_stream(player.clone()) {
+            Ok(s) => (Some(s), String::new()),
+            Err(e) => (None, format!("沒有音訊輸出：{e}")),
+        };
+        Music { player, songs, _stream: stream, current: None, muted: false, status }
+    }
+
+    fn open_stream(player: Arc<Mutex<synth::Player>>) -> Result<cpal::Stream, String> {
+        let host = cpal::default_host();
+        let dev = host.default_output_device().ok_or("找不到輸出裝置")?;
+        let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
+        let channels = cfg.channels() as usize;
+        let rate = cfg.sample_rate().0 as f64;
+        let step = RATE as f64 / rate;
+        let (mut pos, mut last, mut cur) = (1.0f64, 0f32, 0f32);
+        let mut pending: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+        let mut chunk: Vec<i16> = vec![0; 512];
+        let err = |e| eprintln!("音訊錯誤：{e}");
+        let mut fill = move |out: &mut [f32]| {
+            let frames = out.len() / channels;
+            for f in 0..frames {
+                while pos >= 1.0 {
+                    if pending.is_empty() {
+                        if let Ok(mut p) = player.lock() {
+                            p.render(&mut chunk);
+                        } else {
+                            chunk.iter_mut().for_each(|s| *s = 0);
+                        }
+                        pending.extend(chunk.iter().map(|&s| s as f32 / 32768.0));
+                    }
+                    last = cur;
+                    cur = pending.pop_front().unwrap_or(0.0);
+                    pos -= 1.0;
+                }
+                let v = last + (cur - last) * pos as f32;
+                pos += step;
+                for c in 0..channels {
+                    out[f * channels + c] = v;
+                }
+            }
+        };
+        let stream = match cfg.sample_format() {
+            cpal::SampleFormat::F32 => {
+                // 除錯：REXULT_AUDIO_DUMP=檔名 會把交給喇叭的原始資料與每次回呼的時間記下來。
+                let mut dump = std::env::var("REXULT_AUDIO_DUMP").ok().and_then(|p| std::fs::File::create(p).ok());
+                let mut log = std::env::var("REXULT_AUDIO_DUMP").ok().and_then(|p| std::fs::File::create(format!("{p}.log")).ok());
+                let t0 = std::time::Instant::now();
+                dev.build_output_stream(
+                    &cfg.config(),
+                    move |d: &mut [f32], _| {
+                        fill(d);
+                        use std::io::Write;
+                        if let Some(f) = dump.as_mut() {
+                            for x in d.iter() {
+                                let _ = f.write_all(&x.to_le_bytes());
+                            }
+                        }
+                        if let Some(l) = log.as_mut() {
+                            let _ = writeln!(l, "{:.4} {}", t0.elapsed().as_secs_f64(), d.len());
+                        }
+                    },
+                    err,
+                    None,
+                )
+            }
+            cpal::SampleFormat::I16 => {
+                let mut tmp: Vec<f32> = Vec::new();
+                dev.build_output_stream(
+                    &cfg.config(),
+                    move |d: &mut [i16], _| {
+                        tmp.resize(d.len(), 0.0);
+                        fill(&mut tmp);
+                        for (o, s) in d.iter_mut().zip(&tmp) {
+                            *o = (s * 32767.0) as i16;
+                        }
+                    },
+                    err,
+                    None,
+                )
+            }
+            f => return Err(format!("不支援的取樣格式 {f:?}")),
+        }
+        .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(stream)
+    }
+
+    /// 播放曲號 `track`（`ADLIBMUS.DAT` 的項目編號）；255 或不存在 = 停止。
+    pub fn play(&mut self, track: i64, repeat: bool) {
+        if self.muted && track != 255 {
+            self.current = Some(track as usize);
+            return;
+        }
+        if !(0..255).contains(&track) {
+            self.stop();
+            return;
+        }
+        let t = track as usize;
+        if self.current == Some(t) && self.player.lock().is_ok_and(|p| p.playing) {
+            return;
+        }
+        let Some(song) = self.songs.as_ref().and_then(|s| s.get(t)).and_then(Xmidi::parse) else {
+            self.status = format!("沒有曲目 {t}");
+            return;
+        };
+        if let Ok(mut p) = self.player.lock() {
+            p.play(song, repeat);
+        }
+        self.current = Some(t);
+    }
+
+    /// 目前曲號的下一首／上一首（只在有內容的項目間移動）。
+    pub fn step(&mut self, dir: i64) {
+        let Some(n) = self.songs.as_ref().map(|s| s.len()) else { return };
+        let mut t = self.current.unwrap_or(if dir > 0 { 16 } else { n }) as i64;
+        for _ in 0..n {
+            t = (t + dir).rem_euclid(n as i64);
+            if self.songs.as_ref().and_then(|s| s.get(t as usize)).is_some_and(|d| d.starts_with(b"MThd") || d.len() > 100) {
+                self.play(t, true);
+                return;
+            }
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Ok(mut p) = self.player.lock() {
+            p.stop();
+        }
+        self.current = None;
+    }
+
+    pub fn set_muted(&mut self, m: bool) {
+        self.muted = m;
+        if m {
+            let cur = self.current;
+            self.stop();
+            self.current = cur;
+        } else if let Some(t) = self.current {
+            self.play(t as i64, true);
+        }
+    }
+}

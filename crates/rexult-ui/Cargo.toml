@@ -1,0 +1,13 @@
+[package]
+name = "rexult-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rexult-data = { path = "../rexult-data" }
+gpui-kit = "0.12"
+image = { version = "0.25", default-features = false }
+
+[lints]
+workspace = true

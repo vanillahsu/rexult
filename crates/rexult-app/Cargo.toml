@@ -1,0 +1,19 @@
+[package]
+name = "rexult-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rexult-translate"
+path = "src/main.rs"
+
+[dependencies]
+rexult-data = { path = "../rexult-data" }
+gpui-kit = "0.12"
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+rexult-ui = { path = "../rexult-ui" }
+
+[lints]
+workspace = true

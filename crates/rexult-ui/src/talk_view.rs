@@ -1,0 +1,1027 @@
+//! 「對話」分頁：用 usecode 虛擬機跑 NPC 對話，可套用目前的譯文即時預覽。
+//!
+//! 左邊是有對話函式的 NPC 清單；右邊是頭像、對話紀錄，以及「繼續」與答案按鈕。
+//! 一切邏輯都在 `rexult_data::vm`；這裡只負責把 [`Stop`] 與 [`Event`] 畫出來。
+
+use crate::make_image;
+use gpui_kit::component::{button::*, checkbox::Checkbox, h_flex, v_flex, ActiveTheme};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use rexult_data::game::GameKind;
+use rexult_data::flex::Flex;
+use rexult_data::game::GameDir;
+use rexult_data::palette::Palette;
+use rexult_data::shape::parse_shape;
+use rexult_data::vm::{Event, ScriptTarget, Stop, Vm, WorldObj};
+use std::ops::Range;
+use std::sync::Arc;
+
+#[derive(Clone, PartialEq)]
+enum Line {
+    Npc(String),
+    Avatar(String),
+    Note(String),
+}
+
+#[derive(Clone, PartialEq)]
+enum State {
+    Idle,
+    /// 等玩家按「繼續」。
+    Click,
+    /// 等玩家選答案。
+    Choice(Vec<String>),
+    /// 等玩家在世界裡點目標（遊戲內）。
+    Target,
+    Finished(String),
+}
+
+/// 遊戲內對話結束，請外層關閉對話框。
+pub struct CloseTalk;
+impl EventEmitter<CloseTalk> for TalkView {}
+
+/// 對話時周圍的世界：物件、NPC 位置、容器內容。
+type Surroundings = (Vec<WorldObj>, Vec<(usize, (i64, i64, i64))>, std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>>);
+
+pub struct TalkView {
+    game: GameDir,
+    vm: Result<Vm, String>,
+    /// 有對話函式的 NPC：（編號, 名字）。
+    npcs: Vec<(usize, String)>,
+    selected: Option<usize>,
+    log: Vec<Line>,
+    state: State,
+    face: Option<Arc<RenderImage>>,
+    /// 主角的臉（遊戲內對話畫面左下角）。
+    avatar_face: Option<Arc<RenderImage>>,
+    female: bool,
+    /// 玩家取的名字；usecode 的 `get_npc_name` 對聖者回傳它。
+    avatar_name: Option<String>,
+    /// 目前這一頁（上次按「繼續」之後）從 `log` 的哪裡開始。
+    page_start: usize,
+    faces: Option<Flex>,
+    palette: Option<Palette>,
+    patch: Option<Vec<u8>>,
+    use_patch: bool,
+    hour: i64,
+    /// 遊戲內嵌模式：隱藏 NPC 清單與設定，只留對話。
+    compact: bool,
+    /// 現有的 VM 不是用目前的補丁建的（要重建，但帶著旗標與 NPC 狀態）。
+    vm_stale: bool,
+    last_text: String,
+    scripts: Vec<Event>,
+    fade: Option<(bool, i64)>,
+    surroundings: Option<Surroundings>,
+    face_frame: Option<(i64, i64)>,
+    /// 目前畫面上的頭像與各自的台詞（原版把它們上下並列）。
+    faces_on: Faces,
+    /// 頭像圖快取，避免每次重畫都重建影像。
+    face_cache: std::collections::HashMap<(i64, i64), Option<Arc<RenderImage>>>,
+    list_scroll: UniformListScrollHandle,
+    log_scroll: ScrollHandle,
+}
+
+/// 顯示用文字：`@` 換成引號、`*`（等按鍵標記）移除。
+fn pretty(s: &str) -> String {
+    s.replace('@', "\"").replace('*', "")
+}
+
+impl TalkView {
+    pub fn new(game: &GameDir, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        let vm = Vm::for_game(game, None).map_err(|e| e.to_string());
+        let npcs = match &vm {
+            Ok(vm) => (1..vm.npcs.len()).filter(|&n| vm.has_function(0x400 + n as u32)).map(|n| (n, vm.npcs[n].name.clone())).collect(),
+            Err(_) => Vec::new(),
+        };
+        let faces = game.file("FACES.VGA").ok().and_then(|p| Flex::open(p).ok());
+        let palette = game.file("PALETTES.FLX").ok().and_then(|p| Flex::open(p).ok()).and_then(|f| Palette::from_flex(&f, 0).ok());
+        let mut me = Self {
+            game: game.clone(),
+            vm,
+            npcs,
+            selected: None,
+            log: Vec::new(),
+            state: State::Idle,
+            face: None,
+            avatar_face: None,
+            female: false,
+            avatar_name: None,
+            page_start: 0,
+            faces,
+            palette,
+            patch: None,
+            use_patch: false,
+            hour: 9,
+            compact: false,
+            vm_stale: true,
+            last_text: String::new(),
+            scripts: Vec::new(),
+            fade: None,
+            surroundings: None,
+            face_frame: None,
+            faces_on: Faces::default(),
+            face_cache: Default::default(),
+            list_scroll: UniformListScrollHandle::new(),
+            log_scroll: ScrollHandle::new(),
+        };
+        me.avatar_face = me.face_image(0, 0);
+        me
+    }
+
+    /// 由外部（翻譯編輯器）提供依目前譯文產生的 usecode 補丁；下次開始對話時套用。
+    pub fn set_patch(&mut self, patch: Option<Vec<u8>>) {
+        self.patch = patch;
+        self.vm_stale = true;
+    }
+
+    /// 遊戲內嵌：隱藏清單，永遠套用譯文（有的話），並以遊戲時間開始對話。
+    pub fn start_in_game(&mut self, npc: usize, hour: i64) {
+        if !self.compact {
+            self.compact = true;
+            self.avatar_face = self.face_image(0, 0);
+        }
+        self.use_patch = self.patch.is_some();
+        self.hour = hour;
+        self.start(npc);
+    }
+
+    pub fn start(&mut self, npc: usize) {
+        if !self.ensure_vm() {
+            return;
+        }
+        self.selected = Some(npc);
+        self.log.clear();
+        self.face = None;
+        self.last_text.clear();
+        self.face_frame = None;
+        self.faces_on = Faces::default();
+        self.state = State::Idle;
+        if let (Some((objs, npc_pos, conts)), Ok(vm)) = (self.surroundings.take(), &mut self.vm) {
+            for (n, pos) in npc_pos {
+                if let Some(info) = vm.npcs.get_mut(n) {
+                    info.pos = pos;
+                }
+            }
+            vm.load_objects(objs);
+            vm.cont = conts;
+        }
+        let started = match &mut self.vm {
+            Ok(vm) => vm.start_conversation(npc as i32),
+            Err(_) => return,
+        };
+        match started {
+            Ok(()) => self.advance(),
+            Err(e) => self.log.push(Line::Note(e)),
+        }
+    }
+
+    /// 遊戲內：對世界物件執行 usecode（雙擊事件）。`objs` 是物件快照，`item` 是被點的那個；
+    /// `npc_pos` 讓 usecode 看得到 NPC 的位置。執行後用 [`Self::take_world`] 取回變更。
+    pub fn start_object(&mut self, item: usize, func: u32, event: i64, objs: Vec<WorldObj>, npc_pos: &[(usize, (i64, i64, i64))], hour: i64, conts: std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>>) {
+        if !self.compact {
+            self.compact = true;
+            self.avatar_face = self.face_image(0, 0);
+        }
+        self.use_patch = self.patch.is_some();
+        self.hour = hour;
+        if !self.ensure_vm() {
+            return;
+        }
+        self.selected = None;
+        self.log.clear();
+        self.face = None;
+        self.last_text.clear();
+        self.face_frame = None;
+        self.faces_on = Faces::default();
+        self.state = State::Idle;
+        let Ok(vm) = &mut self.vm else { return };
+        for &(n, pos) in npc_pos {
+            if let Some(info) = vm.npcs.get_mut(n) {
+                info.pos = pos;
+            }
+        }
+        vm.load_objects(objs);
+        vm.cont = conts;
+        // item >= 2^30：表示 usecode 的 item 是第 `item - 2^30` 號 NPC（例如施法者）。
+        let iv = if item >= 1 << 30 { rexult_data::vm::Value::Ptr((item - (1 << 30)) as i32) } else { Vm::obj_ref(item) };
+        match vm.start(func, iv, event, &[]) {
+            Ok(()) => self.advance(),
+            Err(e) => self.log.push(Line::Note(e)),
+        }
+    }
+
+    /// 這個 shape 有沒有 usecode 函式（雙擊時會執行）。
+    pub fn has_usecode(&self, shape: u16) -> bool {
+        self.has_function(shape as u32)
+    }
+
+    pub fn has_function(&self, id: u32) -> bool {
+        self.vm.as_ref().is_ok_and(|v| v.has_function(id))
+    }
+
+    /// 對話框是否正在等玩家操作（需要顯示）。
+    pub fn active(&self) -> bool {
+        matches!(self.state, State::Click | State::Choice(_) | State::Target)
+    }
+
+    pub fn set_female(&mut self, female: bool) {
+        self.female = female;
+        if let Ok(vm) = &mut self.vm {
+            vm.female = female;
+        }
+        self.avatar_face = self.face_image(0, 0);
+    }
+
+    pub fn set_avatar_name(&mut self, name: &str) {
+        self.avatar_name = Some(name.to_string());
+        if let Some(a) = self.vm.as_mut().ok().and_then(|vm| vm.npcs.first_mut()) {
+            a.name = name.to_string();
+        }
+    }
+
+    /// 執行 usecode 前後同步聖者的法術書。
+    pub fn set_book(&mut self, book: [u8; 9]) {
+        if let Ok(vm) = &mut self.vm {
+            vm.book = book;
+        }
+    }
+
+    pub fn book(&self) -> Option<[u8; 9]> {
+        self.vm.as_ref().ok().map(|vm| vm.book)
+    }
+
+    /// 目前隊伍成員的 NPC 編號（usecode `add_to_party` 加入的）。
+    pub fn party(&self) -> Vec<usize> {
+        self.vm.as_ref().map_or(Vec::new(), |vm| vm.party_list())
+    }
+
+    /// 執行前：把遊戲裡各 NPC 的屬性交給 VM（法術會讀寫生命、法力）。
+    /// 讓 usecode 認得蛋孵出的怪物（不在 `npc.dat` 裡），例如牠要施法時。
+    pub fn register_monster(&mut self, num: usize, shape: u16, alignment: u8, pos: (i64, i64, i64)) {
+        if let Ok(vm) = &mut self.vm {
+            if vm.npcs.len() <= num {
+                vm.npcs.resize_with(num + 1, Default::default);
+            }
+            if let Some(info) = vm.npcs.get_mut(num) {
+                info.shape = shape as i64;
+                info.alignment = alignment as i64;
+                info.pos = pos;
+            }
+        }
+    }
+
+    /// 丟掉登記過的怪物（編號 `base` 以後）：它們不寫進存檔，讀檔後編號也不同。
+    pub fn forget_monsters(&mut self, base: usize) {
+        if let Ok(vm) = &mut self.vm {
+            vm.npcs.truncate(base);
+        }
+    }
+
+    pub fn set_props(&mut self, props: &[(usize, [i64; 10])]) {
+        if let Ok(vm) = &mut self.vm {
+            for &(n, p) in props {
+                if let Some(info) = vm.npcs.get_mut(n) {
+                    info.props = p;
+                }
+            }
+        }
+    }
+
+    pub fn npc_met(&self, num: usize) -> bool {
+        self.vm.as_ref().is_ok_and(|vm| vm.npcs.get(num).is_some_and(|n| n.flags >> rexult_data::vm::FLAG_MET & 1 != 0))
+    }
+
+    pub fn props(&self) -> Vec<[i64; 10]> {
+        self.vm.as_ref().map_or(Vec::new(), |vm| vm.npcs.iter().map(|n| n.props).collect())
+    }
+
+    /// 與遊戲同步背包（執行 usecode 前呼叫）。
+    pub fn set_inventory(&mut self, inv: Vec<rexult_data::vm::ItemEntry>) {
+        if !self.compact {
+            self.compact = true;
+            self.avatar_face = self.face_image(0, 0);
+        }
+        self.use_patch = self.patch.is_some();
+        if self.ensure_vm() {
+            if let Ok(vm) = &mut self.vm {
+                vm.inv = inv;
+            }
+        }
+    }
+
+    /// 與遊戲同步各 NPC 的隨身物品（攤平；執行 usecode 前呼叫）。
+    pub fn set_npc_items(&mut self, items: Vec<(usize, Vec<rexult_data::vm::ItemEntry>)>) {
+        if self.ensure_vm() {
+            if let Ok(vm) = &mut self.vm {
+                for (n, list) in items {
+                    if let Some(npc) = vm.npcs.get_mut(n) {
+                        npc.items = list;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 執行後的背包；位置與 `set_inventory` 給的相同，數量 0 表示被拿掉。
+    pub fn inventory(&self) -> Option<Vec<rexult_data::vm::ItemEntry>> {
+        self.vm.as_ref().ok().map(|vm| vm.inv.clone())
+    }
+
+    pub fn targeting(&self) -> bool {
+        matches!(self.state, State::Target)
+    }
+
+    /// 回覆目標點選：點到第 `npc` 號人物。
+    pub fn provide_npc_target(&mut self, npc: usize) {
+        if let Ok(vm) = &mut self.vm {
+            vm.provide_npc_target(npc);
+            self.advance();
+        }
+    }
+
+    /// 回覆目標點選（物件在快照中的索引，或地面座標；兩者皆無 = 取消）。
+    pub fn provide_target(&mut self, obj: Option<usize>, ground: Option<(i64, i64, i64)>) {
+        if let Ok(vm) = &mut self.vm {
+            vm.provide_target(obj, ground);
+            self.advance();
+        }
+    }
+
+    /// 存檔用：usecode 全域旗標與每位 NPC 的旗標。
+    pub fn export_state(&mut self) -> Option<(Vec<u8>, Vec<u64>)> {
+        if self.vm.is_err() && !self.ensure_vm() {
+            return None;
+        }
+        let vm = self.vm.as_ref().ok()?;
+        Some((vm.export_flags(), vm.npcs.iter().map(|n| n.flags).collect()))
+    }
+
+    /// 讀檔用：還原旗標；之後的對話都沿用這個 VM。
+    pub fn import_state(&mut self, flags: &[u8], npc_flags: &[u64]) {
+        if !self.compact {
+            self.compact = true;
+            self.avatar_face = self.face_image(0, 0);
+        }
+        self.use_patch = self.patch.is_some();
+        if !self.ensure_vm() {
+            return;
+        }
+        if let Ok(vm) = &mut self.vm {
+            vm.load_flags(flags);
+            for (n, &f) in npc_flags.iter().enumerate() {
+                if let Some(info) = vm.npcs.get_mut(n) {
+                    info.flags = f;
+                }
+            }
+        }
+        self.state = State::Idle;
+    }
+
+    /// 取走 usecode 的音樂要求。
+    pub fn take_music(&mut self) -> Option<(i64, bool)> {
+        self.vm.as_mut().ok().and_then(|vm| vm.music.take())
+    }
+
+    /// usecode 排定／中止的 script（依發生順序），交給遊戲世界分步播放。
+    /// 尚未套用的畫面淡出／淡入。
+    pub fn take_fade(&mut self) -> Option<(bool, i64)> {
+        self.fade.take()
+    }
+
+    pub fn set_in_combat(&mut self, combat: bool) {
+        if let Ok(vm) = &mut self.vm {
+            vm.in_combat = combat;
+        }
+    }
+
+    /// 讓 `get_schedule_type`、`get_alignment` 回傳 NPC 目前的行程與陣營：`(編號, 行程, 陣營)`。
+    pub fn set_schedules(&mut self, now: &[(usize, u8, u8)]) {
+        if let Ok(vm) = &mut self.vm {
+            for &(n, kind, alignment) in now {
+                if let Some(info) = vm.npcs.get_mut(n) {
+                    info.schedule = kind as i64;
+                    info.alignment = alignment as i64;
+                }
+            }
+        }
+    }
+
+    pub fn take_scripts(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.scripts)
+    }
+
+    /// 立刻跑完作用在快照物件上的 script（背包裡的物品：快照一結束就沒有東西可以播給它了）。
+    pub fn finish_script(&mut self, item: usize, ops: Vec<rexult_data::script::Cell>) {
+        if let Ok(vm) = &mut self.vm {
+            vm.finish_script(item, ops);
+        }
+    }
+
+    pub fn take_weather(&mut self) -> Option<i64> {
+        self.vm.as_mut().ok().and_then(|vm| vm.set_weather.take())
+    }
+
+    pub fn put_weather(&mut self, w: i64) {
+        if let Ok(vm) = &mut self.vm {
+            vm.weather = w;
+        }
+    }
+
+    /// 標記 NPC 的旗標（例如死亡 = 4），讓 usecode 看得到。
+    /// 下一次對話開始時交給 VM 的周圍物件、NPC 位置與容器內容。
+    pub fn set_surroundings(&mut self, objs: Vec<WorldObj>, npc_pos: Vec<(usize, (i64, i64, i64))>, conts: std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>>) {
+        self.surroundings = Some((objs, npc_pos, conts));
+    }
+
+    pub fn set_npc_flag(&mut self, npc: usize, flag: u32) {
+        if let Ok(vm) = &mut self.vm {
+            if let Some(n) = vm.npcs.get_mut(npc) {
+                n.flags |= 1 << flag;
+            }
+        }
+    }
+
+    /// 執行後：取回容器內容與各 NPC 的隨身物品。
+    pub fn take_items(&mut self) -> (std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>>, Vec<Vec<rexult_data::vm::ItemEntry>>) {
+        match &mut self.vm {
+            Ok(vm) => {
+                vm.finish_items();
+                (std::mem::take(&mut vm.cont), vm.npcs.iter().map(|n| n.items.clone()).collect())
+            }
+            Err(_) => Default::default(),
+        }
+    }
+
+    /// 取回 usecode 改過的世界物件。
+    pub fn take_world(&mut self) -> Vec<WorldObj> {
+        match &mut self.vm {
+            Ok(vm) => std::mem::take(&mut vm.objs),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// 確保有可用的 VM（遊戲內沿用，翻譯變動時重建但保留旗標）。失敗時回傳 false。
+    fn ensure_vm(&mut self) -> bool {
+        let patch = if self.use_patch { self.patch.as_deref() } else { None };
+        // 遊戲內：沿用同一個 VM，旗標與 NPC 狀態（例如「見過面」）才會跨對話保留。
+        let reuse = self.compact && !self.vm_stale && self.vm.is_ok();
+        if reuse {
+            if let Ok(vm) = &mut self.vm {
+                vm.hour = self.hour;
+            }
+        } else {
+            let old = if self.compact { self.vm.as_ref().ok().map(|v| (v.export_flags(), v.npcs.clone())) } else { None };
+            match Vm::for_game(&self.game, patch) {
+                Ok(mut vm) => {
+                    vm.hour = self.hour;
+                    vm.female = self.female;
+                    if let Some((flags, npcs)) = old {
+                        vm.load_flags(&flags);
+                        vm.npcs = npcs;
+                    }
+                    if let (Some(name), Some(a)) = (&self.avatar_name, vm.npcs.first_mut()) {
+                        a.name = name.clone();
+                    }
+                    self.vm = Ok(vm);
+                    self.vm_stale = false;
+                }
+                Err(e) => {
+                    self.vm = Err(e.to_string());
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// 執行到下一個需要輸入的地方，並把事件轉成畫面狀態。
+    fn advance(&mut self) {
+        self.page_start = self.log.len();
+        let Ok(vm) = &mut self.vm else { return };
+        let stop = vm.run();
+        let events = vm.drain_events();
+        let answers = vm.answers().to_vec();
+        let warnings = vm.warnings.len();
+        let mut faces_changed = false;
+        self.faces_on.begin_batch();
+        for e in events {
+            match e {
+                Event::Say(t) => {
+                    self.last_text = t.clone();
+                    let text = pretty(&t);
+                    self.faces_on.say(false, &text);
+                    self.log.push(Line::Npc(text))
+                }
+                Event::AvatarSays(t) => self.log.push(Line::Avatar(pretty(&t))),
+                Event::Face { shape, frame } => {
+                    self.faces_on.show(shape, frame);
+                    faces_changed = true;
+                }
+                Event::RemoveFace { shape } => {
+                    self.faces_on.remove(shape);
+                    faces_changed = true;
+                }
+                // 這一輪跑完就沒有對話框了：改成浮在頭上，才看得到。
+                Event::Bark { npc, text } if !matches!(stop, Stop::Click | Stop::Choice) => {
+                    self.scripts.push(Vm::say_script(ScriptTarget::Npc(npc.max(0) as usize), text));
+                }
+                Event::Bark { text, .. } => {
+                    let text = pretty(&text);
+                    self.faces_on.say(true, &text);
+                    self.log.push(Line::Note(text))
+                }
+                Event::Message(m) => {
+                    self.faces_on.say(true, &m);
+                    self.log.push(Line::Note(m))
+                }
+                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. }) => self.scripts.push(e),
+                // 淡出淡入不等對話結束。
+                Event::Fade { out, cycles } => self.fade = Some((out, cycles)),
+            }
+        }
+        if faces_changed {
+            // 插話的人離開後，換回原本那一位。
+            match self.faces_on.speaking() {
+                Some((shape, frame)) => {
+                    self.face_frame = Some((shape, frame));
+                    self.face = self.face_image(shape, frame);
+                }
+                None => {
+                    self.face_frame = None;
+                    self.face = None;
+                }
+            }
+        }
+        self.state = match stop {
+            Stop::Click => State::Click,
+            Stop::Choice => State::Choice(answers),
+            Stop::Target => State::Target,
+            Stop::Done(_) => State::Finished("對話結束".into()),
+            Stop::Aborted => State::Finished("對話中止（usecode 以 abort 結束）".into()),
+            Stop::StepLimit => State::Finished("超過指令上限，疑似無窮迴圈".into()),
+        };
+        if matches!(self.state, State::Finished(_)) && warnings > 0 {
+            self.log.push(Line::Note(format!("（執行中有 {warnings} 則警告）")));
+        }
+        self.log_scroll.scroll_to_bottom();
+    }
+
+    fn face_image(&self, shape: i64, frame: i64) -> Option<Arc<RenderImage>> {
+        // 0 號臉是聖者，影格依性別（Exult 的 `avatar_data.txt`）：黑門 0 男 1 女，蛇島相反。
+        let female_frame = i64::from(self.game.kind == GameKind::BlackGate);
+        let frame = match shape {
+            0 if self.female => female_frame,
+            0 => 1 - female_frame,
+            _ => frame,
+        };
+        let faces = self.faces.as_ref()?;
+        let pal = self.palette.as_ref()?;
+        let frames = parse_shape(faces.get(shape as usize)?).ok()?;
+        let f = frames.get(frame as usize).or_else(|| frames.first())?;
+        make_image(&f.to_rgba(pal), f.width, f.height, if self.compact { 2 } else { 3 })
+    }
+
+    /// 鍵盤操作：空白／Enter 繼續或離開；數字鍵 1–9 選第幾個關鍵字。回傳是否處理了按鍵。
+    pub fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let handled = match (&self.state, key) {
+            (State::Click, "space" | "enter") => {
+                self.advance();
+                true
+            }
+            (State::Finished(_), "space" | "enter") => {
+                cx.emit(CloseTalk);
+                true
+            }
+            (State::Choice(a), k) if k.len() == 1 && k.as_bytes()[0].is_ascii_digit() && k != "0" => {
+                let i = (k.as_bytes()[0] - b'1') as usize;
+                if i < a.len() {
+                    self.choose(i);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if handled {
+            cx.notify();
+        }
+        handled
+    }
+
+    fn choose(&mut self, i: usize) {
+        if let Ok(vm) = &mut self.vm {
+            if vm.choose(i).is_ok() {
+                self.advance();
+            }
+        }
+    }
+}
+
+impl TalkView {
+    /// 遊戲內的對話畫面（仿原版）：NPC 的臉與台詞框在畫面上方，主角的臉與可選的關鍵字在下方，世界仍看得見。
+    fn render_compact(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let parchment = rgb(0xe8dab0);
+        let ink = rgb(0x2b1a0a);
+        let keyword = rgb(0x1b3fa6);
+        let edge = rgb(0x6b4a1c);
+        let state = self.state.clone();
+        let advance_on_click = matches!(state, State::Click);
+        // 一個頭像一列（出現順序由上而下），各自保留最後說的話；沒有頭像時（告示、書…）只有一個框。
+        let slots: Vec<(Option<(i64, i64)>, Vec<(bool, String)>, bool)> = if self.faces_on.slots.is_empty() {
+            let lines = self.log[self.page_start.min(self.log.len())..]
+                .iter()
+                .filter_map(|l| match l {
+                    Line::Npc(t) => Some((false, t.clone())),
+                    Line::Note(t) => Some((true, t.clone())),
+                    Line::Avatar(_) => None,
+                })
+                .collect();
+            vec![(None, lines, true)]
+        } else {
+            let speaker = self.faces_on.speaker;
+            self.faces_on.slots.iter().map(|f| (Some((f.shape, f.frame)), f.lines.clone(), Some(f.shape) == speaker)).collect()
+        };
+        let mut rows = Vec::new();
+        for (idx, (face, lines, speaking)) in slots.into_iter().enumerate() {
+            let im = match face {
+                Some(key) => {
+                    if !self.face_cache.contains_key(&key) {
+                        let im = self.face_image(key.0, key.1);
+                        self.face_cache.insert(key, im);
+                    }
+                    self.face_cache.get(&key).cloned().flatten()
+                }
+                None => None,
+            };
+            // 名字跟著各自的頭像（頭像編號就是 NPC 編號）。
+            let who = face.map_or(self.selected, |(shape, _)| usize::try_from(shape).ok());
+            let name = who.and_then(|n| self.npcs.iter().find(|(i, _)| *i == n).map(|(_, s)| s.clone()));
+            rows.push(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .when_some(im, |d, im| d.child(div().flex_none().border_2().border_color(edge).child(img(im))))
+                    .child(
+                        v_flex()
+                            .id(("npc-speech", idx))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .px_3()
+                            .py_2()
+                            .bg(parchment)
+                            .text_color(ink)
+                            .border_2()
+                            .border_color(edge)
+                            .rounded_md()
+                            // 不是正在說話的那一位稍微淡一點。
+                            .when(!speaking, |d| d.opacity(0.75))
+                            .when_some(name, |d, n| d.child(div().text_sm().font_weight(FontWeight::BOLD).child(n)))
+                            .children(lines.into_iter().map(|(note, t)| if note { div().text_sm().child(format!("（{t}）")) } else { div().child(t) }))
+                            .when(advance_on_click, |d| {
+                                d.cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
+                                    t.advance();
+                                    cx.notify();
+                                }))
+                            }),
+                    ),
+            );
+        }
+        let top = v_flex().gap_2().p_2().children(rows);
+        let choices: gpui::AnyElement = match state {
+            State::Idle => div().into_any_element(),
+            State::Click => div()
+                .id("continue")
+                .cursor_pointer()
+                .text_color(keyword)
+                .font_weight(FontWeight::BOLD)
+                .child("▶ 繼續（點一下）")
+                .on_click(cx.listener(|t, _, _, cx| {
+                    t.advance();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            State::Target => h_flex()
+                .gap_2()
+                .child(div().child("請在畫面上點選目標…"))
+                .child(
+                    div().id("cancel-target").cursor_pointer().text_color(keyword).child("［取消］").on_click(cx.listener(|t, _, _, cx| {
+                        t.provide_target(None, None);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+            State::Choice(answers) => h_flex()
+                .gap_x_5()
+                .gap_y_1()
+                .flex_wrap()
+                .children(answers.into_iter().enumerate().map(|(i, a)| {
+                    div()
+                        .id(("ans", i))
+                        .cursor_pointer()
+                        .text_color(keyword)
+                        .font_weight(FontWeight::BOLD)
+                        .hover(|d| d.underline())
+                        .child(if i < 9 { format!("{}.{a}", i + 1) } else { a })
+                        .on_click(cx.listener(move |t, _, _, cx| {
+                            t.choose(i);
+                            cx.notify();
+                        }))
+                }))
+                .into_any_element(),
+            State::Finished(_) => div()
+                .id("leave")
+                .cursor_pointer()
+                .text_color(keyword)
+                .font_weight(FontWeight::BOLD)
+                .child("▶ 離開對話")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk)))
+                .into_any_element(),
+        };
+        let bottom = h_flex()
+            .gap_2()
+            .items_end()
+            .p_2()
+            .when_some(self.avatar_face.clone(), |d, im| d.child(div().flex_none().border_2().border_color(edge).child(img(im))))
+            .child(v_flex().flex_1().min_w_0().px_3().py_2().bg(parchment).text_color(ink).border_2().border_color(edge).rounded_md().child(choices));
+        v_flex().size_full().justify_between().child(top).child(bottom).into_any_element()
+    }
+}
+
+impl Render for TalkView {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.compact && self.vm.is_ok() {
+            return self.render_compact(cx);
+        }
+        let theme = cx.theme();
+        let (border, muted, accent, primary, list_active) = (theme.border, theme.muted_foreground, theme.accent, theme.primary, theme.list_active);
+        if let Err(e) = &self.vm {
+            return div().p_4().child(format!("載入 usecode 失敗：{e}")).into_any_element();
+        }
+        let count = self.npcs.len();
+        let state = self.state.clone();
+        let selected = self.selected;
+
+        h_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .w(px(300.))
+                    .when(self.compact, |d| d.hidden())
+                    .flex_none()
+                    .h_full()
+                    .border_r_1()
+                    .border_color(border)
+                    .child(
+                        v_flex()
+                            .p_3()
+                            .gap_2()
+                            .child(
+                                Checkbox::new("use-patch")
+                                    .label("套用目前的譯文")
+                                    .checked(self.use_patch)
+                                    .on_click(cx.listener(|t, v: &bool, _, cx| {
+                                        t.use_patch = *v;
+                                        if let Some(n) = t.selected {
+                                            t.start(n);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(div().text_xs().text_color(muted).child(
+                                if self.patch.is_none() {
+                                    "（尚無譯文可套用；先在「翻譯」分頁填寫）".to_string()
+                                } else {
+                                    "譯文來自翻譯分頁目前的內容".to_string()
+                                },
+                            ))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(Button::new("h-").label("−").on_click(cx.listener(|t, _, _, cx| {
+                                        t.hour = (t.hour + 23) % 24;
+                                        cx.notify();
+                                    })))
+                                    .child(div().min_w(px(90.)).child(format!("遊戲時間 {:02}:00", self.hour)))
+                                    .child(Button::new("h+").label("＋").on_click(cx.listener(|t, _, _, cx| {
+                                        t.hour = (t.hour + 1) % 24;
+                                        cx.notify();
+                                    }))),
+                            )
+                            .child(div().text_xs().text_color(muted).child(format!("{count} 位 NPC 有對話"))),
+                    )
+                    .child(
+                        uniform_list(
+                            "npcs",
+                            count,
+                            cx.processor(move |this, range: Range<usize>, _, cx| {
+                                range
+                                    .map(|pos| {
+                                        let (n, name) = this.npcs[pos].clone();
+                                        let on = this.selected == Some(n);
+                                        h_flex()
+                                            .id(("npc", n))
+                                            .px_3()
+                                            .gap_2()
+                                            .h(px(30.))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .when(on, |d| d.bg(list_active))
+                                            .hover(|d| d.bg(accent))
+                                            .on_click(cx.listener(move |t, _, _, cx| {
+                                                t.start(n);
+                                                cx.notify();
+                                            }))
+                                            .child(div().w(px(36.)).flex_none().text_xs().text_color(muted).child(format!("#{n}")))
+                                            .child(div().child(name))
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.list_scroll)
+                        .flex_1(),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .p_4()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(match &self.face {
+                                Some(im) => div().flex_none().child(img(im.clone())).into_any_element(),
+                                None => div().w(px(120.)).h(px(120.)).flex_none().border_1().border_color(border).into_any_element(),
+                            })
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(div().font_weight(FontWeight::BOLD).child(match selected {
+                                        Some(n) => format!(
+                                            "#{n} {}",
+                                            self.npcs.iter().find(|(i, _)| *i == n).map(|(_, s)| s.as_str()).unwrap_or("")
+                                        ),
+                                        None => "請從左邊選一位 NPC 開始對話".to_string(),
+                                    }))
+                                    .child(div().text_xs().text_color(muted).child(
+                                        "原文仍是英文時顯示原版文字；套用譯文後會顯示你填寫的繁體中文。@ 顯示為引號。",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id("talk-log")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.log_scroll)
+                            .gap_2()
+                            .p_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .children(self.log.iter().map(|l| match l {
+                                Line::Npc(t) => div().child(t.clone()).into_any_element(),
+                                Line::Avatar(t) => div().text_color(primary).child(format!("› {t}")).into_any_element(),
+                                Line::Note(t) => div().text_sm().text_color(muted).child(format!("（{t}）")).into_any_element(),
+                            })),
+                    )
+                    .child(match state {
+                        State::Idle => div().into_any_element(),
+                        State::Click => h_flex()
+                            .child(Button::new("continue").primary().label("繼續 ▶").on_click(cx.listener(|t, _, _, cx| {
+                                t.advance();
+                                cx.notify();
+                            })))
+                            .into_any_element(),
+                        State::Target => h_flex()
+                            .gap_2()
+                            .child(div().child("請在地圖上點選目標…"))
+                            .child(Button::new("cancel-target").label("取消").on_click(cx.listener(|t, _, _, cx| {
+                                t.provide_target(None, None);
+                                cx.notify();
+                            })))
+                            .into_any_element(),
+                        State::Choice(answers) => h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .children(answers.into_iter().enumerate().map(|(i, a)| {
+                                Button::new(("ans", i)).label(a).on_click(cx.listener(move |t, _, _, cx| {
+                                    t.choose(i);
+                                    cx.notify();
+                                }))
+                            }))
+                            .into_any_element(),
+                        State::Finished(why) => h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(div().text_color(muted).child(why))
+                            .when(self.compact, |d| {
+                                d.child(Button::new("leave").primary().label("離開對話").on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk))))
+                            })
+                            .when_some(selected.filter(|_| !self.compact), |d, n| {
+                                d.child(Button::new("again").label("重新開始").on_click(cx.listener(move |t, _, _, cx| {
+                                    t.start(n);
+                                    cx.notify();
+                                })))
+                            })
+                            .into_any_element(),
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+/// 畫面上的一個頭像與它目前的台詞（`(是否為旁白, 文字)`）。
+#[derive(Debug, Default)]
+struct FaceSlot {
+    shape: i64,
+    frame: i64,
+    lines: Vec<(bool, String)>,
+}
+
+/// 同時出現的頭像（仿 Exult `Conversation`）：依出現順序排列，各自保留最後說的話。
+#[derive(Debug, Default)]
+struct Faces {
+    slots: Vec<FaceSlot>,
+    /// 正在說話的頭像。
+    speaker: Option<i64>,
+    /// 這一批事件裡說話的人是否已清掉舊台詞。
+    fresh: bool,
+}
+
+impl Faces {
+    fn begin_batch(&mut self) {
+        self.fresh = false;
+    }
+
+    /// `show_npc_face`：已在畫面上就換影格，否則排到最下面；兩者都讓他成為說話者。
+    fn show(&mut self, shape: i64, frame: i64) {
+        match self.slots.iter_mut().find(|f| f.shape == shape) {
+            Some(f) => f.frame = frame,
+            None => self.slots.push(FaceSlot { shape, frame, lines: Vec::new() }),
+        }
+        self.speaker = Some(shape);
+        self.fresh = false;
+    }
+
+    /// `remove_npc_face`：拿掉這位（連同台詞）；`shape < 0` 代表全部清掉。
+    fn remove(&mut self, shape: i64) {
+        self.slots.retain(|f| shape >= 0 && f.shape != shape);
+        if !self.slots.iter().any(|f| Some(f.shape) == self.speaker) {
+            self.speaker = self.slots.last().map(|f| f.shape);
+        }
+    }
+
+    fn say(&mut self, note: bool, text: &str) {
+        let speaker = self.speaker;
+        let Some(f) = self.slots.iter_mut().find(|f| Some(f.shape) == speaker) else { return };
+        if !self.fresh {
+            f.lines.clear();
+            self.fresh = true;
+        }
+        f.lines.push((note, text.to_string()));
+    }
+
+    /// 正在說話者的（shape, frame）。
+    fn speaking(&self) -> Option<(i64, i64)> {
+        self.slots.iter().find(|f| Some(f.shape) == self.speaker).map(|f| (f.shape, f.frame))
+    }
+}
+
+#[cfg(test)]
+mod face_tests {
+    use super::Faces;
+
+    fn text(f: &Faces, shape: i64) -> Vec<&str> {
+        f.slots.iter().find(|s| s.shape == shape).map_or(Vec::new(), |s| s.lines.iter().map(|l| l.1.as_str()).collect())
+    }
+
+    #[test]
+    fn interjection_stacks_and_keeps_each_text() {
+        let mut f = Faces::default();
+        f.begin_batch();
+        f.show(12, 0);
+        f.say(false, "市長");
+        f.begin_batch();
+        f.show(1, 0); // Iolo 插話：排在下面，市長的話還在
+        f.say(false, "伊奧羅");
+        assert_eq!(f.slots.iter().map(|s| s.shape).collect::<Vec<_>>(), vec![12, 1]);
+        assert_eq!((text(&f, 12), text(&f, 1)), (vec!["市長"], vec!["伊奧羅"]));
+        f.begin_batch();
+        f.show(12, 0); // 換回市長：順序不變，只換他的台詞
+        f.say(false, "市長又說");
+        assert_eq!(f.speaking(), Some((12, 0)));
+        assert_eq!((text(&f, 12), text(&f, 1)), (vec!["市長又說"], vec!["伊奧羅"]));
+        f.begin_batch();
+        f.remove(1);
+        assert_eq!((f.slots.len(), f.speaking()), (1, Some((12, 0))));
+        f.remove(-1);
+        assert!(f.slots.is_empty() && f.speaking().is_none());
+    }
+}

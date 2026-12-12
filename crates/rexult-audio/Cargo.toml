@@ -1,0 +1,13 @@
+[package]
+name = "rexult-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+rexult-data = { path = "../rexult-data" }
+
+[lints]
+workspace = true

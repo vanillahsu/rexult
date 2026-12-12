@@ -1,0 +1,279 @@
+//! `MONSTERS.DAT`：怪物的屬性。格式：第 1 byte 為筆數，之後每筆 25 bytes（shape:u16 + 23 bytes）。
+
+use crate::game::{GameDir, GameKind};
+use crate::state::Item;
+use crate::Result;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MonsterInfo {
+    pub strength: u8,
+    pub dexterity: u8,
+    pub intelligence: u8,
+    pub combat: u8,
+    /// 0 中立 1 善良 2 邪惡 3 混沌。
+    pub alignment: u8,
+    pub armor: u8,
+    /// bit：0 飛 1 游泳 2 走 3 幽體 4 開始隱形。
+    pub flags: u8,
+    /// `EQUIP.DAT` 的第幾筆（1 起算；0 = 不配裝）。
+    pub equip: u8,
+}
+
+/// 怪物的特殊能力。原版寫死在程式裡，Exult 放在 `shape_info.txt` 的 `actor_flags`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Abilities {
+    pub teleport: bool,
+    pub summon: bool,
+    pub invisible: bool,
+}
+
+pub fn abilities(kind: GameKind, shape: u16) -> Abilities {
+    let (teleport, summon, invisible) = match kind {
+        GameKind::BlackGate => (
+            // 法師、巫妖會瞬移。
+            matches!(shape, 154 | 354 | 445 | 446 | 519),
+            matches!(shape, 154 | 299 | 317 | 354 | 382 | 445 | 446 | 519 | 534),
+            matches!(shape, 154 | 299 | 317 | 354 | 445 | 446 | 504 | 511 | 519),
+        ),
+        GameKind::SerpentIsle => (false, false, matches!(shape, 511 | 981)),
+    };
+    Abilities { teleport, summon, invisible }
+}
+
+/// `EQUIP.DAT` 一筆裡的一個元素。
+#[derive(Debug, Clone, Copy)]
+pub struct Gear {
+    pub shape: u16,
+    /// 百分比。
+    pub probability: u8,
+    pub quantity: u8,
+}
+
+/// `EQUIP.DAT`：第 1 byte 為筆數，每筆 10 個元素（shape:u16、機率:u8、數量:u8、2 bytes 未用）。
+pub fn read_equip(game: &GameDir) -> Result<Vec<Vec<Gear>>> {
+    let data = std::fs::read(game.file("EQUIP.DAT")?)?;
+    let Some((&count, rest)) = data.split_first() else { return Ok(Vec::new()) };
+    Ok(rest
+        .chunks_exact(60)
+        .take(count as usize)
+        .map(|r| r.chunks_exact(6).map(|e| Gear { shape: u16::from_le_bytes([e[0], e[1]]) & 0x3ff, probability: e[2], quantity: e[3] }).filter(|g| g.shape > 0).collect())
+        .collect())
+}
+
+/// 怪物生成時配到的東西（Exult `Monster_actor::equip`）。`stacks` 表示 shape 是數量類；
+/// `roll(n)` 回傳 `0..n`。需要彈藥的武器會附 2～20 發。
+pub fn monster_gear(equip: &[Vec<Gear>], index: u8, shots: &HashMap<u16, WeaponShot>, stacks: &dyn Fn(u16) -> bool, roll: &mut dyn FnMut(u32) -> u32) -> Vec<Item> {
+    let mut out = Vec::new();
+    let Some(record) = (index as usize).checked_sub(1).and_then(|i| equip.get(i)) else { return out };
+    for g in record {
+        if 1 + roll(100) > g.probability as u32 {
+            continue;
+        }
+        let shot = shots.get(&g.shape);
+        let quantity = g.quantity.max(1) as u32;
+        if stacks(g.shape) {
+            out.push(Item::new(g.shape, 0, (1 + roll(quantity)) as u16));
+        } else if shot.is_some_and(|s| s.ammo == -2) {
+            out.push(Item::new(g.shape, 0, 1)); // 充能武器：一件就好
+        } else {
+            out.extend((0..quantity.min(10)).map(|_| Item::new(g.shape, 0, 1)));
+        }
+        if let Some(family) = shot.and_then(|s| u16::try_from(s.ammo).ok()).filter(|&f| f > 0) {
+            out.push(Item::new(family, 0, (2 + roll(10) + roll(10)) as u16));
+        }
+    }
+    out
+}
+
+/// 一次遠程攻擊用的東西。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangedAttack {
+    pub weapon: u16,
+    pub range: u8,
+    /// 要消耗的彈藥在物品清單裡的位置。
+    pub ammo: Option<usize>,
+}
+
+/// 敵人能不能遠程攻擊：先找身上有彈藥（或不需彈藥）且傷害最高的遠程或投擲武器，
+/// 沒有就看 `natural`（怪物自己的 shape；一般 NPC 傳 `None`，同 Exult 只有 `Monster_actor` 有天生武器）。
+pub fn ranged_attack(natural: Option<u16>, items: &[Item], shots: &HashMap<u16, WeaponShot>, damage: &HashMap<u16, u8>, families: &HashMap<u16, u16>) -> Option<RangedAttack> {
+    let carried = items.iter().filter_map(|i| {
+        // 投擲武器（長矛、飛刀）要射程夠遠才算；不消耗。
+        let s = shots.get(&i.shape).filter(|s| s.uses == 3 || (s.uses == 2 && s.range > 3))?;
+        let ammo = match u16::try_from(s.ammo) {
+            Ok(f) if f > 0 => Some(items.iter().position(|a| a.quantity > 0 && (a.shape == f || families.get(&a.shape) == Some(&f)))?),
+            _ => None,
+        };
+        Some(RangedAttack { weapon: i.shape, range: s.range, ammo })
+    });
+    carried
+        .max_by_key(|a| damage.get(&a.weapon).copied().unwrap_or(0))
+        .or_else(|| natural.and_then(|w| shots.get(&w).filter(|s| s.uses == 3).map(|s| RangedAttack { weapon: w, range: s.range, ammo: None })))
+}
+
+pub fn read_monsters(game: &GameDir) -> Result<HashMap<u16, MonsterInfo>> {
+    let data = std::fs::read(game.file("MONSTERS.DAT")?)?;
+    let mut out = HashMap::new();
+    let Some(&count) = data.first() else { return Ok(out) };
+    for i in 0..count as usize {
+        let Some(e) = data.get(1 + i * 25..1 + (i + 1) * 25) else { break };
+        if e[22] == 0xff {
+            continue; // 刪除的項目
+        }
+        let shape = u16::from_le_bytes([e[0], e[1]]) & 0x3ff;
+        let b = &e[2..];
+        out.insert(
+            shape,
+            MonsterInfo {
+                strength: (b[0] >> 2) & 63,
+                dexterity: (b[1] >> 2) & 63,
+                intelligence: (b[2] >> 2) & 63,
+                combat: (b[3] >> 2) & 63,
+                alignment: b[3] & 3,
+                armor: (b[4] >> 4) & 15,
+                flags: b[7],
+                equip: b[12],
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// `WEAPONS.DAT`：shape → 傷害（每筆 21 bytes：shape:u16、ammo:u16、projectile:u16、damage:u8…）。
+pub fn read_weapons(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    read_table(game, "WEAPONS.DAT", 21, 6)
+}
+
+/// `ARMOR.DAT`：shape → 防護值（每筆 10 bytes：shape:u16、prot:u8…）。
+pub fn read_armor(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    read_table(game, "ARMOR.DAT", 10, 2)
+}
+
+/// 武器的射擊屬性（`WEAPONS.DAT`）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WeaponShot {
+    /// 0 近戰 1 勉強可投擲 2 適合投擲 3 遠程。
+    pub uses: u8,
+    /// 有效距離（格）。
+    pub range: u8,
+    /// 消耗的彈藥：>0 是彈藥家族（見 [`read_ammo_family`]）；負數是特殊（-1 武器本身、-2 耐久、-3 數量）。
+    pub ammo: i16,
+}
+
+pub fn read_weapon_shots(game: &GameDir) -> Result<HashMap<u16, WeaponShot>> {
+    let data = std::fs::read(game.file("WEAPONS.DAT")?)?;
+    let mut out = HashMap::new();
+    let Some(&count) = data.first() else { return Ok(out) };
+    for i in 0..count as usize {
+        let Some(e) = data.get(1 + i * 21..1 + (i + 1) * 21) else { break };
+        if e[20] == 0xff {
+            continue;
+        }
+        let shape = u16::from_le_bytes([e[0], e[1]]) & 0x3ff;
+        let r = e[2 + 6];
+        out.insert(shape, WeaponShot { uses: (r >> 1) & 3, range: r >> 3, ammo: i16::from_le_bytes([e[2], e[3]]) });
+    }
+    Ok(out)
+}
+
+/// `AMMO.DAT`：彈藥 shape → 家族 shape（每筆 13 bytes）。
+pub fn read_ammo_family(game: &GameDir) -> Result<HashMap<u16, u16>> {
+    let data = std::fs::read(game.file("AMMO.DAT")?)?;
+    let mut out = HashMap::new();
+    let Some(&count) = data.first() else { return Ok(out) };
+    for i in 0..count as usize {
+        let Some(e) = data.get(1 + i * 13..1 + (i + 1) * 13) else { break };
+        out.insert(u16::from_le_bytes([e[0], e[1]]) & 0x3ff, u16::from_le_bytes([e[2], e[3]]));
+    }
+    Ok(out)
+}
+
+/// 裝備欄位（我們自己的編號）。
+pub mod slot {
+    pub const NONE: u8 = 0; // 只能放背包
+    pub const HEAD: u8 = 1;
+    pub const NECK: u8 = 2;
+    pub const TORSO: u8 = 3;
+    pub const LEGS: u8 = 4;
+    pub const FEET: u8 = 5;
+    pub const LHAND: u8 = 6;
+    pub const RHAND: u8 = 7;
+    pub const BOTH: u8 = 8;
+    pub const LFINGER: u8 = 9;
+    pub const RFINGER: u8 = 10;
+    pub const BELT: u8 = 11;
+    pub const QUIVER: u8 = 12;
+    pub const CLOAK: u8 = 13;
+    pub const GLOVES: u8 = 14;
+    pub const EARRINGS: u8 = 15;
+    pub const NAMES: [&str; 16] = ["背包", "頭", "頸", "身體", "腿", "腳", "左手", "右手", "雙手", "左指", "右指", "腰帶", "箭袋", "披風", "手套", "耳環"];
+}
+
+/// `READY.DAT`：shape → 可裝備的欄位（見 [`slot`]）。格式：第 1 byte 為筆數，每筆 9 bytes：
+/// shape:u16、旗標:u8（高 5 位是欄位碼，黑門與蛇島的編碼不同）、其餘 6 bytes 未用。
+pub fn read_ready(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    use crate::game::GameKind;
+    use slot::*;
+    let data = std::fs::read(game.file("READY.DAT")?)?;
+    let mut out = HashMap::new();
+    let Some(&count) = data.first() else { return Ok(out) };
+    let bg = game.kind == GameKind::BlackGate;
+    for i in 0..count as usize {
+        let Some(e) = data.get(1 + i * 9..1 + (i + 1) * 9) else { break };
+        let shape = u16::from_le_bytes([e[0], e[1]]) & 0x3ff;
+        let code = e[2] >> 3;
+        let s = if bg {
+            match code {
+                0x01 | 0x12 => LHAND,
+                0x02 => RHAND,
+                0x03 => BELT,
+                0x04 | 0x16 => NECK,
+                0x05 => TORSO,
+                0x06 => LFINGER,
+                0x07 => RFINGER,
+                0x08 | 0x0f => QUIVER,
+                0x09 => HEAD,
+                0x0a => LEGS,
+                0x0b => FEET,
+                0x0d => CLOAK,
+                0x0e | 0x15 => GLOVES,
+                0x10 => EARRINGS,
+                0x14 | 0x13 => BOTH,
+                _ => NONE,
+            }
+        } else {
+            match code {
+                0x00 => RHAND,
+                0x01 => LHAND,
+                0x02 => CLOAK,
+                0x03 | 0x16 => NECK,
+                0x04 => HEAD,
+                0x05 | 0x15 => GLOVES,
+                0x07 => RFINGER,
+                0x08 => LFINGER,
+                0x09 => EARRINGS,
+                0x0a | 0x12 => QUIVER,
+                0x0b => BELT,
+                0x0c => TORSO,
+                0x0d => FEET,
+                0x0e => LEGS,
+                0x14 => BOTH,
+                _ => NONE,
+            }
+        };
+        out.insert(shape, s);
+    }
+    Ok(out)
+}
+
+fn read_table(game: &GameDir, file: &str, size: usize, at: usize) -> Result<HashMap<u16, u8>> {
+    let data = std::fs::read(game.file(file)?)?;
+    let mut out = HashMap::new();
+    let Some(&count) = data.first() else { return Ok(out) };
+    for i in 0..count as usize {
+        let Some(e) = data.get(1 + i * size..1 + (i + 1) * size) else { break };
+        out.insert(u16::from_le_bytes([e[0], e[1]]) & 0x3ff, e[at]);
+    }
+    Ok(out)
+}

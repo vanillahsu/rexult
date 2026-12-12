@@ -1,0 +1,1871 @@
+//! 以真實 DOS 資料做補丁壓力測試；找不到資料目錄時略過。
+// 整個檔案都是測試。
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use rexult_data::game::GameDir;
+use rexult_data::translation::{extract, TranslationFile};
+use rexult_data::{patch, usecode::Usecode};
+
+fn run(root: &str) {
+    let Ok(g) = GameDir::detect(root, None) else {
+        eprintln!("略過：找不到 {root}");
+        return;
+    };
+    // 把每個字串都「翻譯」成較長的中文，最大化位移變動。
+    let mut entries = extract(&g).unwrap();
+    for e in &mut entries {
+        e.target = format!("譯：{}", e.source.replace('@', "＠").replace('*', "＊").replace('~', "～"));
+        // 保留控制碼數量以外，不影響補丁邏輯；此處只測結構。
+    }
+    let tr = TranslationFile::new(g.kind, entries);
+    let orig = std::fs::read(g.file("USECODE").unwrap()).unwrap();
+    let (bytes, rep) = patch::build_usecode_patch(&orig, &tr).unwrap();
+    for (id, why) in rep.failed.iter().take(5) {
+        eprintln!("失敗 {id:#06x}: {why}");
+    }
+    let problems = patch::verify_usecode_patch(&orig, &bytes, &tr).unwrap();
+    assert!(problems.is_empty(), "{:?}", &problems[..problems.len().min(5)]);
+    let total = Usecode::parse(&orig).unwrap().functions.len();
+    eprintln!("{}: 改寫 {} / {} 個函式，失敗 {}", g.kind.code(), rep.functions_patched, total, rep.failed.len());
+    assert!(rep.functions_patched > total / 2);
+}
+
+#[test]
+fn black_gate_roundtrip() {
+    run("/Library/Application Support/Exult/blackgate");
+}
+
+#[test]
+fn serpent_isle_roundtrip() {
+    run("/Library/Application Support/Exult/serpentisle");
+}
+
+/// 解析兩款遊戲所有圖形檔的每個 shape，確認不 panic，並統計失敗數。
+#[test]
+fn all_shapes_parse() {
+    use rexult_data::{flex::Flex, shape::parse_shape};
+    for root in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(root, None) else { continue };
+        for name in ["SHAPES.VGA", "FACES.VGA", "GUMPS.VGA", "SPRITES.VGA", "FONTS.VGA"] {
+            let Ok(path) = g.file(name) else { continue };
+            let flex = Flex::open(path).unwrap();
+            let (mut ok, mut bad, mut frames) = (0, 0, 0);
+            for i in 0..flex.len() {
+                if let Some(raw) = flex.get(i) {
+                    match parse_shape(raw) {
+                        Ok(f) => {
+                            ok += 1;
+                            frames += f.len();
+                        }
+                        Err(_) => bad += 1,
+                    }
+                }
+            }
+            eprintln!("{} {name}: {ok} 個 shape（{frames} 影格），失敗 {bad}", g.kind.code());
+            assert!(bad * 100 <= ok.max(1), "{name} 失敗率過高");
+        }
+    }
+}
+
+/// 載入世界地圖並在多處渲染，確認不 panic、畫面有內容；SI 同樣驗證。
+#[test]
+fn map_renders() {
+    use rexult_data::{flex::Flex, map::*, palette::Palette, render::*};
+    for root in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(root, None) else { continue };
+        let map = WorldMap::load(&g).unwrap();
+        assert!(map.missing_ifix.is_empty(), "缺 IFIX：{:?}", map.missing_ifix);
+        assert!(map.object_count() > 10_000);
+        let pal = Palette::from_flex(&Flex::open(g.file("PALETTES.FLX").unwrap()).unwrap(), 0).unwrap();
+        let r = MapRenderer::new(&Flex::open(g.file("SHAPES.VGA").unwrap()).unwrap(), ShapeInfos::load(&g).unwrap(), pal);
+        for (tx, ty) in [(0, 0), (880, 1090), (3000, 3000), (1500, 1500)] {
+            for lift in [255u8, 5] {
+                let c = r.render(&map, View { tx, ty, w: 64, h: 44, lift_cutoff: lift, layers: rexult_data::map::ALL_LAYERS });
+                assert_eq!((c.width, c.height), (512, 352));
+                eprintln!("{} ({tx},{ty}) lift<{lift}: ok", g.kind.code());
+            }
+        }
+        let c = r.render(&map, View { tx: 880, ty: 1090, w: 64, h: 44, lift_cutoff: 255, layers: rexult_data::map::ALL_LAYERS });
+        assert!(c.rgba.chunks(4).filter(|p| p[3] != 0).count() > 100_000, "畫面幾乎是空的");
+    }
+}
+
+#[test]
+fn schedules_and_initial_state() {
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    for (code, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
+        let Ok(g) = GameDir::detect(dir, None) else {
+            eprintln!("略過：找不到 {dir}");
+            continue;
+        };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        let rep = m.add_initial_state(&g, &infos).unwrap();
+        assert_eq!(rep.skipped_entries, 0, "{code}: 有未知的 IREG 項目");
+        // 命中測試：點 NPC 身體中心的像素要找回同一位 NPC（同格有多人時可能是別人，故只要求絕大多數命中）。
+        let (mut hit, mut total) = (0, 0);
+        for n in m.npcs.iter().filter(|n| !n.unused && n.shape != 0) {
+            let lft = 4 * n.tz as i32;
+            total += 1;
+            if m.npc_at_pixel(n.tx as i32 * 8 + 3 - lft, n.ty as i32 * 8 - 1 - lft) == Some(n.num as usize) {
+                hit += 1;
+            }
+        }
+        assert!(hit * 10 >= total * 9, "{code}: 命中率過低 {hit}/{total}");
+        // 走動：從時段 0 的位置沿 A* 路徑走向時段 4 的目標，最終應全部到達（或因找不到路而傳送）。
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        m.place_npcs(Some(0));
+        let (mut far, mut nopath, mut ok) = (0, 0, 0);
+        for n in m.npcs.iter().filter(|n| !n.unused && n.shape != 0) {
+            let g = n.position_at(Some(4));
+            if n.cur == g {
+                continue;
+            }
+            let d = (g.0 as i32 - n.cur.0 as i32).abs().max((g.1 as i32 - n.cur.1 as i32).abs());
+            if d > 100000 {
+                far += 1;
+            } else if col.find_path(n.cur, g, n.tz as i32, 400_000).is_none() {
+                nopath += 1;
+            } else {
+                ok += 1;
+            }
+        }
+        let blocked = (2300..2400).flat_map(|y| (1000..1100).map(move |x| (x, y))).filter(|&(x, y)| col.blocked(x, y, 0)).count();
+        assert!(blocked > 50 && blocked < 9000, "{code}: 城鎮區域阻擋格數不合理：{blocked}/10000");
+        eprintln!("{code}: 有路 {ok}、太遠 {far}、無路 {nopath}");
+        let (mut rounds, mut tele) = (0, 0);
+        loop {
+            let (moving, t) = m.step_npcs(4, 1, &col);
+            tele += t;
+            if moving == 0 {
+                break;
+            }
+            rounds += 1;
+            assert!(rounds < 6000, "{code}: NPC 走不到目標");
+        }
+        for n in m.npcs.iter().filter(|n| !n.unused && n.shape != 0) {
+            assert_eq!(n.cur, n.position_at(Some(4)), "{code}: NPC {} 沒到目標", n.num);
+        }
+        eprintln!("{code}: 走動 {rounds} 步後全數到達，其中 {tele} 人因無路徑或太遠而傳送");
+        // 走路影格：移動中應換成 方向組(0/16/32/48)+{0,1,2}，抵達後回到站姿。
+        m.place_npcs(Some(1));
+        let mut seen_walk = 0;
+        for _ in 0..30 {
+            m.request_paths(2).into_iter().for_each(|r| {
+                let p = col.find_path(r.from, r.goal, r.z, 400_000);
+                m.apply_path(&r, p);
+            });
+            m.advance_npcs(1, &|_, _| true);
+            seen_walk = m.npcs.iter().filter(|n| !n.unused && n.phase != 0 && matches!(n.frame % 16, 1 | 2) && n.frame < 64).count().max(seen_walk);
+        }
+        assert!(seen_walk > 10, "{code}: 沒看到走路影格（{seen_walk}）");
+        for _ in 0..5000 {
+            if m.advance_npcs(8, &|_, _| true) == 0 {
+                break;
+            }
+        }
+        m.advance_npcs(1, &|_, _| true);
+        assert!(m.npcs.iter().filter(|n| !n.unused && n.shape != 0 && n.path_goal == Some(n.cur)).all(|n| n.phase == 0));
+        // 日程動作：午夜時段（0）有人睡覺，睡覺的人姿勢影格為 13+面向。
+        m.place_npcs(Some(0));
+        m.apply_poses(&|_, _| true);
+        let sleepers = m.npcs.iter().filter(|n| n.action == Some(14)).count();
+        eprintln!("{code}: 睡覺者 {:?}", m.npcs.iter().filter(|n| n.action == Some(14)).take(4).map(|n| (n.num, n.cur, n.tz, n.shape, n.frame)).collect::<Vec<_>>());
+        assert!(sleepers > 5, "{code}: 午夜睡覺的人太少（{sleepers}）");
+        let aligned = m.assign_beds(&infos, &|_, _| true);
+        assert!(aligned * 2 > sleepers, "{code}: 只有 {aligned}/{sleepers} 個睡覺者找到床");
+        assert!(m.npcs.iter().filter(|n| n.action == Some(14) && !n.unused && n.shape != 0).all(|n| n.frame == n.facing + 13));
+        eprintln!("{code}: 睡覺者 {sleepers}，對齊到床 {aligned}；例：{:?}", m.npcs.iter().filter(|n| n.action == Some(14) && n.draw.is_some()).take(3).map(|n| (n.num, n.cur, n.draw, n.frame)).collect::<Vec<_>>());
+        // 動作動畫：白天（時段 3）有人跳舞／打鐵／耕作，連續幾個 tick 影格應有變化。
+        m.place_npcs(Some(3));
+        let before: Vec<u8> = m.npcs.iter().map(|n| n.frame).collect();
+        let mut changed = std::collections::HashSet::new();
+        for _ in 0..6 {
+            m.advance_npcs(0, &|_, _| true);
+            for (n, b) in m.npcs.iter().zip(&before) {
+                if n.frame != *b && n.action.and_then(|k| rexult_data::state::anim_for(k, n.num as u8)).is_some() {
+                    changed.insert(n.num);
+                }
+            }
+        }
+        assert!(changed.len() > 3, "{code}: 動作活動的 NPC 影格沒有變化（{}）", changed.len());
+        // 坐下：白天（時段 4）坐著的人應有一部分坐到椅子上，且坐姿影格為 面向+10。
+        m.place_npcs(Some(4));
+        m.apply_poses(&|_, _| true);
+        let sitters = m.npcs.iter().filter(|n| !n.unused && n.shape != 0 && n.action.and_then(rexult_data::state::pose_for) == Some(10)).count();
+        let seated = m.assign_seats(&|_, _| true);
+        eprintln!("{code}: 坐著者 {sitters}，坐到椅子 {seated}；例 {:?}", m.npcs.iter().filter(|n| n.draw.is_some()).take(3).map(|n| (n.num, n.draw)).collect::<Vec<_>>());
+        assert!(sitters == 0 || seated > 0, "{code}: {sitters} 位坐著的人沒有任何一個找到椅子");
+        assert!(m.npcs.iter().filter(|n| n.draw.is_some() && n.action != Some(14)).all(|n| n.frame == n.facing + 10));
+        let with_sched = m.npcs.iter().filter(|n| !n.unused && !n.schedule.is_empty()).count();
+        assert!(with_sched > 100, "{code}: 只有 {with_sched} 個 NPC 有日程");
+        for slot in 0..8 {
+            let n = m.place_npcs(Some(slot));
+            let in_world = m.objects.iter().flatten().filter(|o| o.kind == ObjKind::Npc).count();
+            assert_eq!(n, in_world);
+            assert!(n > 100, "{code} 時段 {slot}: 只放了 {n} 人");
+        }
+        for n in &m.npcs {
+            for e in &n.schedule {
+                assert!((e.tx as usize) < 3072 && (e.ty as usize) < 3072 && e.slot < 8);
+            }
+        }
+    }
+}
+
+/// 對每個有 usecode 的 NPC 跑一次對話：每次都選第一個答案（直到沒選項為止），應該都能正常結束。
+#[test]
+fn conversations_run_to_completion() {
+    use rexult_data::vm::{Stop, Vm};
+    use std::collections::BTreeMap;
+    for (code, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
+        let Ok(g) = GameDir::detect(dir, None) else {
+            eprintln!("略過：找不到 {dir}");
+            continue;
+        };
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        let (mut ok, mut aborted, mut limit, mut missing, mut with_text) = (0, 0, 0, 0, 0);
+        let mut warns: BTreeMap<String, usize> = BTreeMap::new();
+        let mut unimpl: BTreeMap<String, usize> = BTreeMap::new();
+        for npc in 1..vm.npcs.len() as i32 {
+            if !vm.has_function(0x400 + npc as u32) {
+                missing += 1;
+                continue;
+            }
+            vm.warnings.clear();
+            vm.start_conversation(npc).unwrap();
+            let mut said = false;
+            let mut guard = 0;
+            let result = loop {
+                guard += 1;
+                if guard > 2000 {
+                    break Stop::StepLimit;
+                }
+                match vm.run() {
+                    Stop::Click => {}
+                    Stop::Choice => {
+                        // 優先選 bye，避免無窮對話；每回合輪流選以走過更多分支。
+                        let a = vm.answers().to_vec();
+                        let i = if guard % 7 == 0 { a.iter().position(|t| t == "bye").unwrap_or(0) } else { (guard / 3) % a.len() };
+                        vm.choose(i).unwrap();
+                    }
+                    s => break s,
+                }
+                said |= vm.drain_events().iter().any(|e| matches!(e, rexult_data::vm::Event::Say(_) | rexult_data::vm::Event::Bark { .. }));
+            };
+            match result {
+                Stop::Done(_) => ok += 1,
+                Stop::Aborted => {
+                    aborted += 1;
+                    eprintln!("{code} NPC {npc} 中止：{:?}", vm.last_abort);
+                }
+                other => {
+                    limit += 1;
+                    eprintln!("{code} NPC {npc} 超限：{other:?} answers={:?}", vm.answers());
+                }
+            }
+            if said {
+                with_text += 1;
+            }
+            for w in &vm.warnings {
+                *warns.entry(w.chars().take(60).collect()).or_default() += 1;
+            }
+            for (k, v) in &vm.unimplemented {
+                *unimpl.entry(k.clone()).or_default() += v;
+            }
+            vm.unimplemented.clear();
+        }
+        eprintln!("{code}: 完成 {ok}、中止 {aborted}、超限 {limit}、無函式 {missing}、有台詞 {with_text}");
+        eprintln!("{code} 警告：{warns:?}");
+        eprintln!("{code} 未實作 intrinsic：{unimpl:?}");
+        assert!(ok > 100, "{code}: 只有 {ok} 個對話正常結束");
+        assert!(with_text as f32 > ok as f32 * 0.8, "{code}: 多數對話沒有台詞");
+        // `abort` 是 usecode 的正常結束方式之一（例如「該生物不理你」），只要求不能卡死。
+        // 少數對話（例如三頭蛇）本來就要求玩家問對問題才讓你離開，機械式亂選會一直繞。
+        assert!(limit <= 2, "{code}: {limit} 個對話超過指令／回合上限");
+        let _ = aborted;
+    }
+}
+
+/// 端到端：翻譯 Iolo（0x401）的一句台詞 → 產生補丁 → 以補丁覆蓋載入 VM → 對話中出現譯文。
+#[test]
+fn translated_dialogue_appears_in_vm() {
+    use rexult_data::vm::{Event, Stop, Vm};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else {
+        eprintln!("略過：找不到黑門資料");
+        return;
+    };
+    let mut entries = extract(&g).unwrap();
+    let mut target = None;
+    for e in entries.iter_mut().filter(|e| e.key.starts_with("uc:0401:") && e.roles.iter().any(|r| r == "say")) {
+        if e.source.contains("Yes, my friend") {
+            e.target = e.source.replace("Yes, my friend?", "是的，我的朋友？");
+            target = Some(e.target.clone());
+        }
+    }
+    let target = target.expect("找不到 Iolo 的問候語");
+    let tr = TranslationFile::new(g.kind, entries);
+    let orig = std::fs::read(g.file("USECODE").unwrap()).unwrap();
+    let (bytes, rep) = patch::build_usecode_patch(&orig, &tr).unwrap();
+    assert!(rep.failed.is_empty());
+
+    let mut vm = Vm::for_game(&g, Some(&bytes)).unwrap();
+    vm.start_conversation(1).unwrap();
+    let mut said = Vec::new();
+    for _ in 0..50 {
+        match vm.run() {
+            Stop::Choice => break,
+            Stop::Click => {}
+            other => panic!("非預期的停止：{other:?}"),
+        }
+        for e in vm.drain_events() {
+            if let Event::Say(t) = e {
+                said.push(t);
+            }
+        }
+    }
+    for e in vm.drain_events() {
+        if let Event::Say(t) = e {
+            said.push(t);
+        }
+    }
+    assert!(said.iter().any(|t| *t == target), "對話中沒有譯文：{said:?}");
+}
+
+#[test]
+fn door_tiles_exist_and_start_is_free() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let tiles = m.closed_door_tiles(&infos);
+    assert!(tiles.len() > 100, "應有許多門：{}", tiles.len());
+    assert!(!tiles.contains(&(m.npcs[0].tx, m.npcs[0].ty)), "主角起點不能在門裡");
+}
+
+#[test]
+fn vm_state_persists_between_conversations() {
+    use rexult_data::vm::{Stop, Vm, FLAG_MET};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    // 找一位有對話函式、對話後會被標成「見過面」的 NPC。
+    let mut found = None;
+    for npc in 1..vm.npcs.len() as i32 {
+        if !vm.has_function(0x400 + npc as u32) || vm.npcs[npc as usize].flags >> FLAG_MET & 1 != 0 {
+            continue;
+        }
+        vm.start_conversation(npc).unwrap();
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            match vm.run() {
+                Stop::Click => {}
+                Stop::Choice => {
+                    let a = vm.answers().to_vec();
+                    let i = a.iter().position(|t| t == "bye").unwrap_or(0);
+                    vm.choose(i).unwrap();
+                }
+                _ => break,
+            }
+            vm.drain_events();
+            if guard > 500 {
+                break;
+            }
+        }
+        if vm.npcs[npc as usize].flags >> FLAG_MET & 1 != 0 {
+            found = Some(npc);
+            break;
+        }
+    }
+    let npc = found.expect("至少有一位 NPC 對話後會被標成見過面");
+    // 同一個 VM 再開一次：旗標還在，且匯出／匯入後也保留。
+    let flags = vm.export_flags();
+    let mut vm2 = Vm::for_game(&g, None).unwrap();
+    vm2.load_flags(&flags);
+    vm2.npcs = vm.npcs.clone();
+    assert!(vm2.npcs[npc as usize].flags >> FLAG_MET & 1 != 0);
+    vm2.start_conversation(npc).unwrap();
+    assert!(vm2.npcs[npc as usize].flags >> FLAG_MET & 1 != 0);
+}
+
+#[test]
+fn avatar_can_climb_stairs() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use std::collections::{HashMap, VecDeque};
+    for (dir, name) in [("/Library/Application Support/Exult/blackgate", "bg")] {
+        let Ok(g) = GameDir::detect(dir, None) else { return };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        let a = &m.npcs[0];
+        let start = (a.tx as i32, a.ty as i32, a.tz as i32);
+        assert_eq!(col.lift_at(start.0, start.1, start.2, 3), Some(start.2), "{name}: 起點要站得住");
+        eprintln!("DIAG ceiling at start {:?}", col.ceiling(start.0, start.1, start.2));
+        // 以主角能走的規則做廣度優先搜尋（限制範圍），看最高能爬到哪一層。
+        let mut seen: HashMap<(i32, i32, i32), ()> = HashMap::new();
+        let mut q = VecDeque::new();
+        q.push_back(start);
+        seen.insert(start, ());
+        let (mut maxz, mut n) = (0, 0);
+        while let Some((x, y, z)) = q.pop_front() {
+            n += 1;
+            if n > 400_000 {
+                break;
+            }
+            maxz = maxz.max(z);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if (nx - start.0).abs() > 150 || (ny - start.1).abs() > 150 {
+                    continue;
+                }
+                if let Some(nz) = col.lift_at(nx, ny, z, 3) {
+                    if seen.insert((nx, ny, nz), ()).is_none() {
+                        q.push_back((nx, ny, nz));
+                    }
+                }
+            }
+        }
+        eprintln!("DIAG {name} reachable states {n}, max lift {maxz}");
+        let hi = seen.keys().filter(|k| k.2 == maxz).min_by_key(|k| (k.0 - start.0).abs() + (k.1 - start.1).abs()).unwrap();
+        let roofed = seen.keys().filter(|k| k.2 == 0 && col.ceiling(k.0, k.1, 0).is_some()).min_by_key(|k| (k.0 - start.0).abs() + (k.1 - start.1).abs());
+        eprintln!("DIAG nearest max-lift state {hi:?}; nearest roofed ground {roofed:?} ceiling {:?}", roofed.and_then(|k| col.ceiling(k.0, k.1, 0)));
+        assert!(maxz > 0, "{name}: 應該能走上某個樓梯或平台");
+    }
+}
+
+#[test]
+fn items_have_names_weights_and_hit_boxes() {
+    use rexult_data::flex::Flex;
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    use rexult_data::palette::Palette;
+    use rexult_data::render::MapRenderer;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let w = std::fs::read(g.file("WGTVOL.DAT").unwrap()).unwrap();
+    assert!(w.len() >= 2048);
+    let names = rexult_data::text::read_text_flx(g.file("TEXT.FLX").unwrap()).unwrap();
+    let name_of = |s: u16| names.iter().find(|t| t.index == s as usize).map(|t| t.text.clone());
+    let pal = Palette::from_flex(&Flex::open(g.file("PALETTES.FLX").unwrap()).unwrap(), 0).unwrap();
+    let r = MapRenderer::new(&Flex::open(g.file("SHAPES.VGA").unwrap()).unwrap(), infos.clone(), pal);
+    let (mut takeable, mut named, mut hits, mut total) = (0, 0, 0, 0);
+    for list in &m.objects {
+        for o in list.iter().filter(|o| o.kind == ObjKind::Loose) {
+            total += 1;
+            if w[o.shape as usize * 2] > 0 && !infos.get(o.shape).solid {
+                takeable += 1;
+            }
+            if name_of(o.shape).is_some() {
+                named += 1;
+            }
+            if let Some((x0, y0, x1, y1)) = r.object_bounds(o) {
+                // 外框內至少有一個像素命中。
+                if (y0..y1).any(|y| (x0..x1).any(|x| r.object_hit(o, x, y))) {
+                    hits += 1;
+                }
+            }
+        }
+    }
+    eprintln!("DIAG loose {total} takeable {takeable} named {named} hits {hits}");
+    assert!(takeable > 100 && named * 10 > total * 9 && hits * 10 > total * 9);
+}
+
+#[test]
+fn eggs_are_parsed_and_teleports_resolve() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use std::collections::BTreeMap;
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        let rep = m.add_initial_state(&g, &infos).unwrap();
+        let mut kinds: BTreeMap<u8, usize> = BTreeMap::new();
+        for e in &m.eggs {
+            *kinds.entry(e.kind).or_default() += 1;
+        }
+        let tele: Vec<_> = m.eggs.iter().filter(|e| e.kind == 7).collect();
+        let resolved = tele.iter().filter(|e| e.teleport_dest(&m.eggs).is_some()).count();
+        eprintln!("DIAG {dir}: eggs {} kinds {kinds:?} teleports {} resolved {resolved} skipped {}", m.eggs.len(), tele.len(), rep.skipped_entries);
+        assert!(m.eggs.len() > 100 && !tele.is_empty());
+        assert!(resolved * 10 >= tele.len() * 8, "傳送蛋的目的地應多半找得到");
+        assert_eq!(rep.skipped_entries, 0);
+    }
+}
+
+#[test]
+fn stepping_on_teleport_egg_teleports() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::state::EggEvent;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let mut ok = 0;
+    let mut tried = 0;
+    let eggs = m.eggs.clone();
+    for e in eggs.iter().filter(|e| e.kind == 7 && e.prob > 0 && e.criteria != 0) {
+        let (x0, y0, x1, y1) = e.area;
+        if x1 < x0 {
+            continue;
+        }
+        tried += 1;
+        // 從範圍外一格走進範圍內一格。
+        let to = (e.tx as i32, e.ty as i32, e.tz as i32);
+        let from = (x0 - 1, e.ty as i32);
+        let _ = (y0, y1);
+        let ev = m.check_eggs(to, from, 12, || 1);
+        if ev.iter().any(|v| matches!(v, EggEvent::Teleport(..))) {
+            ok += 1;
+        }
+        // 重新武裝：離開範圍。
+        m.check_eggs((x0 - 5, y0 - 5, 0), (x0 - 4, y0 - 4), 12, || 1);
+        for g in &mut m.eggs {
+            g.hatched = false;
+        }
+    }
+    eprintln!("DIAG teleport eggs tried {tried} fired {ok}");
+    assert!(tried > 20 && ok * 10 >= tried * 7);
+}
+
+#[test]
+fn original_door_usecode_opens_and_closes() {
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    use rexult_data::vm::{Stop, Vm, WorldObj};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    // 主角附近的一扇沒鎖的門（shape 270，frame 0）。
+    let (ax, ay) = (m.npcs[0].tx as i64, m.npcs[0].ty as i64);
+    let mut snap: Vec<WorldObj> = Vec::new();
+    for list in &m.objects {
+        for o in list.iter().filter(|o| o.kind != ObjKind::Npc) {
+            if (o.tx as i64 - ax).abs() < 60 && (o.ty as i64 - ay).abs() < 60 {
+                snap.push(WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+            }
+        }
+    }
+    let door = snap.iter().position(|o| o.shape == 270 && o.frame == 0).expect("附近要有 shape 270 的門");
+    let before = snap[door].clone();
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.load_objects(snap);
+    vm.start(270, Vm::obj_ref(door), 1, &[]).unwrap();
+    assert!(matches!(vm.run(), Stop::Done(_)));
+    vm.finish_scripts();
+    let after = vm.objs[door].clone();
+    eprintln!("DIAG door before {before:?} after {after:?}; unimpl {:?}", vm.unimplemented);
+    assert!(after.shape != before.shape || after.frame != before.frame || after.pos != before.pos, "門應該有變化");
+    // 開門後，門口至少空出一格（原本被門的外框佔住的格子，不再全部被佔）。
+    let foot = |o: &WorldObj| {
+        let (xs, ys, _) = infos.dims(o.shape, o.frame);
+        let mut v = Vec::new();
+        for dy in 0..ys {
+            for dx in 0..xs {
+                v.push((o.pos.0 - dx as i64, o.pos.1 - dy as i64));
+            }
+        }
+        v
+    };
+    let (fb, fa) = (foot(&before), foot(&after));
+    assert!(fb.iter().any(|t| !fa.contains(t)), "開門後門口應該空出來：{fb:?} → {fa:?}");
+    // 再雙擊一次（現在的 shape 的 usecode）：關回原來的位置與外形。
+    let f = vm.objs[door].shape as u32;
+    vm.start(f, Vm::obj_ref(door), 1, &[]).unwrap();
+    assert!(matches!(vm.run(), Stop::Done(_)));
+    vm.finish_scripts();
+    eprintln!("DIAG closed again: {:?}", vm.objs[door]);
+    assert_eq!((vm.objs[door].shape, vm.objs[door].frame), (before.shape, before.frame));
+}
+
+#[test]
+fn usecode_eggs_run() {
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    use rexult_data::vm::{Stop, Vm, WorldObj};
+    use std::collections::BTreeMap;
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        vm.step_limit = 200_000;
+        let (mut total, mut done, mut click, mut aborted, mut limit, mut missing) = (0, 0, 0, 0, 0, 0);
+        let mut unimpl: BTreeMap<String, usize> = BTreeMap::new();
+        let eggs: Vec<_> = m.eggs.iter().filter(|e| e.kind == 5 && e.data2 != 0).cloned().collect();
+        for e in &eggs {
+            if !vm.has_function(e.data2 as u32) {
+                missing += 1;
+                continue;
+            }
+            total += 1;
+            let mut snap: Vec<WorldObj> = Vec::new();
+            for list in &m.objects {
+                for o in list.iter().filter(|o| o.kind != ObjKind::Npc) {
+                    if (o.tx as i64 - e.tx as i64).abs() < 30 && (o.ty as i64 - e.ty as i64).abs() < 30 {
+                        snap.push(WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                    }
+                }
+            }
+            snap.push(WorldObj { shape: e.shape, frame: e.frame, quality: 0, pos: (e.tx as i64, e.ty as i64, e.tz as i64), removed: false, created: false, placed: false });
+            let item = snap.len() - 1;
+            vm.load_objects(snap);
+            vm.start(e.data2 as u32, Vm::obj_ref(item), 3, &[]).unwrap();
+            let mut guard = 0;
+            let r = loop {
+                guard += 1;
+                match vm.run() {
+                    Stop::Click => {}
+                    Stop::Choice => vm.choose(0).unwrap_or(()),
+                    s => break s,
+                }
+                vm.drain_events();
+                if guard > 500 {
+                    break Stop::StepLimit;
+                }
+            };
+            match r {
+                Stop::Done(_) => done += 1,
+                Stop::Aborted => aborted += 1,
+                Stop::StepLimit => limit += 1,
+                _ => click += 1,
+            }
+        }
+        for (k, v) in &vm.unimplemented {
+            *unimpl.entry(k.clone()).or_default() += v;
+        }
+        eprintln!("DIAG {dir}: usecode eggs {} run {total} done {done} aborted {aborted} limit {limit} other {click} missing {missing}; unimplemented {unimpl:?}", eggs.len());
+        assert!(limit * 20 <= total, "無窮迴圈太多：{limit}/{total}");
+    }
+}
+
+#[test]
+fn container_contents_are_read() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    fn count(v: &[rexult_data::state::Item]) -> usize {
+        v.iter().map(|i| 1 + count(&i.children)).sum()
+    }
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let items: usize = m.contents.values().map(|v| count(v)).sum();
+        eprintln!("DIAG {dir}: containers with items {} total items {items}", m.contents.len());
+        assert!(m.contents.len() > 100 && items > 300);
+        // 每個有內容的容器，在世界裡都找得到對應的物件。
+        let mut found = 0;
+        for list in &m.objects {
+            for o in list {
+                if m.contents.contains_key(&(o.tx, o.ty, o.tz, o.shape)) {
+                    found += 1;
+                }
+            }
+        }
+        assert!(found >= m.contents.len(), "容器 {found}/{}", m.contents.len());
+    }
+}
+
+#[test]
+fn collision_rebuild_is_fast_enough() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let t = std::time::Instant::now();
+    let _ = rexult_data::walk::Collision::build(&m, &infos);
+    let ms = t.elapsed().as_millis();
+    eprintln!("DIAG collision build {ms} ms");
+    assert!(ms < 1500);
+}
+
+#[test]
+fn shape_usecode_runs_on_inventory_items() {
+    use rexult_data::vm::{Stop, Vm, WorldObj};
+    use std::collections::BTreeMap;
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        vm.step_limit = 100_000;
+        let (mut total, mut done, mut other, mut limit) = (0, 0, 0, 0);
+        let mut unimpl: BTreeMap<String, usize> = BTreeMap::new();
+        for shape in 0..0x400u32 {
+            if !vm.has_function(shape) {
+                continue;
+            }
+            total += 1;
+            vm.load_objects(vec![WorldObj { shape: shape as u16, frame: 0, quality: 1, pos: (1079, 2214, 0), removed: false, created: false, placed: false }]);
+            vm.start(shape, Vm::obj_ref(0), 1, &[]).unwrap();
+            let mut guard = 0;
+            let r = loop {
+                guard += 1;
+                match vm.run() {
+                    Stop::Click => {}
+                    Stop::Target => vm.provide_target(None, Some((1080, 2215, 0))),
+                    Stop::Choice => vm.choose(0).unwrap_or(()),
+                    s => break s,
+                }
+                vm.drain_events();
+                if guard > 300 {
+                    break Stop::StepLimit;
+                }
+            };
+            match r {
+                Stop::Done(_) => done += 1,
+                Stop::StepLimit => limit += 1,
+                _ => other += 1,
+            }
+        }
+        for (k, v) in &vm.unimplemented {
+            *unimpl.entry(k.clone()).or_default() += v;
+        }
+        eprintln!("DIAG {dir}: shape functions {total} done {done} other {other} limit {limit}; unimplemented {unimpl:?}");
+        assert!(limit * 10 <= total);
+    }
+}
+
+#[test]
+fn save_roundtrip_restores_world() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::save::SaveData;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    // 改一點東西：移除一個物件、清掉一個容器、標記一個蛋已觸發。
+    let before: usize = m.objects.iter().flatten().filter(|o| o.kind != rexult_data::map::ObjKind::Npc).count();
+    let first = m.objects.iter().position(|l| l.iter().any(|o| o.kind == rexult_data::map::ObjKind::Loose)).unwrap();
+    let i = m.objects[first].iter().position(|o| o.kind == rexult_data::map::ObjKind::Loose).unwrap();
+    m.objects[first].remove(i);
+    let key = *m.contents.keys().next().unwrap();
+    m.contents.remove(&key);
+    m.eggs[0].hatched = true;
+    let mut sd = SaveData { clock: 600, avatar: (1, 2, 3), facing: 16, inventory: vec![(5, 1, 2)], inventory_tree: Some(Vec::new()), gflags: vec![1, 0, 1], npc_flags: vec![7, 8], worn: Some(vec![(7, 5)]), weather: Some((2, 9)), npc_items: Some(vec![(3, vec![rexult_data::state::Item { shape: 5, frame: 1, quantity: 2, children: Vec::new(), circles: None, quality: 3 }]), (4, Vec::new())]), monsters: Some(vec![rexult_data::save::SavedMonster { shape: 9, frame: 1, pos: (3, 4, 0), alignment: 2, hp: 7, items: Vec::new() }]), ..Default::default() };
+    sd.capture_world(&m);
+    let bytes = sd.to_bytes();
+    let back = SaveData::from_bytes(&bytes).unwrap();
+    assert_eq!(back, sd);
+    // 套到一個全新載入的世界。
+    let mut m2 = WorldMap::load(&g).unwrap();
+    m2.add_initial_state(&g, &infos).unwrap();
+    back.apply_world(&mut m2);
+    let after: usize = m2.objects.iter().flatten().filter(|o| o.kind != rexult_data::map::ObjKind::Npc).count();
+    assert_eq!(after, before - 1);
+    assert!(!m2.contents.contains_key(&key));
+    assert!(m2.eggs[0].hatched);
+    assert!(SaveData::from_bytes(&bytes[..bytes.len() / 2]).is_err());
+}
+
+#[test]
+fn vm_party_inventory_helpers() {
+    use rexult_data::vm::Vm;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.inv = vec![(644, 0, 30, 0)];
+    // 直接走 usecode 層：找一個會呼叫 count_objects 的商人函式太繁瑣，這裡只檢查背包資料結構的行為。
+    assert_eq!(vm.inv.iter().map(|i| i.2 as i64).sum::<i64>(), 30);
+}
+
+#[test]
+fn npcs_have_inventories() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let with: usize = m.npcs.iter().filter(|n| !n.items.is_empty()).count();
+        let avatar: Vec<_> = m.npcs[0].items.iter().map(|i| (i.shape, i.quantity)).collect();
+        eprintln!("DIAG {dir}: npcs with items {with}; avatar items {avatar:?}");
+        assert!(with > 5);
+    }
+}
+
+#[test]
+fn combat_stats_look_sane() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let a = &m.npcs[0];
+    let hostile = m.npcs.iter().filter(|n| !n.unused && n.alignment >= 2).count();
+    eprintln!("DIAG avatar props {:?}; hostile npcs {hostile}", a.props);
+    assert!(a.props[0] > 0 && a.props[3] > 0);
+}
+
+#[test]
+fn monsters_dat_and_monster_eggs() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for (dir, si) in [("/Library/Application Support/Exult/blackgate", false), ("/Library/Application Support/Exult/serpentisle", true)] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let mon = rexult_data::monsters::read_monsters(&g).unwrap();
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let eggs: Vec<_> = m.eggs.iter().filter(|e| e.kind == 1).collect();
+        let known = eggs
+            .iter()
+            .filter(|e| {
+                let _ = si;
+                let shape = if e.data3 > 0 { e.data3 } else { e.data2 & 0x3ff };
+                mon.contains_key(&shape)
+            })
+            .count();
+        eprintln!("DIAG {dir}: monsters.dat {} entries; monster eggs {} (shape known {known})", mon.len(), eggs.len());
+        assert!(mon.len() > 30 && known * 10 >= eggs.len() * 7, "怪物蛋的 shape 解讀可能不對");
+    }
+}
+
+#[test]
+fn weapon_and_armor_tables() {
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let w = rexult_data::monsters::read_weapons(&g).unwrap();
+        let a = rexult_data::monsters::read_armor(&g).unwrap();
+        let mx = w.values().max().copied().unwrap_or(0);
+        eprintln!("DIAG {dir}: weapons {} (max dmg {mx}), armor {} (max prot {:?})", w.len(), a.len(), a.values().max());
+        assert!(w.len() > 50 && a.len() > 20 && mx > 5);
+    }
+}
+
+#[test]
+fn spell_usecode_runs() {
+    use rexult_data::vm::{Stop, Value, Vm, WorldObj};
+    use std::collections::BTreeMap;
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        vm.step_limit = 100_000;
+        let (mut have, mut done, mut target, mut limit) = (0, 0, 0, 0);
+        let mut unimpl: BTreeMap<String, usize> = BTreeMap::new();
+        for spell in 0..72u32 {
+            let id = 0x640 + spell;
+            if !vm.has_function(id) {
+                continue;
+            }
+            have += 1;
+            vm.load_objects(vec![WorldObj { shape: 1, frame: 0, quality: 0, pos: (1080, 2215, 0), removed: false, created: false, placed: false }]);
+            vm.start(id, Value::Ptr(0), 1, &[]).unwrap();
+            let mut guard = 0;
+            loop {
+                guard += 1;
+                match vm.run() {
+                    Stop::Click => {}
+                    Stop::Choice => vm.choose(0).unwrap_or(()),
+                    Stop::Target => {
+                        target += 1;
+                        vm.provide_target(None, Some((1082, 2215, 0)));
+                    }
+                    Stop::Done(_) | Stop::Aborted => {
+                        done += 1;
+                        break;
+                    }
+                    Stop::StepLimit => {
+                        limit += 1;
+                        break;
+                    }
+                }
+                vm.drain_events();
+                if guard > 200 {
+                    limit += 1;
+                    break;
+                }
+            }
+        }
+        for (k, v) in &vm.unimplemented {
+            *unimpl.entry(k.clone()).or_default() += v;
+        }
+        eprintln!("DIAG {dir}: spells {have} done {done} targeted {target} limit {limit}; unimplemented {unimpl:?}");
+        assert!(have > 30 && limit == 0);
+    }
+}
+
+#[test]
+fn find_path_goes_toward_goal() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let start = (1079u16, 2214u16);
+    for goal in [(1084u16, 2219u16), (1074, 2209), (1084, 2209), (1074, 2219), (1079, 2220), (1087, 2214)] {
+        let p = col.find_path(start, goal, 0, 120_000);
+        eprintln!("DIAG goal {goal:?}: path {:?}", p.as_ref().map(|p| (p.len(), p.first().copied(), p.last().copied())));
+        if let Some(p) = p {
+            assert_eq!(p.last().copied(), Some(goal));
+            assert_ne!(p.first().copied(), Some(start), "路徑第一格不該是起點");
+        }
+    }
+}
+
+#[test]
+fn music_eggs_near_start() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let mut v: Vec<(i32, u16, u16, u16, u8)> = m.eggs.iter().filter(|e| e.kind == 2).map(|e| ((e.tx as i32 - 1079).abs().max((e.ty as i32 - 2214).abs()), e.tx, e.ty, e.data1 & 0xff, e.criteria)).collect();
+    v.sort();
+    eprintln!("DIAG 音樂蛋共 {}，最近：{:?}", v.len(), &v[..v.len().min(8)]);
+    let mut tracks: Vec<u16> = v.iter().map(|x| x.3).collect();
+    tracks.sort();
+    tracks.dedup();
+    eprintln!("DIAG 用到的曲號 {tracks:?}");
+}
+
+#[test]
+fn ready_dat_slots() {
+    use rexult_data::monsters::{read_ready, slot};
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let r = read_ready(&g).unwrap();
+        let mut hist = [0u32; 16];
+        for &s in r.values() {
+            hist[s as usize] += 1;
+        }
+        eprintln!("DIAG {game}: READY.DAT {} 筆，各欄位 {:?}", r.len(), hist);
+        assert!(r.len() > 100);
+        // 長劍（shape 0x255）應可拿在手上
+        let weapons = rexult_data::monsters::read_weapons(&g).unwrap();
+        let hands = weapons.keys().filter(|s| matches!(r.get(s), Some(&slot::LHAND) | Some(&slot::RHAND) | Some(&slot::BOTH))).count();
+        eprintln!("DIAG {game}: 武器 {} 件，其中放在手上 {hands}", weapons.len());
+        assert!(hands * 2 >= weapons.len(), "武器至少一半應是手持");
+        let armor = rexult_data::monsters::read_armor(&g).unwrap();
+        let worn = armor.keys().filter(|s| r.get(s).is_some_and(|&x| x != slot::NONE)).count();
+        eprintln!("DIAG {game}: 防具 {} 件，其中有欄位 {worn}", armor.len());
+    }
+}
+
+#[test]
+fn ranged_weapons_and_ammo() {
+    use rexult_data::monsters::{read_ammo_family, read_weapon_shots};
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let shots = read_weapon_shots(&g).unwrap();
+        let fam = read_ammo_family(&g).unwrap();
+        let ranged: Vec<_> = shots.iter().filter(|(_, w)| w.uses == 3).collect();
+        let with_ammo = ranged.iter().filter(|(_, w)| w.ammo > 0 && fam.values().any(|&f| f as i16 == w.ammo)).count();
+        eprintln!("DIAG {game}: 武器 {}，遠程 {}，其中找得到彈藥家族 {with_ammo}；彈藥 {} 種", shots.len(), ranged.len(), fam.len());
+        assert!(ranged.len() >= 5 && with_ammo >= 3);
+    }
+}
+
+#[test]
+fn path_markers_are_not_world_objects() {
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+        let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let n = m.objects.iter().flatten().filter(|o| o.shape == 607).count();
+        assert_eq!(n, 0, "{game}: 還有 {n} 個巡邏路徑標記會被畫出來");
+    }
+}
+
+#[test]
+fn avatar_spellbook_circles() {
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+        let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        fn walk(v: &[rexult_data::state::Item], out: &mut Vec<(u16, [u8; 9])>) {
+            for i in v {
+                if let Some(c) = i.circles {
+                    out.push((i.shape, c));
+                }
+                walk(&i.children, out);
+            }
+        }
+        let mut books = Vec::new();
+        for n in &m.npcs {
+            walk(&n.items, &mut books);
+        }
+        for v in m.contents.values() {
+            walk(v, &mut books);
+        }
+        eprintln!("DIAG {game}: avatar items {:?}; books {books:?}", m.npcs[0].items.iter().map(|i| i.shape).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn walls_block_but_town_is_walkable() {
+    use rexult_data::walk::Collision;
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+        let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let col = Collision::build(&m, &infos);
+        let a = &m.npcs[0];
+        // 主角周圍 12 格內至少有一半的格子能走（開局不是被牆圍死）。
+        let (ax, ay) = (a.cur.0 as i32, a.cur.1 as i32);
+        let mut free = 0;
+        for dy in -12..=12 {
+            for dx in -12..=12 {
+                if !col.blocked(ax + dx, ay + dy, a.tz as i32) {
+                    free += 1;
+                }
+            }
+        }
+        eprintln!("DIAG {game}: avatar {:?} free {free}/625", a.cur);
+        assert!(free > 100, "{game}: 開局位置被擋住");
+    }
+}
+
+#[test]
+fn schedule_spots_reachable() {
+    use rexult_data::walk::Collision;
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+        let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let col = Collision::build(&m, &infos);
+        let (mut ok, mut bad, mut n) = (0, 0, 0);
+        for npc in m.npcs.iter().filter(|n| !n.unused && n.shape != 0 && n.num > 0) {
+            for e in npc.schedule.iter().take(2) {
+                n += 1;
+                if col.find_path(npc.cur, (e.tx, e.ty), npc.tz as i32, 60_000).is_some() {
+                    ok += 1;
+                } else {
+                    bad += 1;
+                }
+            }
+        }
+        eprintln!("{game}: 日程地點 {n} 個，走得到 {ok}，走不到 {bad}");
+        assert!(ok * 10 >= n * 8, "{game}: 太多日程地點走不到（牆壁可能擋死了路）");
+    }
+}
+
+#[test]
+fn si_avatar_has_paperdoll() {
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+    let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let pd = rexult_data::paperdoll::Paperdoll::serpent_isle();
+    let a = &m.npcs[0];
+    let c = pd.character(a.shape);
+    eprintln!("DIAG avatar shape {} -> {:?}", a.shape, c);
+    assert!(pd.chars.contains_key(&a.shape), "主角 shape {} 不在紙娃娃表裡", a.shape);
+    let ready = rexult_data::monsters::read_ready(&g).unwrap();
+    for it in &a.items {
+        eprintln!("DIAG item {} slot {:?} pd {:?}", it.shape, ready.get(&it.shape), pd.items.get(&it.shape).map(|v| v.len()));
+    }
+}
+
+#[test]
+fn avatar_nested_items() {
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+        let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let a = &m.npcs[0];
+        eprintln!("DIAG {game}: {:?}", a.items.iter().map(|i| (i.shape, i.quantity, i.children.iter().map(|c| (c.shape, c.quantity)).collect::<Vec<_>>())).collect::<Vec<_>>());
+        let with_kids = m.npcs.iter().filter(|n| n.items.iter().any(|i| !i.children.is_empty())).count();
+        eprintln!("DIAG {game}: NPC 有巢狀物品的 {with_kids}");
+    }
+}
+
+/// 特林西克馬廄的鑰匙：拿得動，且撿起後保留開鎖用的 quality。
+#[test]
+fn stable_key_can_be_carried_with_quality() {
+    use rexult_data::state::{carried, units};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+    let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let key = m.objects.iter().flatten().find(|o| o.shape == 641 && o.tx == 1068 && o.ty == 2197).expect("馬廄鑰匙");
+    let weights = std::fs::read(g.file("WGTVOL.DAT").unwrap()).unwrap();
+    assert!(weights[641 * 2] > 0);
+    let q = carried(infos.get(641).class, 641, key.quality);
+    assert_eq!(q, key.quality as u16);
+    assert!(q > 1);
+    assert_eq!(units(641, q), 1);
+}
+
+/// 馬廄鑰匙打得開上鎖的箱子（522 → 800），箱子換 shape 後內容物要跟著。
+#[test]
+fn stable_key_unlocks_chest_and_keeps_contents() {
+    use rexult_data::vm::{Stop, Vm, WorldObj};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+    let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let chest = *m.objects.iter().flatten().find(|o| o.shape == 522 && o.quality == 253).expect("上鎖的箱子");
+    let old = (chest.tx, chest.ty, chest.tz, chest.shape);
+    let items = m.contents.get(&old).cloned().expect("箱子裡有東西");
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.inv = vec![(641, 0, 253, 0)];
+    let w = |shape, frame, quality, x: u16, y: u16, z: u8| WorldObj { shape, frame, quality, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false };
+    vm.load_objects(vec![w(641, 0, 253, 1068, 2197, 0), w(chest.shape, chest.frame, chest.quality, chest.tx, chest.ty, chest.tz)]);
+    vm.start(641, Vm::obj_ref(0), 1, &[]).unwrap();
+    assert_eq!(vm.run(), Stop::Target);
+    vm.provide_target(Some(1), None);
+    vm.run();
+    assert_eq!(vm.objs[1].shape, 800);
+    let new = (chest.tx, chest.ty, chest.tz, 800);
+    m.rekey_contents(&[(old, new)]);
+    assert_eq!(m.contents.get(&new), Some(&items));
+    assert!(!m.contents.contains_key(&old));
+}
+
+/// 特林西克馬廄旁小房間：床上的石像鬼首飾要點得到（床有 usecode，但首飾在上面）。
+#[test]
+fn item_on_bed_wins_the_click() {
+    use rexult_data::map::pick_key;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
+    let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let at = |shape| *m.objects.iter().flatten().find(|o| o.shape == shape && (1056..=1068).contains(&o.tx) && (2178..=2188).contains(&o.ty)).unwrap();
+    let (jewel, bed) = (at(937), at(696));
+    assert!(pick_key(&jewel, false) > pick_key(&bed, true));
+    let weights = std::fs::read(g.file("WGTVOL.DAT").unwrap()).unwrap();
+    assert!(weights[937 * 2] > 0, "拿得動");
+}
+
+/// usecode 的清單是攤平的：袋子裡的鑰匙要數得到，拿走後套回樹裡；開局整理只提背包。
+#[test]
+fn vm_sees_inside_bags_and_reconciles() {
+    use rexult_data::items::{contains_shape, flatten, lift_backpack, reconcile};
+    use rexult_data::state::Item;
+    use rexult_data::vm::Vm;
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let bag = Item { children: vec![Item::new(641, 0, 253)], ..Item::new(802, 0, 1) };
+    let mut inv = vec![Item { children: vec![bag.clone(), Item::new(644, 0, 9)], ..Item::new(801, 0, 1) }];
+    inv = lift_backpack(inv);
+    assert_eq!(inv.iter().map(|i| i.shape).collect::<Vec<_>>(), [801, 802, 644]);
+    assert_eq!(inv[1], bag, "其他袋子保持原樣");
+    assert!(contains_shape(&inv, 641));
+    let (flat, paths) = flatten(&inv);
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.inv = flat;
+    assert_eq!(vm.inv.iter().filter(|i| i.0 == 641).count(), 1);
+    vm.finish_items();
+    reconcile(&mut inv, &vm.inv, &paths);
+    assert_eq!(inv[1], bag);
+}
+
+/// 袋中袋存檔再讀回來不會掉東西。
+#[test]
+fn save_keeps_nested_bags() {
+    use rexult_data::save::SaveData;
+    use rexult_data::state::Item;
+    let bag = Item { children: vec![Item { children: vec![Item::new(595, 0, 1)], ..Item::new(801, 0, 1) }], ..Item::new(802, 0, 1) };
+    let sd = SaveData { inventory: vec![(802, 0, 1)], inventory_tree: Some(vec![bag.clone()]), worn: Some(Vec::new()), monsters: Some(Vec::new()), weather: Some((0, 0)), npc_items: Some(vec![(1, vec![bag.clone()])]), ..Default::default() };
+    let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
+    assert_eq!(back.inventory_tree, sd.inventory_tree);
+    assert_eq!(back.npc_items, sd.npc_items);
+}
+
+/// 依外觀的名稱要對得上原版 `TEXT.FLX`：對照表的索引在兩款遊戲都指到對的字串。
+#[test]
+fn frame_names_match_real_text() {
+    use rexult_data::game::GameKind;
+    use rexult_data::names::{FrameNames, NameSources, MISC_BASE};
+    for (dir, cases) in [
+        ("blackgate", &[(842u16, 0u8, "a black pearl"), (377, 0, "bread"), (675, 0, "gavel")][..]),
+        ("serpentisle", &[(842, 0, "a black pearl"), (914, 0, "urn with ashes")][..]),
+    ] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{dir}"), None) else { continue };
+        let text = rexult_data::text::read_text_flx(g.file("TEXT.FLX").unwrap()).unwrap();
+        let get = |i: usize| text.iter().find(|t| t.index == i).map(|t| t.text.clone());
+        let misc = |i: usize| get(MISC_BASE + i);
+        let table = FrameNames::for_game(g.kind);
+        assert_eq!(g.kind == GameKind::SerpentIsle, dir == "serpentisle");
+        for &(shape, frame, want) in cases {
+            let base = get(shape as usize).unwrap_or_default();
+            let got = table.name(shape, frame, None, 1, &NameSources { shape: &base, misc: &misc, npc: &|_| None });
+            assert_eq!(got, want, "{dir} {shape}:{frame}");
+        }
+    }
+}
+
+/// 法術書內容（容器裡與地上的）與性別要存得回來；舊存檔沒有這段。
+#[test]
+fn save_keeps_spellbooks_and_gender() {
+    use rexult_data::save::SaveData;
+    use rexult_data::state::Item;
+    let book = Item { circles: Some([1, 0, 0, 0, 0, 0, 0, 0, 0x80]), ..Item::new(761, 0, 1) };
+    let sd = SaveData { inventory_tree: Some(vec![book.clone()]), books: Some(vec![((10, 20, 0, 761), [7; 9])]), female: true, name: Some("阿凡達".into()), worn: Some(Vec::new()), monsters: Some(vec![rexult_data::save::SavedMonster { shape: 533, frame: 0, pos: (1, 2, 0), alignment: 2, hp: 9, items: vec![book.clone()] }]), weather: Some((0, 0)), npc_items: Some(vec![(1, vec![book])]), ..Default::default() };
+    let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
+    assert_eq!(back, sd);
+}
+
+/// 黑門地上的法術書要讀得到內容。
+#[test]
+fn ground_spellbooks_are_read() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut map = WorldMap::load(&g).unwrap();
+    map.add_initial_state(&g, &infos).unwrap();
+    assert!(!map.books.is_empty());
+}
+
+/// 蛇島水桶裝什麼記在 quality：撿進背包、存檔、讀回後名字不變。
+#[test]
+fn bucket_keeps_quality_name() {
+    use rexult_data::map::ShapeInfos;
+    use rexult_data::names::{FrameNames, NameSources};
+    use rexult_data::save::SaveData;
+    use rexult_data::state::{stored_quality, Item};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let class = infos.get(810).class;
+    assert!(matches!(class, 2 | 6 | 7 | 11 | 12 | 13), "水桶的類別 {class} 不比對 quality");
+    let bucket = Item { quality: stored_quality(class, 810, 10), ..Item::new(810, 1, 1) };
+    let sd = SaveData { inventory_tree: Some(vec![bucket]), worn: Some(Vec::new()), monsters: Some(Vec::new()), weather: Some((0, 0)), npc_items: Some(Vec::new()), ..Default::default() };
+    let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
+    let it = &back.inventory_tree.unwrap()[0];
+    let text = rexult_data::flex::Flex::open(g.file("TEXT.FLX").unwrap()).unwrap();
+    let get = |i: usize| text.get(i).map(|b| String::from_utf8_lossy(b.as_ref()).trim_end_matches('\0').to_string());
+    let shape = get(810).unwrap();
+    let misc = |i: usize| get(0x500 + i);
+    let npc = |_: usize| None;
+    let name = FrameNames::for_game(g.kind).name(it.shape, it.frame, Some(it.quality), 1, &NameSources { shape: &shape, misc: &misc, npc: &npc });
+    assert_eq!(name, "water of emotion");
+}
+
+/// 鑰匙（usecode 0x281）點鎖住的箱子：quality 相同才把 `locked chest` 換成一般箱子。
+#[test]
+fn key_unlocks_matching_chest() {
+    use rexult_data::vm::{Stop, Vm, WorldObj};
+    for root in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(root, None) else { continue };
+        let usecode = std::fs::read(g.file("USECODE").unwrap()).unwrap();
+        for (key_quality, expect) in [(5, 800), (6, 522)] {
+            let obj = |shape, quality| WorldObj { shape, frame: 0, quality, pos: (100, 100, 0), removed: false, created: false, placed: false };
+            let mut vm = Vm::new(g.kind, &usecode);
+            vm.load_objects(vec![obj(522, 5), obj(641, key_quality)]);
+            vm.inv = vec![(641, 0, key_quality as u16, 0)];
+            vm.start(0x281, Vm::obj_ref(1), 1, &[]).unwrap();
+            assert_eq!(vm.run(), Stop::Target, "{root}");
+            vm.provide_target(Some(0), None);
+            assert!(matches!(vm.run(), Stop::Done(_)), "{root}");
+            assert_eq!(vm.objs[0].shape, expect, "{root}：鑰匙 quality {key_quality}");
+        }
+    }
+}
+
+/// 黑門的封盒（798）沒有 gump，雙擊的 usecode 把它拆成一般盒子（799）。
+#[test]
+fn sealed_box_unseals_on_use() {
+    use rexult_data::vm::{Stop, Vm, WorldObj};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let usecode = std::fs::read(g.file("USECODE").unwrap()).unwrap();
+    let mut vm = Vm::new(g.kind, &usecode);
+    vm.load_objects(vec![WorldObj { shape: 798, frame: 0, quality: 0, pos: (100, 100, 0), removed: false, created: false, placed: false }]);
+    vm.start(0x31e, Vm::obj_ref(0), 1, &[]).unwrap();
+    assert!(matches!(vm.run(), Stop::Done(_)));
+    assert_eq!(vm.objs[0].shape, 799);
+}
+
+/// 怪物配裝與遠程攻擊（`EQUIP.DAT` + `WEAPONS.DAT`）。
+#[test]
+fn monsters_get_gear_and_shoot() {
+    use rexult_data::map::ShapeInfos;
+    use rexult_data::monsters::*;
+    let load = |root: &str| {
+        let g = GameDir::detect(root, None).ok()?;
+        Some((read_monsters(&g).unwrap(), read_equip(&g).unwrap(), read_weapon_shots(&g).unwrap(), read_weapons(&g).unwrap(), read_ammo_family(&g).unwrap(), ShapeInfos::load(&g).unwrap()))
+    };
+    // `roll` 一律回 0：每一項都配到、數量取最小。
+    let check = |root: &str, shape: u16| {
+        let (mon, equip, shots, dmg, fam, infos) = load(root)?;
+        let items = monster_gear(&equip, mon[&shape].equip, &shots, &|s| infos.get(s).class == 3, &mut |_| 0);
+        let shot = ranged_attack(Some(shape), &items, &shots, &dmg, &fam);
+        Some((items, shot, shots, dmg, fam))
+    };
+    let bg = "/Library/Application Support/Exult/blackgate";
+    let si = "/Library/Application Support/Exult/serpentisle";
+    if let Some((items, shot, ..)) = check(bg, 533) {
+        assert!(items.iter().any(|i| i.shape == 474), "食人巨魔有投石索");
+        assert_eq!(shot.unwrap().weapon, 474);
+    }
+    if let Some((items, shot, shots, dmg, fam)) = check(si, 259) {
+        assert!(items.iter().any(|i| i.shape == 597));
+        let shot = shot.expect("遊俠用弓");
+        let ammo = shot.ammo.expect("弓要箭");
+        assert_eq!((shot.weapon, items[ammo].quantity > 0), (597, true));
+        // 箭用完就不能射。
+        let bare: Vec<_> = items.iter().enumerate().filter(|(_, i)| i.shape != items[ammo].shape).map(|(_, i)| i.clone()).collect();
+        assert_eq!(ranged_attack(Some(259), &bare, &shots, &dmg, &fam), None);
+    }
+    if let Some((_, _, shots, dmg, fam, _)) = load(bg).map(|l| (l.0, l.1, l.2, l.3, l.4, l.5)) {
+        assert_eq!(ranged_attack(Some(511), &[], &shots, &dmg, &fam).map(|a| a.weapon), Some(511), "注視者的天生攻擊");
+        assert_eq!(ranged_attack(None, &[], &shots, &dmg, &fam), None);
+        // 長矛（投擲）也算。
+        let spear = [rexult_data::state::Item::new(592, 0, 1)];
+        assert_eq!(ranged_attack(None, &spear, &shots, &dmg, &fam).map(|a| a.weapon), Some(592));
+        assert_eq!(ranged_attack(Some(492), &[], &shots, &dmg, &fam), None);
+    }
+}
+
+/// 點亮燈柱放出的光暈（shape 440）是半透明的：蓋在上面後，底下的地磚紋路要還看得出來。
+#[test]
+fn lamp_light_is_translucent() {
+    use rexult_data::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, ALL_LAYERS};
+    use rexult_data::{flex::Flex, palette::Palette, render::{MapRenderer, View}};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    assert!(infos.get(440).translucent);
+    let mut m = WorldMap::load(&g).unwrap();
+    let pal = Palette::from_flex(&Flex::open(g.file("PALETTES.FLX").unwrap()).unwrap(), 0).unwrap();
+    let mut r = MapRenderer::new(&Flex::open(g.file("SHAPES.VGA").unwrap()).unwrap(), infos, pal);
+    r.set_xforms(&Flex::open(g.file("XFORM.TBL").unwrap()).unwrap());
+    let view = View { tx: 1080, ty: 2210, w: 12, h: 10, lift_cutoff: 5, layers: ALL_LAYERS };
+    let before = r.render(&m, view).rgba;
+    m.objects[(2215 / 16) * 192 + 1087 / 16].push(FixedObject { kind: ObjKind::Loose, tx: 1087, ty: 2215, tz: 0, shape: 440, frame: 5, quality: 0 });
+    let after = r.render(&m, view).rgba;
+    let changed: Vec<&[u8]> = after.chunks_exact(4).zip(before.chunks_exact(4)).filter(|(a, b)| a != b).map(|(a, _)| a).collect();
+    assert!(changed.len() > 200, "光暈要看得到：{}", changed.len());
+    let colors: std::collections::HashSet<&[u8]> = changed.iter().copied().collect();
+    assert!(colors.len() > 3, "不能是一整片單色：{}", colors.len());
+}
+
+/// 特林西克史帕克家：拿木槌（shape 675 影格 0）點鸚鵡（影格 10），牠會隔一陣子說一句。
+#[test]
+fn gavel_makes_the_parrot_talk() {
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    use rexult_data::script::Cell;
+    use rexult_data::vm::{Event, ScriptTarget, Stop, Vm, WorldObj};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let snap: Vec<WorldObj> = m.objects.iter().flatten()
+        .filter(|o| o.kind != ObjKind::Npc && (o.tx as i64 - 968).abs() < 12 && (o.ty as i64 - 2133).abs() < 12)
+        .map(|o| WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false })
+        .collect();
+    let find = |frame| snap.iter().position(|o| o.shape == 675 && o.frame == frame).unwrap();
+    let (gavel, parrot) = (find(0), find(10));
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    let said = |vm: &mut Vm| -> Vec<(ScriptTarget, String)> {
+        vm.drain_events().into_iter().filter_map(|e| match e {
+            Event::Script { target, ops, .. } => ops.into_iter().find_map(|c| match c { Cell::Str(t) => Some((target, t)), _ => None }),
+            _ => None,
+        }).collect()
+    };
+    let hit = |vm: &mut Vm| {
+        vm.load_objects(snap.clone());
+        vm.start(675, Vm::obj_ref(gavel), 1, &[]).unwrap();
+        assert_eq!(vm.run(), Stop::Target);
+    };
+    hit(&mut vm);
+    vm.provide_target(Some(parrot), None);
+    assert!(matches!(vm.run(), Stop::Done(_)));
+    let lines = said(&mut vm);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(lines.iter().all(|(t, _)| *t == ScriptTarget::Obj(parrot)) && lines[2].1.contains("South"));
+    // 打到人：「好痛！」這類 item_say 也要看得到（沒有對話框時浮在頭上）。
+    hit(&mut vm);
+    vm.provide_npc_target(2);
+    assert!(matches!(vm.run(), Stop::Done(_)));
+    assert!(vm.drain_events().iter().any(|e| matches!(e, Event::Bark { npc: 2, .. })));
+}
+
+/// 召喚法術（法術 0x45）：唸完咒後由 script 再呼叫自己（事件 2），那一次才真的召喚。
+#[test]
+fn summon_spell_summons_monsters() {
+    use rexult_data::script::Cell;
+    use rexult_data::vm::{Event, Stop, Value, Vm};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.load_objects(Vec::new());
+    vm.start(0x685, Value::Ptr(0), 1, &[]).unwrap();
+    assert!(matches!(vm.run(), Stop::Done(_)));
+    let calls_itself = vm.drain_events().iter().any(|e| matches!(e, Event::Script { ops, .. } if ops.windows(2).any(|w| w == [Cell::Int(0x55), Cell::Int(0x685)])));
+    assert!(calls_itself);
+    // 數量是亂數，可能是 0；多唸幾次。
+    let mut summoned = Vec::new();
+    for _ in 0..20 {
+        vm.start(0x685, Value::Ptr(0), 2, &[]).unwrap();
+        assert!(matches!(vm.run(), Stop::Done(_)));
+        summoned.extend(vm.drain_events().into_iter().filter_map(|e| match e {
+            Event::Summon { shape, caster: Some(0) } => Some(shape),
+            _ => None,
+        }));
+    }
+    let unknown: std::collections::BTreeSet<_> = summoned.iter().filter(|s| !monsters.contains_key(s)).collect();
+    // 清單裡沒有怪物資料的外形，原版（Exult）同樣召喚不出東西。
+    assert!(summoned.len() > unknown.len() && unknown.len() <= 2, "{summoned:?} {unknown:?}");
+    eprintln!("DIAG summon without monster data: {unknown:?}");
+}
+
+/// 善良陣營的召喚物和敵方互打；隱形的敵人不會被鎖定。
+#[test]
+fn friendly_summons_fight_foes() {
+    use rexult_data::combat::{tick, Field};
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
+    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
+    // 只留聖者，免得城裡的 NPC 擋路。
+    m.npcs.truncate(1);
+    let info = monsters[&501];
+    let friend = m.spawn_monster("友".into(), 501, 0, (a.0 + 1, a.1, z), 1, &info);
+    let foe = m.spawn_monster("敵".into(), 501, 0, (a.0 + 2, a.1, z), 2, &info);
+    for n in [friend, foe] {
+        m.npcs[n].props[3] = 30;
+        m.npcs[n].props[0] = 30;
+    }
+    let mut seed = 1u32;
+    let mut roll = |n: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % n.max(1)
+    };
+    // 敵人隱形時，友方不會打牠。
+    m.npcs[foe].flags |= 1;
+    m.npcs[friend].props[3] = 10_000;
+    for _ in 0..40 {
+        tick(&mut m.npcs, &field, 0, &mut roll);
+    }
+    assert_eq!(m.npcs[foe].props[3], 30);
+    // 隱形的敵人照樣打得到友方。
+    assert!(m.npcs[friend].props[3] < 10_000);
+    m.npcs[foe].flags &= !1;
+    m.npcs[friend].props[3] = 30;
+    let mut fallen = Vec::new();
+    let mut hurt = 0;
+    for _ in 0..2000 {
+        let out = tick(&mut m.npcs, &field, 0, &mut roll);
+        hurt += out.hurt;
+        fallen.extend(out.fallen);
+        if !fallen.is_empty() {
+            break;
+        }
+    }
+    eprintln!("DIAG fight: fallen {fallen:?} friend hp {} foe hp {} avatar hurt {hurt}", m.npcs[friend].props[3], m.npcs[foe].props[3]);
+    assert!(!fallen.is_empty());
+    assert!(m.npcs[friend].props[3] < 30 && m.npcs[foe].props[3] < 30, "雙方都該打中過對方");
+
+    // 不是怪物的善良 NPC（居民）不加入打鬥。
+    m.npcs[friend].monster = false;
+    m.npcs[friend].unused = false;
+    m.npcs[friend].flags = 0;
+    m.npcs[friend].props[3] = 10_000;
+    m.npcs[foe].unused = false;
+    m.npcs[foe].flags = 0;
+    m.npcs[foe].props[3] = 30;
+    for _ in 0..200 {
+        tick(&mut m.npcs, &field, 0, &mut roll);
+    }
+    assert_eq!(m.npcs[foe].props[3], 30);
+}
+
+/// 戰鬥模式中隊友出手；打到沒血是昏迷（躺下、不再被鎖定），不會死。
+#[test]
+fn party_fights_in_combat_mode() {
+    use rexult_data::combat::{tick, Field};
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
+    let mut field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
+    let mut mate = m.npcs[1].clone();
+    mate.follow = true;
+    mate.cur = (a.0 + 1, a.1);
+    mate.tz = z;
+    mate.props[3] = 10_000;
+    m.npcs.truncate(1);
+    m.npcs.push(mate);
+    let foe = m.spawn_monster("敵".into(), 501, 0, (a.0 + 2, a.1, z), 2, &monsters[&501]);
+    m.npcs[foe].props[3] = 10_000;
+    m.npcs[foe].props[0] = 40;
+    let mut seed = 1u32;
+    let mut roll = |n: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % n.max(1)
+    };
+    // 非戰鬥模式：隊友挨打但不還手。
+    for _ in 0..100 {
+        assert!(tick(&mut m.npcs, &field, 0, &mut roll).busy.is_empty());
+    }
+    assert_eq!(m.npcs[foe].props[3], 10_000);
+    assert!(m.npcs[1].props[3] < 10_000);
+    field.party_fights = true;
+    for _ in 0..100 {
+        assert_eq!(tick(&mut m.npcs, &field, 0, &mut roll).busy, [1]);
+    }
+    assert!(m.npcs[foe].props[3] < 10_000);
+    // 打昏：歸零以下、躺下，敵人改打聖者。
+    m.npcs[1].props[0] = 300;
+    m.npcs[1].props[3] = 1;
+    let mut downed = false;
+    for _ in 0..200 {
+        let out = tick(&mut m.npcs, &field, 0, &mut roll);
+        assert!(out.fallen.is_empty());
+        downed |= out.downed.contains(&1);
+    }
+    assert!(downed && m.npcs[1].knocked_out() && !m.npcs[1].unused);
+    assert!(m.npcs[1].props[3] <= 0 && !m.npcs[1].is_dying());
+    let has = |_, _| true;
+    m.advance_npcs(1, &has);
+    assert_eq!(m.npcs[1].frame & 15, 13);
+    m.npcs[1].props[3] = 1;
+    m.advance_npcs(1, &has);
+    assert_ne!(m.npcs[1].frame & 15, 13);
+}
+
+/// 聖者與隊友的屬性寫得進存檔；沒有這一段的舊存檔照樣讀得出來。
+#[test]
+fn save_keeps_npc_props() {
+    use rexult_data::save::SaveData;
+    let mut sd = SaveData { inventory_tree: Some(Vec::new()), books: Some(Vec::new()), name: Some("阿凡達".into()), worn: Some(Vec::new()), monsters: Some(Vec::new()), weather: Some((0, 0)), npc_items: Some(Vec::new()), ..Default::default() };
+    let old = SaveData::from_bytes(&sd.to_bytes()).unwrap();
+    assert_eq!(old.npc_props, None);
+    sd.npc_props = Some(vec![(0, [18, 1, 2, -3, 4, 5, 6, 7, 70_000, 9]), (1, [0; 10])]);
+    assert_eq!(SaveData::from_bytes(&sd.to_bytes()).unwrap().npc_props, sd.npc_props);
+}
+
+#[test]
+fn avatar_picks_a_target() {
+    use rexult_data::combat::avatar_target;
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
+    let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
+    let mut townsman = m.npcs[1].clone();
+    townsman.cur = (a.0 + 1, a.1);
+    townsman.tz = z;
+    townsman.alignment = 0;
+    m.npcs.truncate(1);
+    m.npcs.push(townsman);
+    assert_eq!(avatar_target(&m.npcs, None), None);
+    let far = m.spawn_monster("遠".into(), 501, 0, (a.0 + 6, a.1, z), 2, &monsters[&501]);
+    let near = m.spawn_monster("近".into(), 501, 0, (a.0 + 3, a.1, z), 2, &monsters[&501]);
+    assert_eq!(avatar_target(&m.npcs, None), Some(near));
+    // 指定的對象（即使是居民）優先。
+    assert_eq!(avatar_target(&m.npcs, Some(1)), Some(1));
+    m.npcs[near].flags |= 1; // 隱形
+    assert_eq!(avatar_target(&m.npcs, Some(near)), Some(far));
+    m.npcs[far].unused = true;
+    assert_eq!(avatar_target(&m.npcs, Some(far)), None);
+}
+
+/// 一擊重傷的隊友直接死亡（低於 −力量/3）。
+#[test]
+fn heavy_blow_kills_a_companion() {
+    use rexult_data::combat::{tick, Field};
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
+    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
+    let mut mate = m.npcs[1].clone();
+    mate.follow = true;
+    mate.cur = (a.0 + 1, a.1);
+    mate.tz = z;
+    mate.props[0] = 3;
+    mate.props[3] = 1;
+    m.npcs.truncate(1);
+    m.npcs.push(mate);
+    let foe = m.spawn_monster("敵".into(), 501, 0, (a.0 + 2, a.1, z), 2, &monsters[&501]);
+    m.npcs[foe].props[0] = 4000;
+    m.npcs[foe].props[3] = 4000;
+    let mut roll = |n: u32| n.saturating_sub(1).min(20);
+    let mut fallen = Vec::new();
+    for _ in 0..20 {
+        fallen.extend(tick(&mut m.npcs, &field, 0, &mut roll).fallen);
+    }
+    assert_eq!(fallen, [1]);
+    assert!(m.npcs[1].unused);
+}
+
+/// 「In Mani Corp」點在同伴的屍體上會復活他；沒死的人的屍體（或別的東西）不會。
+#[test]
+fn resurrect_spell_revives_the_body_owner() {
+    use rexult_data::bodies::body_of;
+    use rexult_data::game::GameKind;
+    use rexult_data::vm::{Event, Stop, Value, Vm, WorldObj, FLAG_DEAD, FLAG_IN_PARTY};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let cast = |dead: bool| {
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        let (shape, frame) = body_of(GameKind::BlackGate, vm.npcs[1].shape as u16).unwrap();
+        vm.npcs[1].flags |= 1 << FLAG_IN_PARTY;
+        if dead {
+            vm.npcs[1].flags |= 1 << FLAG_DEAD;
+            assert!(!vm.party_list().contains(&1));
+        }
+        vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (10, 10, 0), removed: false, created: false, placed: false }]);
+        vm.start(0x684, Value::Ptr(0), 1, &[]).unwrap();
+        assert!(matches!(vm.run(), Stop::Target));
+        vm.provide_target(Some(0), None);
+        assert!(matches!(vm.run(), Stop::Done(_)));
+        let revived = vm.drain_events().iter().any(|e| matches!(e, Event::Resurrect { npc: 1, body: Some((10, 10, 0, _)) }));
+        (revived, vm.party_list().contains(&1))
+    };
+    assert_eq!(cast(true), (true, true));
+    assert_eq!(cast(false), (false, true));
+}
+
+/// Trinsic 的治療師找得到地上的屍體，收了錢就把同伴救回來。
+#[test]
+fn healer_resurrects_a_companion() {
+    use rexult_data::bodies::body_of;
+    use rexult_data::game::GameKind;
+    use rexult_data::vm::{Event, Stop, Vm, WorldObj, FLAG_DEAD, FLAG_IN_PARTY};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    let (shape, frame) = body_of(GameKind::BlackGate, vm.npcs[1].shape as u16).unwrap();
+    vm.npcs[1].flags |= (1 << FLAG_IN_PARTY) | (1 << FLAG_DEAD);
+    vm.npcs[0].pos = (10, 10, 0);
+    vm.inv = vec![(644, 0, 900, 0)];
+    vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (11, 10, 0), removed: false, created: false, placed: false }]);
+    vm.start_conversation(17).unwrap();
+    let mut asked = false;
+    let mut revived = false;
+    for _ in 0..60 {
+        match vm.run() {
+            Stop::Choice => {
+                let a = vm.answers().to_vec();
+                let pick = |w: &str| a.iter().position(|x| x == w);
+                let i = if revived {
+                    pick("bye")
+                } else if !asked && pick("resurrect").is_some() {
+                    asked = true;
+                    pick("resurrect")
+                } else {
+                    pick("services").or_else(|| pick("Yes"))
+                };
+                vm.choose(i.unwrap()).unwrap();
+            }
+            Stop::Click => {}
+            _ => break,
+        }
+        revived |= vm.drain_events().iter().any(|e| matches!(e, Event::Resurrect { npc: 1, body: Some((11, 10, 0, _)) }));
+    }
+    assert!(revived);
+    assert_eq!(vm.party_list(), vec![1]);
+}
+
+/// 聖者和隊友一樣：歸零先昏迷，低於 −力量/3 才會死。
+#[test]
+fn avatar_faints_before_dying() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let a = &mut m.npcs[0];
+    a.props[0] = 18;
+    a.props[3] = 0;
+    assert!(a.knocked_out() && !a.is_dying());
+    a.props[3] = -7;
+    assert!(a.is_dying());
+}
+
+/// 黑門的死亡 usecode：先復活附近的同伴、排定下一段；下一段把整隊搬到治療所，還沒離開 Trinsic 就重新開始。
+#[test]
+fn black_gate_avatar_death() {
+    use rexult_data::bodies::body_of;
+    use rexult_data::game::GameKind;
+    use rexult_data::script::Cell;
+    use rexult_data::vm::{Event, Stop, Value, Vm, WorldObj, FLAG_DEAD, FLAG_IN_PARTY};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let run = |event: i64, left_trinsic: bool| {
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        let (shape, frame) = body_of(GameKind::BlackGate, vm.npcs[1].shape as u16).unwrap();
+        vm.npcs[1].flags |= (1 << FLAG_IN_PARTY) | (1 << FLAG_DEAD);
+        vm.npcs[0].pos = (900, 1100, 0);
+        vm.npcs[0].props[3] = -10;
+        vm.set_flag(0x57, left_trinsic);
+        vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (901, 1100, 0), removed: false, created: false, placed: false }]);
+        vm.start(0x60e, Value::Ptr(0), event, &[]).unwrap();
+        assert!(matches!(vm.run(), Stop::Done(_)));
+        (vm.drain_events(), vm.npcs[0].props[3], vm.npcs[0].props[0])
+    };
+    let (first, ..) = run(4, true);
+    assert!(first.iter().any(|e| matches!(e, Event::Resurrect { npc: 1, .. })));
+    assert!(first.iter().any(|e| matches!(e, Event::Script { ops, .. } if ops.windows(2).any(|w| w == [Cell::Int(0x55), Cell::Int(0x60e)]))));
+    let (second, hp, strength) = run(2, true);
+    assert!(second.iter().any(|e| matches!(e, Event::MoveParty { to: (836, 1733, 1) })));
+    assert_eq!(hp, strength);
+    assert!(run(2, false).0.contains(&Event::Restart));
+}
+
+/// 蛇島的死亡 usecode 把聖者搬到僧侶島。
+#[test]
+fn serpent_isle_avatar_death() {
+    use rexult_data::vm::{Event, Stop, Value, Vm};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.npcs[0].pos = (900, 1100, 0);
+    vm.npcs[0].props[3] = -10;
+    vm.load_objects(Vec::new());
+    vm.start(0x400, Value::Ptr(0), 7, &[]).unwrap();
+    let stop = vm.run();
+    assert!(matches!(stop, Stop::Done(_)), "{stop:?}");
+    assert!(vm.drain_events().contains(&Event::MoveNpc { npc: 0, to: (2407, 1147, 0) }), "{:?}", vm.unimplemented);
+    assert!(vm.npcs[0].props[3] > 0);
+    eprintln!("DIAG si death unimplemented {:?}", vm.unimplemented);
+}
+
+/// 敵人先打醒著的人；沒有別人時才打昏倒的聖者，打到重傷為止。
+#[test]
+fn foes_prefer_conscious_targets() {
+    use rexult_data::combat::{tick, Field};
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
+    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
+    m.npcs.truncate(1);
+    m.npcs[0].props[0] = 30;
+    m.npcs[0].props[3] = 0;
+    let foe = m.spawn_monster("敵".into(), 501, 0, (a.0 + 1, a.1, z), 2, &monsters[&501]);
+    let friend = m.spawn_monster("友".into(), 501, 0, (a.0 + 2, a.1, z), 1, &monsters[&501]);
+    for n in [foe, friend] {
+        m.npcs[n].props[0] = 40;
+        m.npcs[n].props[3] = 10_000;
+    }
+    let mut roll = |n: u32| n.saturating_sub(1).min(20);
+    for _ in 0..20 {
+        assert_eq!(tick(&mut m.npcs, &field, 0, &mut roll).hurt, 0);
+    }
+    assert!(m.npcs[friend].props[3] < 10_000);
+    m.npcs[friend].unused = true;
+    let hurt: i64 = (0..20).map(|_| tick(&mut m.npcs, &field, 0, &mut roll).hurt).sum();
+    assert!(hurt > 0);
+}
+
+/// `set_schedule_type` 讓 NPC 停在原地，到下一個有項目的時段才回到日程；存檔保留這個狀態。
+#[test]
+fn usecode_schedule_change_holds_until_next_entry() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::save::{SaveData, SavedPlace};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    m.place_npcs(Some(3));
+    let num = (1..m.npcs.len()).find(|&i| !m.npcs[i].unused && m.npcs[i].schedule.len() > 1 && m.npcs[i].schedule.len() < 8).unwrap();
+    let slots: Vec<u8> = m.npcs[num].schedule.iter().map(|e| e.slot).collect();
+    let free = (0..8u8).find(|s| !slots.contains(s)).unwrap();
+    m.npcs[num].set_activity(15, &|_, _| true);
+    m.request_paths(free);
+    assert!(m.npcs[num].held);
+    assert_eq!(m.npcs[num].action, Some(15));
+    m.request_paths(slots[0]);
+    assert!(!m.npcs[num].held);
+    assert!(m.npcs[num].path_goal.is_some());
+
+    let sd = SaveData {
+        npc_items: Some(Vec::new()),
+        inventory_tree: Some(Vec::new()),
+        worn: Some(Vec::new()),
+        weather: Some((0, 0)),
+        books: Some(Vec::new()),
+        name: Some("A".into()),
+        monsters: Some(Vec::new()),
+        npc_props: Some(Vec::new()),
+        npc_places: Some(vec![SavedPlace { num: 7, pos: (1, 2, 3), kind: 11, alignment: 2, held: true }]),
+        ..Default::default()
+    };
+    let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
+    assert_eq!(back.npc_places, sd.npc_places);
+}
+
+/// usecode 的淡出淡入與行程切換會變成事件。
+#[test]
+fn death_usecode_fades_and_changes_schedules() {
+    use rexult_data::vm::{Event, Value, Vm};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let run = |f: u32, ev: i64| {
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        vm.npcs[0].props[3] = -10;
+        vm.set_flag(0x57, true);
+        vm.load_objects(Vec::new());
+        vm.start(f, Value::Ptr(0), ev, &[]).unwrap();
+        vm.run();
+        vm.drain_events()
+    };
+    assert!(run(0x60e, 4).iter().any(|e| matches!(e, Event::Fade { out: true, .. })));
+    assert!(run(0x60e, 2).contains(&Event::Schedule { npc: 167, kind: 11 }));
+    assert!(run(0x610, 2).iter().any(|e| matches!(e, Event::Fade { out: false, .. })));
+    // 蛇島：死亡函式淡出，接續的 0x636 淡入。
+    let Ok(si) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    for (f, ev, want) in [(0x400, 7, true), (0x636, 2, false)] {
+        let mut vm = Vm::for_game(&si, None).unwrap();
+        vm.npcs[0].props[3] = -10;
+        vm.load_objects(Vec::new());
+        vm.start(f, Value::Ptr(0), ev, &[]).unwrap();
+        vm.run();
+        assert!(vm.drain_events().iter().any(|e| matches!(e, Event::Fade { out, .. } if *out == want)), "{f:#x}");
+    }
+}
+
+/// 點床：`nap_time`；睡覺 usecode 回復生命、淡出並快轉時間，之後排定醒來。
+#[test]
+fn bed_usecode_naps_heals_and_passes_time() {
+    use rexult_data::vm::{Event, Stop, Value, Vm, WorldObj};
+    for game in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let run = |f: u32, bed: bool| {
+            let mut vm = Vm::for_game(&g, None).unwrap();
+            vm.npcs[0].props[0] = 20;
+            vm.npcs[0].props[3] = 3;
+            vm.npcs[0].props[9] = 20; // 不餓才會回血
+            vm.load_objects(vec![WorldObj { shape: 1011, frame: 0, quality: 0, pos: (901, 1100, 0), removed: false, created: false, placed: false }]);
+            let item = if bed { Vm::obj_ref(0) } else { Value::Ptr(0) };
+            vm.start(f, item, 1, &[]).unwrap();
+            let stop = vm.run();
+            assert!(matches!(stop, Stop::Done(_)), "{game} {f:#x} {stop:?}");
+            (vm.drain_events(), vm.npcs[0].props[3])
+        };
+        let (bed, _) = run(1011, true);
+        assert!(bed.iter().any(|e| matches!(e, Event::Nap { shape: 1011, pos: (901, 1100, 0), .. })), "{game} {bed:?}");
+        let (sleep, hp) = run(0x622, false);
+        assert!(hp > 3, "{game} {hp}");
+        assert!(sleep.iter().any(|e| matches!(e, Event::Fade { out: true, .. })), "{game}");
+        assert!(sleep.iter().any(|e| matches!(e, Event::AdvanceTime { minutes } if *minutes >= 60)), "{game} {sleep:?}");
+        // 排定的後續呼叫（事件 2）：蛇島會再進 0x622 淡入，不能重睡一次；0x623 叫醒聖者。
+        let later = |f: u32| {
+            let mut vm = Vm::for_game(&g, None).unwrap();
+            vm.load_objects(Vec::new());
+            vm.start(f, Value::Ptr(0), 2, &[]).unwrap();
+            vm.run();
+            vm.drain_events()
+        };
+        if game == "serpentisle" {
+            let again = later(0x622);
+            assert!(again.iter().any(|e| matches!(e, Event::Fade { out: false, .. })), "{again:?}");
+            assert!(!again.iter().any(|e| matches!(e, Event::AdvanceTime { .. } | Event::Script { .. })), "{again:?}");
+        }
+        assert!(later(0x623).contains(&Event::Schedule { npc: 0, kind: 31 }), "{game}");
+    }
+}

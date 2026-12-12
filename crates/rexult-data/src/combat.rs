@@ -1,0 +1,218 @@
+//! 戰鬥中的 NPC 行為（照 Exult 的 `Combat_schedule`）：敵方追打聖者與友方，
+//! 善良陣營的怪物（例如聖者召喚來的）和戰鬥模式中的隊友反過來打敵方。
+//!
+//! 隊友生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
+
+use crate::monsters::{ranged_attack, WeaponShot};
+use crate::state::Npc;
+use crate::walk::Collision;
+use std::collections::{HashMap, HashSet};
+
+const DEAD: u64 = 1 << 4;
+const INVISIBLE: u64 = 1;
+const GOOD: u8 = 1;
+/// 只模擬聖者附近的戰鬥。
+const RANGE: i32 = 10;
+
+/// 戰鬥要用到的地形與武器資料。
+pub struct Field<'a> {
+    pub col: &'a Collision,
+    pub closed: &'a HashSet<(u16, u16)>,
+    pub shots: &'a HashMap<u16, WeaponShot>,
+    pub weapons: &'a HashMap<u16, u8>,
+    pub armor: &'a HashMap<u16, u8>,
+    pub ammo_family: &'a HashMap<u16, u16>,
+    /// 戰鬥模式：隊友會出手。
+    pub party_fights: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// 附近有敵人（播戰鬥音樂）。
+    pub engaged: bool,
+    /// 聖者這一輪受到的傷害（由呼叫端扣）。
+    pub hurt: i64,
+    /// 射出的彈道（起點 x, y、終點 x, y）。
+    pub bolts: Vec<(f32, f32, f32, f32)>,
+    /// 這一輪可以使用特殊能力的敵方。
+    pub casters: Vec<usize>,
+    /// 倒下的 NPC（聖者除外）；已標成死亡，掉落物由呼叫端處理。
+    pub fallen: Vec<usize>,
+    /// 這一輪忙著打鬥的隊友（不要拉回聖者身邊）。
+    pub busy: Vec<usize>,
+    /// 這一輪被打昏的隊友。
+    pub downed: Vec<usize>,
+}
+
+pub fn armor_of(table: &HashMap<u16, u8>, shapes: impl Iterator<Item = u16>) -> i64 {
+    shapes.filter_map(|s| table.get(&s)).map(|&a| a as i64).sum()
+}
+
+fn distance(a: (u16, u16), b: (u16, u16)) -> i32 {
+    (a.0 as i32 - b.0 as i32).abs().max((a.1 as i32 - b.1 as i32).abs())
+}
+
+fn alive(n: &Npc) -> bool {
+    !n.unused && n.shape != 0 && n.flags & DEAD == 0 && !n.scripted
+}
+
+fn hostile(n: &Npc) -> bool {
+    alive(n) && !n.follow && n.alignment >= 2
+}
+
+/// 敵方會打的對象：善良陣營的怪物與沒昏倒的隊友。其他善良 NPC（居民）不算。
+fn friendly(n: &Npc) -> bool {
+    alive(n) && if n.follow { !n.knocked_out() } else { n.monster && n.alignment == GOOD }
+}
+
+/// 戰鬥模式下聖者要打誰：原本指定的對象還在就繼續（可以是任何人），
+/// 否則挑附近看得見的最近敵人。
+pub fn avatar_target(npcs: &[Npc], current: Option<usize>) -> Option<usize> {
+    let a = npcs.first()?;
+    let near = |n: &Npc| distance(n.cur, a.cur) <= RANGE && (n.tz as i32 - a.tz as i32).abs() <= 3;
+    let chosen = current.filter(|&i| i != 0 && npcs.get(i).is_some_and(|n| alive(n) && !n.follow && n.flags & INVISIBLE == 0 && near(n)));
+    chosen.or_else(|| npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n) && n.flags & INVISIBLE == 0 && near(n)).min_by_key(|(_, n)| distance(n.cur, a.cur)).map(|(i, _)| i))
+}
+
+/// 每 250ms 一輪。`npcs[0]` 是聖者；`avatar_armor` 是聖者穿戴的防禦值；`roll(n)` 回傳 `0..n`。
+pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Outcome {
+    let mut out = Outcome::default();
+    let Some(a) = npcs.first() else { return out };
+    let (apos, az) = (a.cur, a.tz);
+    for i in 1..npcs.len() {
+        let Some(n) = npcs.get(i) else { continue };
+        let foe = hostile(n);
+        if !foe && (!friendly(n) || (n.follow && !field.party_fights)) {
+            continue;
+        }
+        let (pos, z) = (n.cur, n.tz);
+        let d_avatar = distance(pos, apos);
+        if d_avatar > RANGE || (z as i32 - az as i32).abs() > 3 {
+            continue;
+        }
+        // 挑最近的對手：敵方打聖者或友方生物，友方生物打看得見的敵方。
+        let nearest = npcs
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|&(j, t)| j != i && (t.tz as i32 - z as i32).abs() <= 3 && if foe { friendly(t) } else { hostile(t) && t.flags & INVISIBLE == 0 && distance(t.cur, apos) <= RANGE })
+            .map(|(j, t)| (distance(pos, t.cur), j))
+            .min();
+        let avatar_up = npcs.first().is_some_and(|a| !a.knocked_out());
+        let target = match nearest {
+            Some((d, j)) if !foe || d < d_avatar || !avatar_up => Some(j),
+            _ if foe && avatar_up => Some(0),
+            // 沒有醒著的對手了，才打昏倒的（Exult 同樣如此），重傷到一定程度就會死。
+            _ if foe => Some(
+                npcs.iter().enumerate().skip(1).filter(|&(j, t)| j != i && alive(t) && t.knocked_out() && (t.tz as i32 - z as i32).abs() <= 3).map(|(j, t)| (distance(pos, t.cur), j)).min().filter(|&(d, _)| d < d_avatar).map_or(0, |(_, j)| j),
+            ),
+            _ => None,
+        };
+        let Some(n) = npcs.get_mut(i) else { continue };
+        let Some(t) = target else {
+            // 附近沒有敵人：召喚物原地待著，隊友照常跟隨。
+            if !n.follow {
+                n.path.clear();
+                n.path_goal = None;
+            }
+            continue;
+        };
+        n.action = None;
+        out.engaged |= foe;
+        // 重傷的怪物逃跑：挑一個離聖者最遠的相鄰可走格。
+        if foe && n.monster && n.props[3] * 4 < n.props[0] && n.props[0] > 4 {
+            let mut best: Option<(i32, (u16, u16))> = None;
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (x, y) = (pos.0 as i32 + dx, pos.1 as i32 + dy);
+                if x < 0 || y < 0 || field.col.lift_at(x, y, z as i32, 3).is_none() {
+                    continue;
+                }
+                let to = (x as u16, y as u16);
+                let away = distance(to, apos);
+                if away > d_avatar && best.is_none_or(|b| away > b.0) {
+                    best = Some((away, to));
+                }
+            }
+            n.path.clear();
+            n.path_goal = None;
+            if let Some((_, to)) = best {
+                n.path = vec![to];
+            }
+            continue;
+        }
+        if foe {
+            out.casters.push(i);
+        } else if n.follow {
+            out.busy.push(i);
+        }
+        let Some(victim) = npcs.get(t) else { continue };
+        let (tpos, tz) = (victim.cur, victim.tz);
+        let prot = match t {
+            0 => avatar_armor,
+            _ if victim.monster => victim.props[6],
+            _ => armor_of(field.armor, victim.items.iter().map(|i| i.shape)),
+        };
+        let d = distance(pos, tpos);
+        let Some(n) = npcs.get_mut(i) else { continue };
+        let strength = n.props[0];
+        // 隊友算上身上最好的武器。
+        let wielded = if n.follow { n.items.iter().filter_map(|it| field.weapons.get(&it.shape)).map(|&w| w as i64).max().unwrap_or(0) } else { 0 };
+        // 射得到（射程內、中間沒有牆）就站定了射。
+        let shot = (d > 1)
+            .then(|| ranged_attack(n.monster.then_some(n.shape), &n.items, field.shots, field.weapons, field.ammo_family))
+            .flatten()
+            .filter(|s| {
+                d <= (s.range as i32).min(RANGE)
+                    && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
+            });
+        let mut damage = 0;
+        if d <= 1 && (tz as i32 - z as i32).abs() <= 3 {
+            n.path.clear();
+            n.path_goal = None;
+            if roll(100) < 25 {
+                damage = (1 + roll(100) as i64 % (strength / 4).max(2) + n.props[4] / 4 + wielded / 2 - prot / 2).max(1);
+            }
+        } else if let Some(shot) = shot {
+            n.path.clear();
+            n.path_goal = None;
+            // 每秒 4 次判定：8% 約每 3 秒射一發（近戰的 25% 用在遠處會瞬間打倒聖者）。
+            if roll(100) < 8 {
+                let weapon = field.weapons.get(&shot.weapon).copied().unwrap_or(1) as i64;
+                damage = (weapon + roll(100) as i64 % (strength / 4).max(2) - prot / 2).max(1);
+                out.bolts.push((pos.0 as f32, pos.1 as f32, tpos.0 as f32, tpos.1 as f32));
+                if let Some(item) = shot.ammo.and_then(|k| n.items.get_mut(k).map(|it| (k, it))) {
+                    let (k, it) = item;
+                    if it.quantity > 1 {
+                        it.quantity -= 1;
+                    } else {
+                        n.items.remove(k);
+                    }
+                }
+            }
+        } else if n.path.is_empty() || n.path_goal.is_none_or(|g| distance(g, tpos) > 1) {
+            if let Some(mut p) = field.col.find_path(pos, tpos, z as i32, 5_000) {
+                p.reverse();
+                p.remove(0);
+                n.path_goal = p.first().copied();
+                n.path = p;
+            }
+        }
+        if damage == 0 {
+            continue;
+        }
+        if t == 0 {
+            out.hurt += damage;
+        } else if let Some(v) = npcs.get_mut(t) {
+            let before = v.props[3];
+            v.props[3] -= damage;
+            if v.is_dying() {
+                v.flags |= DEAD;
+                v.unused = true;
+                out.fallen.push(t);
+            } else if v.follow && before > 0 && v.props[3] <= 0 {
+                out.downed.push(t);
+            }
+        }
+    }
+    out
+}

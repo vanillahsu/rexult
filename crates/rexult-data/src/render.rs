@@ -1,0 +1,411 @@
+//! 世界地圖渲染：地形（平面圖磚）→ 物件（依 Exult 的 3D 相依規則排序後由後往前畫）。
+//!
+//! 螢幕座標：物件錨點 = `(tx*8 + 7 - 4*lift, ty*8 + 7 - 4*lift)`，影格以錨點為基準貼上，
+//! 因此高度（lift）會讓物件往左上偏移，形成原作的斜 45° 視覺。
+
+use crate::map::{FixedObject, ShapeInfos, WorldMap, TILES_PER_SIDE};
+use crate::palette::Palette;
+use crate::shape::{parse_shape, Frame, TRANSPARENT};
+use crate::{flex::Flex, font::Canvas};
+use std::collections::HashMap;
+
+pub struct MapRenderer {
+    shapes: Vec<Vec<Frame>>,
+    pub infos: ShapeInfos,
+    pub palette: Palette,
+    xforms: Vec<[u8; 256]>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    /// 左上角 tile 座標與大小（tile 數）。
+    pub tx: i32,
+    pub ty: i32,
+    pub w: i32,
+    pub h: i32,
+    /// 只畫 lift 小於此值的物件（用來隱藏屋頂；255 = 全部）。
+    pub lift_cutoff: u8,
+    /// 顯示的物件層（[`ObjKind::bit`] 的位元遮罩；[`crate::map::ALL_LAYERS`] 為全部）。
+    pub layers: u8,
+}
+
+#[derive(Clone, Copy)]
+struct Placed {
+    obj: FixedObject,
+    /// 螢幕矩形（世界像素座標）。
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    // 排序用的 tile 範圍。
+    xleft: i32,
+    xright: i32,
+    yfar: i32,
+    ynear: i32,
+    zbot: i32,
+    ztop: i32,
+    zs: i32,
+    occludes: bool,
+}
+
+fn cmp_ranges(f1: i32, t1: i32, f2: i32, t2: i32) -> (i32, bool) {
+    if t1 < f2 {
+        (-1, false)
+    } else if t2 < f1 {
+        (1, false)
+    } else if f1 < f2 {
+        (-1, true)
+    } else if f1 > f2 {
+        (1, true)
+    } else if t1 < t2 {
+        (1, true)
+    } else if t1 > t2 {
+        (-1, true)
+    } else {
+        (0, true)
+    }
+}
+
+/// 對應 Exult `Game_object::compare`：1 = a 應晚於 b 繪製，-1 = 較早，0 = 無所謂。
+fn compare(a: &Placed, b: &Placed) -> i32 {
+    if a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0 {
+        return 0;
+    }
+    let (xcmp, xover) = cmp_ranges(a.xleft, a.xright, b.xleft, b.xright);
+    let (ycmp, yover) = cmp_ranges(a.yfar, a.ynear, b.yfar, b.ynear);
+    let (zcmp, zover) = cmp_ranges(a.zbot, a.ztop, b.zbot, b.ztop);
+    if xcmp == 0 && ycmp == 0 && zcmp == 0 {
+        let (aw, ah, bw, bh) = (a.x1 - a.x0, a.y1 - a.y0, b.x1 - b.x0, b.y1 - b.y0);
+        return if aw < bw && ah < bh { -1 } else if aw > bw && ah > bh { 1 } else { 0 };
+    }
+    if xover && yover && zover {
+        if a.zs == 0 {
+            return if b.zs == 0 { 0 } else { -1 };
+        } else if b.zs == 0 {
+            return 1;
+        }
+        if a.obj.tz == b.obj.tz && a.zs - b.zs > 1 {
+            return 1;
+        }
+    }
+    if xcmp >= 0 && ycmp >= 0 && zcmp >= 0 {
+        return 1;
+    }
+    if xcmp <= 0 && ycmp <= 0 && zcmp <= 0 {
+        return -1;
+    }
+    if yover {
+        if xover {
+            return zcmp;
+        } else if zover {
+            return xcmp;
+        } else if zcmp == 0 || xcmp == zcmp {
+            return xcmp;
+        } else if a.ztop / 5 < b.zbot / 5 && b.occludes {
+            return -1;
+        } else if b.ztop / 5 < a.zbot / 5 && a.occludes {
+            return 1;
+        }
+        return 0;
+    } else if xover {
+        if zover || zcmp == 0 {
+            return ycmp;
+        }
+        return if ycmp == zcmp { ycmp } else { 0 };
+    }
+    if xcmp == -1 {
+        if ycmp == -1 {
+            return if zover || zcmp <= 0 { -1 } else { 0 };
+        }
+    } else if ycmp == 1 {
+        if zover || zcmp >= 0 {
+            return 1;
+        } else if a.ztop / 5 < b.zbot / 5 {
+            return -1;
+        }
+        return 0;
+    }
+    0
+}
+
+impl MapRenderer {
+    pub fn new(shapes_vga: &Flex, infos: ShapeInfos, palette: Palette) -> Self {
+        let shapes = (0..shapes_vga.len().min(1024))
+            .map(|i| {
+                let mut v: Vec<Frame> = shapes_vga.get(i).and_then(|r| parse_shape(r).ok()).unwrap_or_default();
+                // 影格編號的 bit 5 = 把 (編號 & 31) 的影格沿 NW–SE 對角線反射（Exult 的作法）。
+                // 角色只存了南北兩組，西、東朝向就靠這個反射補出來。
+                if i >= 0x96 && !v.is_empty() && v.len() <= 32 {
+                    v.resize(32, Frame { width: 0, height: 0, xleft: 0, yabove: 0, pixels: vec![], flat: false });
+                    let refl: Vec<Frame> = v.iter().map(transpose).collect();
+                    v.extend(refl);
+                }
+                v
+            })
+            .collect();
+        Self { shapes, infos, palette, xforms: Vec::new() }
+    }
+
+    /// 載入半透明混色表（`XFORM.TBL`：每筆 256 bytes，把底下的顏色索引換成混色後的索引）。
+    pub fn set_xforms(&mut self, xform_tbl: &Flex) {
+        self.xforms = (0..xform_tbl.len().min(64)).filter_map(|i| xform_tbl.get(i).and_then(|r| r.try_into().ok())).collect();
+    }
+
+    /// 半透明 shape 裡要混色的像素值：回傳它用的混色表。
+    fn xform_of(&self, shape: u16, pixel: u16) -> Option<&[u8; 256]> {
+        let k = 0xfeu16.checked_sub(pixel)? as usize;
+        self.xforms.get(k).filter(|_| self.infos.get(shape).translucent)
+    }
+
+    /// 該 shape 是否有可畫的（非空）影格。
+    pub fn has_frame(&self, shape: u16, frame: u8) -> bool {
+        self.frame(shape, frame).is_some_and(|f| !f.is_empty())
+    }
+
+    /// 物件在世界像素座標裡的外框 `(x0, y0, x1, y1)`（用來做滑鼠點選）。
+    pub fn object_bounds(&self, o: &FixedObject) -> Option<(i32, i32, i32, i32)> {
+        self.place(*o).map(|p| (p.x0, p.y0, p.x1, p.y1))
+    }
+
+    /// 世界像素 `(wx, wy)` 是否落在物件的不透明像素上（滑鼠點選用）。
+    pub fn object_hit(&self, o: &FixedObject, wx: i32, wy: i32) -> bool {
+        let Some(f) = self.frame(o.shape, o.frame) else { return false };
+        let lft = 4 * o.tz as i32;
+        let (x, y) = (wx - (o.tx as i32 * 8 + 7 - lft - f.xleft), wy - (o.ty as i32 * 8 + 7 - lft - f.yabove));
+        x >= 0 && y >= 0 && (x as u32) < f.width && (y as u32) < f.height && f.pixels.get(y as usize * f.width as usize + x as usize).is_some_and(|&p| p != TRANSPARENT && self.xform_of(o.shape, p).is_none())
+    }
+
+    fn frame(&self, shape: u16, frame: u8) -> Option<&Frame> {
+        let f = self.shapes.get(shape as usize)?;
+        // 平面圖磚只用低 5 位元當影格編號。
+        let idx = if shape < 0x96 { (frame & 31) as usize } else { frame as usize };
+        f.get(idx)
+    }
+
+    /// 地形格要畫的平面圖磚。
+    ///
+    /// 與 Exult 相同：地形資料裡的 RLE（非平面）shape 不會被當成地形畫出，
+    /// 改用同 chunk 內鄰近的平面圖磚填底（略過循環調色的 void 圖磚 12:0），
+    /// 找不到鄰居時取 chunk 內第一個平面圖磚。
+    fn terrain_flat(&self, map: &WorldMap, tx: usize, ty: usize) -> Option<&Frame> {
+        let flat_at = |x: usize, y: usize| -> Option<&Frame> {
+            let t = map.tile(x, y)?;
+            self.frame(t.shape, t.frame).filter(|f| f.flat)
+        };
+        if let Some(f) = flat_at(tx, ty) {
+            return Some(f);
+        }
+        // 與 Exult 一樣只在目前這格是 RLE shape 時才找替代（空 shape 不補）。
+        let t = map.tile(tx, ty)?;
+        if !self.frame(t.shape, t.frame).is_some_and(|f| !f.flat) {
+            return None;
+        }
+        let (cx, cy) = (tx / 16 * 16, ty / 16 * 16);
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let (x, y) = (tx as i32 + dx, ty as i32 + dy);
+                if x < cx as i32 || x >= cx as i32 + 16 || y < cy as i32 || y >= cy as i32 + 16 {
+                    continue;
+                }
+                let Some(n) = map.tile(x as usize, y as usize) else { continue };
+                if n.shape == 12 && n.frame == 0 {
+                    continue;
+                }
+                if let Some(f) = flat_at(x as usize, y as usize) {
+                    return Some(f);
+                }
+            }
+        }
+        (0..256).find_map(|i| flat_at(cx + i % 16, cy + i / 16))
+    }
+
+    fn place(&self, o: FixedObject) -> Option<Placed> {
+        let f = self.frame(o.shape, o.frame)?;
+        let lft = 4 * o.tz as i32;
+        let (ax, ay) = (o.tx as i32 * 8 + 7 - lft, o.ty as i32 * 8 + 7 - lft);
+        let (x0, y0) = (ax - f.xleft, ay - f.yabove);
+        let (xs, ys, zs) = self.infos.dims(o.shape, o.frame);
+        let (tx, ty, tz) = (o.tx as i32, o.ty as i32, o.tz as i32);
+        Some(Placed {
+            obj: o,
+            x0,
+            y0,
+            x1: x0 + f.width as i32,
+            y1: y0 + f.height as i32,
+            xleft: tx - xs + 1,
+            xright: tx,
+            yfar: ty - ys + 1,
+            ynear: ty,
+            zbot: if zs == 0 { tz - 1 } else { tz },
+            ztop: tz + zs - 1,
+            zs,
+            occludes: self.infos.get(o.shape).occludes,
+        })
+    }
+
+    /// `under` 是目前畫面的調色盤索引（[`TRANSPARENT`] = 還沒畫過）。
+    fn blit(&self, under: &mut [u16], (w, h): (u32, u32), shape: u16, f: &Frame, x0: i32, y0: i32) {
+        for (i, &p) in f.pixels.iter().enumerate() {
+            if p == TRANSPARENT {
+                continue;
+            }
+            let (x, y) = (x0 + (i as u32 % f.width) as i32, y0 + (i as u32 / f.width) as i32);
+            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+                continue;
+            }
+            let at = (y as u32 * w + x as u32) as usize;
+            match self.xform_of(shape, p) {
+                Some(t) if under[at] != TRANSPARENT => under[at] = t[under[at] as usize] as u16,
+                Some(_) => {}
+                None => under[at] = p,
+            }
+        }
+    }
+
+    /// 渲染 `view` 範圍；回傳 `view.w*8 × view.h*8` 像素。
+    pub fn render(&self, map: &WorldMap, view: View) -> Canvas {
+        let (w, h) = ((view.w * 8).max(1) as u32, (view.h * 8).max(1) as u32);
+        let mut under = vec![TRANSPARENT; (w * h) as usize];
+        let (ox, oy) = (view.tx * 8, view.ty * 8);
+
+        // 1. 地形。
+        let terrain_on = view.layers & crate::map::TERRAIN_LAYER != 0;
+        for ty in view.ty.max(0)..(view.ty + view.h).min(TILES_PER_SIDE as i32) {
+            if !terrain_on {
+                break;
+            }
+            for tx in view.tx.max(0)..(view.tx + view.w).min(TILES_PER_SIDE as i32) {
+                if let Some(f) = self.terrain_flat(map, tx as usize, ty as usize) {
+                    let shape = map.tile(tx as usize, ty as usize).map_or(0, |t| t.shape);
+                    self.blit(&mut under, (w, h), shape, f, tx * 8 - ox, ty * 8 - oy);
+                }
+            }
+        }
+
+        // 2. 收集可能進入畫面的物件（chunk 範圍外擴 3 個 chunk 以涵蓋高物件與 lift 位移）。
+        let (cx0, cx1) = (((view.tx / 16) - 3).max(0), ((view.tx + view.w) / 16 + 3).min(191));
+        let (cy0, cy1) = (((view.ty / 16) - 3).max(0), ((view.ty + view.h) / 16 + 3).min(191));
+        let mut objs: Vec<Placed> = Vec::new();
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                for &o in &map.objects[cy as usize * 192 + cx as usize] {
+                    if o.tz >= view.lift_cutoff || o.kind.bit() & view.layers == 0 {
+                        continue;
+                    }
+                    if let Some(p) = self.place(o) {
+                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 {
+                            objs.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        objs.sort_by_key(|p| (p.obj.ty, p.obj.tx, p.obj.tz));
+
+        // 3. 相依關係：以 64px 格子做空間分桶，只比較螢幕上重疊的物件。
+        const CELL: i32 = 64;
+        let mut buckets: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (i, p) in objs.iter().enumerate() {
+            for cy in p.y0.div_euclid(CELL)..=(p.y1 - 1).div_euclid(CELL) {
+                for cx in p.x0.div_euclid(CELL)..=(p.x1 - 1).div_euclid(CELL) {
+                    buckets.entry((cx, cy)).or_default().push(i);
+                }
+            }
+        }
+        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); objs.len()];
+        let mut seen = vec![usize::MAX; objs.len()];
+        for i in 0..objs.len() {
+            let p = &objs[i];
+            for cy in p.y0.div_euclid(CELL)..=(p.y1 - 1).div_euclid(CELL) {
+                for cx in p.x0.div_euclid(CELL)..=(p.x1 - 1).div_euclid(CELL) {
+                    for &j in &buckets[&(cx, cy)] {
+                        if j <= i || seen[j] == i {
+                            continue;
+                        }
+                        seen[j] = i;
+                        match compare(&objs[i], &objs[j]) {
+                            1 => deps[i].push(j),
+                            -1 => deps[j].push(i),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. 先畫相依物件再畫自己（迭代 DFS；state 0=未訪、1=展開中、2=已畫）。
+        let mut state = vec![0u8; objs.len()];
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for start in 0..objs.len() {
+            if state[start] != 0 {
+                continue;
+            }
+            state[start] = 1;
+            stack.push((start, 0));
+            while let Some(&mut (i, ref mut next)) = stack.last_mut() {
+                if let Some(&d) = deps[i].get(*next) {
+                    *next += 1;
+                    if state[d] == 0 {
+                        state[d] = 1;
+                        stack.push((d, 0));
+                    }
+                } else {
+                    stack.pop();
+                    state[i] = 2;
+                    let o = objs[i].obj;
+                    if let Some(f) = self.frame(o.shape, o.frame) {
+                        let lft = 4 * o.tz as i32;
+                        self.blit(&mut under, (w, h), o.shape, f, o.tx as i32 * 8 + 7 - lft - f.xleft - ox, o.ty as i32 * 8 + 7 - lft - f.yabove - oy);
+                    }
+                }
+            }
+        }
+        let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
+        for (px, &p) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(&under) {
+            if p != TRANSPARENT {
+                let [r, g, b] = self.palette.rgb(p as u8);
+                *px = [r, g, b, 255];
+            }
+        }
+        canvas
+    }
+
+    /// 全圖縮圖：每個 tile 1 像素（取該圖磚的平均色），用來找座標。
+    pub fn overview(&self, map: &WorldMap) -> Canvas {
+        let n = TILES_PER_SIDE as u32;
+        let mut mean: HashMap<(u16, u8), [u8; 3]> = HashMap::new();
+        let mut canvas = Canvas { width: n, height: n, rgba: vec![255; (n * n * 4) as usize] };
+        for ty in 0..TILES_PER_SIDE {
+            for tx in 0..TILES_PER_SIDE {
+                let Some(t) = map.tile(tx, ty) else { continue };
+                let c = *mean.entry((t.shape, t.frame)).or_insert_with(|| {
+                    let Some(f) = self.frame(t.shape, t.frame) else { return [0, 0, 0] };
+                    let (mut s, mut k) = ([0u32; 3], 0u32);
+                    for &p in f.pixels.iter().filter(|&&p| p != TRANSPARENT) {
+                        let rgb = self.palette.rgb(p as u8);
+                        (0..3).for_each(|i| s[i] += rgb[i] as u32);
+                        k += 1;
+                    }
+                    let k = k.max(1);
+                    [(s[0] / k) as u8, (s[1] / k) as u8, (s[2] / k) as u8]
+                });
+                canvas.rgba[(ty * TILES_PER_SIDE + tx) * 4..][..3].copy_from_slice(&c);
+            }
+        }
+        canvas
+    }
+}
+
+/// 沿 NW–SE 對角線反射影格（x、y 互換，錨點也互換）。
+fn transpose(f: &Frame) -> Frame {
+    let (w, h) = (f.width as usize, f.height as usize);
+    let mut pixels = vec![TRANSPARENT; w * h];
+    if f.pixels.len() == w * h {
+        for y in 0..h {
+            for x in 0..w {
+                pixels[x * h + y] = f.pixels[y * w + x];
+            }
+        }
+    }
+    Frame { width: f.height, height: f.width, xleft: f.yabove, yabove: f.xleft, pixels, flat: false }
+}

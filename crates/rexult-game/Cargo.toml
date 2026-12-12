@@ -1,0 +1,23 @@
+[package]
+name = "rexult-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rexult-game"
+path = "src/main.rs"
+
+[dependencies]
+rexult-data = { path = "../rexult-data" }
+rexult-ui = { path = "../rexult-ui" }
+rexult-audio = { version = "0.1.0", path = "../rexult-audio" }
+gpui-kit = "0.12"
+smallvec = "1"
+cpal = "0.15"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor"] }
+
+[lints]
+workspace = true

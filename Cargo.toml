@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/rexult-data", "crates/rexult-cli", "crates/rexult-app", "crates/rexult-audio", "crates/rexult-ui", "crates/rexult-game"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+# production code 不允許會 panic 的呼叫（測試例外，見 clippy.toml）。
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -1,0 +1,4206 @@
+//! 「遊戲」分頁：最小可玩迴圈——主角在世界裡用方向鍵走動（有碰撞）、鏡頭跟隨、NPC 依日程活動，
+//! 按空白鍵與附近的 NPC 對話（對話框用系統字型顯示繁體中文，可套用目前的譯文）。
+
+use rexult_ui::make_image;
+use rexult_ui::talk_view::{CloseTalk, TalkView};
+use gpui_kit::component::{button::*, h_flex, v_flex, ActiveTheme};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use rexult_data::flex::Flex;
+use rexult_data::game::GameDir;
+use rexult_data::map::{pick_key, ContainerKey, ShapeInfos, WorldMap};
+use rexult_data::items::{self, apply_lists, Extra, Synced, BOOK_SHAPE, can_put, contains_shape, flatten, is_hidden, lift_backpack, list_mut, node, split_unstackable, total_weight};
+use rexult_data::state::Item;
+use rexult_data::text::display_name;
+use rexult_data::spells;
+use rexult_data::combat::{self, armor_of};
+use gpui_kit::component::input::{Input, InputState};
+use rexult_data::game::GameKind;
+use rexult_data::names::{FrameNames, NameSources, MISC_BASE};
+use rexult_data::palette::Palette;
+use rexult_data::render::{MapRenderer, View};
+use rexult_data::walk::Collision;
+use rexult_data::state::{carried, stored_quality, units, KEY_SHAPE};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use crate::mouse::{self, Release, RightMouse};
+
+/// 每個計時點（250ms）前進的遊戲分鐘數：一個 3 小時時段約 45 秒。
+const MINUTES_PER_TICK: u32 = 1;
+/// 與 NPC 對話的最遠距離（tile）。
+const TALK_RANGE: i32 = 3;
+/// 清單 `r` 的第 `n` 件被拿走後，調整開著的袋子視窗。
+fn fix_open(open: &mut Vec<OpenCont>, r: &ContRef, n: usize) {
+    open.retain_mut(|o| {
+        if o.r.root != r.root {
+            return true;
+        }
+        match items::path_after_remove(&o.r.path, &r.path, n) {
+            Some(p) => {
+                o.r.path = p;
+                true
+            }
+            None => false,
+        }
+    });
+}
+
+/// 經驗值換算的等級（Exult 的 `get_level`）。
+fn level_of(exp: i64) -> i64 {
+    1 + ((exp.max(1) / 50).max(1) as f64).log2().floor() as i64
+}
+
+/// usecode 看得到的周圍物件：世界位置與交給 VM 的快照（兩者索引相同）。
+type SnapshotMap = Vec<(usize, usize, rexult_data::map::ObjKind)>;
+
+fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_data::vm::WorldObj>) {
+    let (cx0, cx1) = (((ix - 40) / 16).max(0), ((ix + 40) / 16).min(191));
+    let (cy0, cy1) = (((iy - 40) / 16).max(0), ((iy + 40) / 16).min(191));
+    let (mut map, mut base) = (Vec::new(), Vec::new());
+    for cy in cy0..=cy1 {
+        for cx in cx0..=cx1 {
+            let chunk = cy as usize * 192 + cx as usize;
+            let Some(list) = world.objects.get(chunk) else { continue };
+            for (j, o) in list.iter().enumerate() {
+                if o.kind == rexult_data::map::ObjKind::Npc || (o.tx as i32 - ix).abs() > 40 || (o.ty as i32 - iy).abs() > 40 {
+                    continue;
+                }
+                map.push((chunk, j, o.kind));
+                base.push(rexult_data::vm::WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+            }
+        }
+    }
+    (map, base)
+}
+
+/// 等著復活的 NPC 與指定的屍體（位置、外形）。
+type Revival = (usize, Option<(i64, i64, i64, u16)>);
+
+/// 聖者目前的攻擊距離，以及這一下要消耗的背包位置。
+struct Reach {
+    range: i32,
+    ammo: Option<usize>,
+    thrown: Option<usize>,
+}
+
+/// 把隨身物品放到地上；袋子的內容物跟著變成世界容器的內容。
+fn place_on_ground(map: &mut WorldMap, infos: &ShapeInfos, it: Item, tx: u16, ty: u16, tz: u8) {
+    use rexult_data::map::{FixedObject, ObjKind};
+    let (shape, frame, q) = (it.shape, it.frame, it.quantity);
+    if is_hidden(shape) {
+        return;
+    }
+    let stack = infos.get(shape).class == 3;
+    let quality = if stack { q.min(127) as u8 } else if shape == KEY_SHAPE { q.min(255) as u8 } else { it.quality };
+    let ci = (ty as usize / 16) * 192 + tx as usize / 16;
+    for _ in 0..(if stack { 1 } else { units(shape, q).max(1) }) {
+        map.objects[ci].push(FixedObject { kind: ObjKind::Loose, tx, ty, tz, shape, frame, quality });
+    }
+    if let Some(c) = it.circles {
+        map.books.insert((tx, ty, tz, shape), c);
+    }
+    if !it.children.is_empty() {
+        map.contents.entry((tx, ty, tz, shape)).or_default().extend(it.children);
+    }
+}
+
+/// 沿路徑走時每步的預設間隔。
+const PATH_STEP_MS: u64 = 110;
+
+/// 由主角指向滑鼠的 8 方向（`dy` 向上為正）：0 北，順時針到 7 西北。
+fn direction(dx: f32, dy: f32) -> usize {
+    if dx == 0.0 {
+        return if dy > 0.0 { 0 } else { 4 };
+    }
+    let t = dy / dx;
+    match (t >= 0.0, dx >= 0.0) {
+        (true, true) => if t <= 0.414 { 2 } else if t <= 2.414 { 1 } else { 0 },
+        (true, false) => if t <= 0.414 { 6 } else if t <= 2.414 { 5 } else { 4 },
+        (false, true) => if t >= -0.414 { 2 } else if t >= -2.414 { 3 } else { 4 },
+        (false, false) => if t >= -0.414 { 6 } else if t >= -2.414 { 7 } else { 0 },
+    }
+}
+
+mod autofight;
+mod death;
+mod fade;
+mod sleep;
+mod monsters;
+mod scripts;
+
+pub(crate) struct Loaded {
+    pub(crate) map: WorldMap,
+    pub(crate) renderer: MapRenderer,
+    pub(crate) col: Arc<Collision>,
+    pub(crate) infos: ShapeInfos,
+    /// 每個 shape 的重量（`WGTVOL.DAT`；0 = 拿不動）。
+    weights: Vec<u8>,
+    /// 每個 shape 的體積（`WGTVOL.DAT`）；容器的體積就是容量上限。
+    volumes: Vec<u8>,
+    /// `TEXT.FLX` 的雜項名稱（依外觀區分的物品名稱）。
+    misc_names: Vec<String>,
+    frame_names: FrameNames,
+    /// 物品名稱（`TEXT.FLX` 前 0x400 筆，索引即 shape 編號）。
+    names: Vec<String>,
+    monsters: std::collections::HashMap<u16, rexult_data::monsters::MonsterInfo>,
+    weapons: std::collections::HashMap<u16, u8>,
+    armor: std::collections::HashMap<u16, u8>,
+    shots: std::collections::HashMap<u16, rexult_data::monsters::WeaponShot>,
+    ammo_family: std::collections::HashMap<u16, u16>,
+    equip: Vec<Vec<rexult_data::monsters::Gear>>,
+    /// shape → 可裝備的欄位（`READY.DAT`）。
+    ready: std::collections::HashMap<u16, u8>,
+    /// 怪物以外（`npc.dat`）的 NPC 數；之後的編號都是怪物。
+    base_npcs: usize,
+}
+
+gpui::actions!(rexult, [Quit]);
+
+/// 沒有原版主角 gump 圖時（蛇島用紙娃娃，圖不在資料檔裡）改畫的素色面板。
+const PANEL: u16 = u16::MAX;
+/// 蛇島的紙娃娃底圖（`PAPERDOL.VGA` #123）。
+const PAPERDOLL: u16 = u16::MAX - 1;
+
+/// 一份物品清單的根：主角背包、某位 NPC 身上、某個世界容器。
+#[derive(Clone, PartialEq)]
+enum Root {
+    Inv,
+    Npc(usize),
+    World(ContainerKey),
+}
+
+/// 指到一份清單：`path` 是從根往下依序打開的袋子。
+#[derive(Clone, PartialEq)]
+struct ContRef {
+    root: Root,
+    path: Vec<usize>,
+}
+
+impl ContRef {
+    fn top(root: Root) -> Self {
+        Self { root, path: Vec::new() }
+    }
+
+    /// 第 `n` 件（袋子）的內容清單。
+    fn child(&self, n: usize) -> Self {
+        let mut c = self.clone();
+        c.path.push(n);
+        c
+    }
+}
+
+/// 浮在物件上的名稱（Exult 單擊物品時的 `Text_effect`），約兩秒後消失。
+struct Label {
+    text: String,
+    at: LabelAt,
+    age: u8,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LabelAt {
+    /// 世界像素座標（物件外框左上角）。
+    World(i32, i32),
+    /// 跟著會走動的 NPC。
+    Npc(usize),
+    /// 畫面座標（gump 裡的物品）。
+    Gump(i32, i32),
+}
+
+const LABEL_TICKS: u8 = 8;
+
+/// 畫面上的一個 gump 視窗（用來記位置與上下順序）。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Win {
+    Actor,
+    Pack,
+    Npc,
+    NpcPack,
+    Stats,
+    Spells,
+    Cont(u32),
+}
+
+impl Win {
+    fn num(self) -> usize {
+        match self {
+            Win::Actor => 0,
+            Win::Pack => 1,
+            Win::Npc => 2,
+            Win::NpcPack => 3,
+            Win::Stats => 4,
+            Win::Spells => 5,
+            Win::Cont(n) => 6 + n as usize,
+        }
+    }
+}
+
+/// 一個開著的容器視窗。
+struct OpenCont {
+    id: u32,
+    r: ContRef,
+}
+
+/// 拖拉的來源：某份清單的第 n 件，或世界上某個物件（chunk, 索引）。
+#[derive(Clone)]
+enum DragSrc {
+    Item(ContRef, usize),
+    World(usize, usize),
+}
+
+/// 執行 usecode 前交給 VM 的攤平清單各筆原本的位置。
+struct Pushed {
+    inv: Vec<Vec<usize>>,
+    npcs: Vec<(usize, Vec<Vec<usize>>)>,
+    conts: std::collections::HashMap<usize, Vec<Vec<usize>>>,
+    /// 交給 VM 的法術書內容；回來沒變就不寫回。
+    book: [u8; 9],
+}
+
+struct Drag {
+    src: DragSrc,
+    shape: u16,
+    frame: u8,
+    start: Point<Pixels>,
+    pos: Point<Pixels>,
+    active: bool,
+}
+
+/// 物件 usecode 的快照：`map[k]` = 快照第 k 個物件在世界裡的（chunk 索引, 位置, 種類）。
+/// 執行 usecode 時的 `item` 是什麼。
+#[derive(Clone, Copy)]
+enum Caller {
+    /// 沒有對應世界物件的（蛋）。
+    Egg,
+    Npc(usize),
+    Object(usize, usize),
+}
+
+struct ObjSession {
+    /// 背包物品的 usecode：（物品在背包裡的路徑, 在快照中的索引）；結束後依 VM 裡的狀態更新背包。
+    inv: Option<(Vec<usize>, usize)>,
+    inv_item: Option<(u16, u8, u16)>,
+    map: Vec<(usize, usize, rexult_data::map::ObjKind)>,
+    base: Vec<rexult_data::vm::WorldObj>,
+}
+
+pub struct GameView {
+    data: Result<Loaded, String>,
+    focus: FocusHandle,
+    image: Option<Arc<RenderImage>>,
+    /// 遊戲時鐘（分鐘，0..1440）；從早上 9 點開始。
+    clock: u32,
+    slot: u8,
+    talk: Entity<TalkView>,
+    talking: bool,
+    /// 遊戲畫面的大小（螢幕像素）與放大倍率；依視窗大小調整（全螢幕時放大）。
+    view_w: f32,
+    view_h: f32,
+    scale: u32,
+    /// 原版風格的 gump 圖（GUMPS.VGA）與物品圖（SHAPES.VGA）及其快取。
+    gump_art: GumpArt,
+    /// 原版游標（`POINTERS.SHP`）與滑鼠目前位置（離開視窗時為 `None`）。
+    cursor_art: CursorArt,
+    cursor_pos: Option<Point<Pixels>>,
+    status: SharedString,
+    dirty: bool,
+    /// 遊戲畫面（圖像區）在視窗中的範圍，用來把滑鼠位置換成世界座標。
+    surface_bounds: Bounds<Pixels>,
+    pre_bounds: Bounds<Pixels>,
+    img_bounds: Bounds<Pixels>,
+    /// 最近一次繪製時畫面左上角的 tile 座標。
+    view_origin: (i32, i32),
+    /// 主角待走的路徑（反向存放，尾端是下一步）。
+    path: Vec<(u16, u16)>,
+    /// 走到之後要交談的 NPC。
+    pending_talk: Option<usize>,
+    /// 戰鬥模式：雙擊 NPC 改為攻擊。
+    combat: bool,
+    show_spells: bool,
+    show_stats: bool,
+    /// 法術書目前翻到的圈數（0..9）與是否為 Serpent Isle（gump 編號不同）。
+    spell_page: usize,
+    /// 按 Cmd-Q 後顯示「要離開嗎？」。
+    confirm_quit: bool,
+    /// 蛇島的紙娃娃對照表（黑門為 `None`）。
+    paperdoll: Option<Arc<rexult_data::paperdoll::Paperdoll>>,
+    /// 開著的隊友物品視窗（NPC 編號）與 Shift 是否按著。
+    npc_view: Option<usize>,
+    shift_down: bool,
+    /// 已確認離開：視窗關閉時不再詢問。
+    quitting: bool,
+    /// 進行中的拖拉；以及每個 gump 在畫面上的範圍 `(種類 1 主角 2 背包 3 容器, x, y, w, h)`（相對畫面左上）。
+    drag: Option<Drag>,
+    gump_rects: Vec<(Win, f32, f32, f32, f32)>,
+    mouse_pos: Point<Pixels>,
+    /// 目前畫面隱藏了 lift 大於等於它的物件（屋頂）；點擊也要跳過這些。
+    lift_cutoff: u8,
+    /// 主角法術書裡的法術旗標（找不到法術書資料時為 `None`，顯示全部）。
+    /// 舊存檔沒記法術書內容時用資料檔裡的那本。
+    default_book: Option<[u8; 9]>,
+    female: bool,
+    /// 開新遊戲時先取名字、選性別。
+    choosing: bool,
+    name_input: Entity<InputState>,
+    name_focused: bool,
+    is_si: bool,
+    show_help: bool,
+    music: crate::audio::Music,
+    /// 戰鬥音樂：0 = 無；>0 = 戰鬥中，數字是離開戰鬥還要等幾個 tick。
+    battle: u8,
+    /// 按住右鍵：朝滑鼠方向持續走。
+    right: RightMouse<Point<Pixels>>,
+    /// 下一次主角可以走步的時間，與沿路徑走時每步的間隔。
+    next_step: Instant,
+    path_ms: u64,
+    /// 路徑上連續被擋住的次數。
+    blocked_tries: u8,
+    /// 譯文提供的物品名稱（shape 編號 → 名稱），優先於原文。
+    name_override: std::collections::HashMap<usize, String>,
+    /// 背包：（shape, frame）。
+    inventory: Vec<Item>,
+    pushed: Option<Pushed>,
+    /// 視窗裡的袋子圖示：拖東西到上面就放進去。
+    bag_rects: Vec<(Win, ContRef, f32, f32, f32, f32)>,
+    /// 各視窗被拖動的位移。
+    win_off: std::collections::HashMap<Win, (f32, f32)>,
+    /// 視窗的上下順序（後面的在上面）。
+    z: Vec<Win>,
+    next_win: u32,
+    /// 正在拖動的視窗：（哪個、起點、起始位移）。
+    win_drag: Option<(Win, Point<Pixels>, (f32, f32))>,
+    /// 正在組的視窗與它左上角的畫面座標。
+    cur_win: Win,
+    cur_root: (f32, f32),
+    /// 身上穿戴／手持的東西：（欄位, shape）。物品本身仍在 `inventory` 裡。
+    worn: Vec<(u8, u16)>,
+    /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
+    bolts: Vec<(f32, f32, f32, f32, u8)>,
+    labels: Vec<Label>,
+    /// 目前天氣（1 雪 2 雨）與剩餘分鐘。
+    weather: (u8, u32),
+    /// 開著的容器（`(tx, ty, tz, shape)`）。
+    open: Vec<OpenCont>,
+    show_inventory: bool,
+    /// 目前關著的門佔的 tile；主角不能穿過。
+    closed_doors: std::collections::HashSet<(u16, u16)>,
+    /// 主角停止移動後經過的計時點數（用來換回站姿）。
+    idle: u32,
+    rng: u64,
+    /// 進行中的物件 usecode（快照與對應的世界位置）。
+    session: Option<ObjSession>,
+    save_path: std::path::PathBuf,
+    /// 這一步啟動、等 `step` 結束後再執行的 usecode 蛋。
+    pending_eggs: Vec<(u16, (u16, u16, u8), u16, u8)>,
+    _sub: Subscription,
+    /// 正在分步播放的 usecode script。
+    pub(crate) scripts: Vec<scripts::Running>,
+    pub(crate) calls: Vec<scripts::Call>,
+    /// 會特殊能力的怪物的計時（鍵是 NPC 編號）。
+    specials: std::collections::HashMap<usize, monsters::Special>,
+    /// 正在打鬥、暫時不跟隨的隊友。
+    party_busy: Vec<usize>,
+    /// usecode 執行期間死掉、復活的 NPC，等物品套回後處理。
+    deaths: Vec<usize>,
+    revivals: Vec<Revival>,
+    /// usecode 要求的搬移（`None` 是整隊）。
+    moves: Vec<(Option<usize>, (i64, i64, i64))>,
+    /// usecode 要求重新開始。
+    restart: bool,
+    /// 剛開始遊戲時的狀態（重新開始用）。
+    opening: Option<rexult_data::save::SaveData>,
+    /// 聖者的死亡流程進行中（經過的 tick 數）。
+    dying: Option<u16>,
+    /// 聖者是因為昏迷才被放倒的（睡床等其他躺下的動作不要叫醒）。
+    fainted: bool,
+    /// 世界畫面的淡出狀態。
+    fade: fade::Fade,
+    /// 聖者正在睡覺。
+    napping: Option<sleep::Nap>,
+    /// 尚未套用的 `advance_time`（分鐘）。
+    slept: Vec<i64>,
+    /// 戰鬥模式下聖者的自動攻擊。
+    auto: autofight::AutoFight,
+}
+
+impl GameView {
+    pub fn new(game: &GameDir, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let data = (|| -> Result<Loaded, String> {
+            let e = |e: rexult_data::Error| e.to_string();
+            let infos = ShapeInfos::load(game).map_err(e)?;
+            let mut map = WorldMap::load(game).map_err(e)?;
+            map.add_initial_state(game, &infos).map_err(e)?;
+            let pal = Palette::from_flex(&Flex::open(game.file("PALETTES.FLX").map_err(e)?).map_err(e)?, 0).map_err(e)?;
+            let shapes = Flex::open(game.file("SHAPES.VGA").map_err(e)?).map_err(e)?;
+            let col = Arc::new(Collision::build(&map, &infos));
+            let mut renderer = MapRenderer::new(&shapes, infos.clone(), pal);
+            if let Ok(t) = game.file("XFORM.TBL").map_err(e).and_then(|p| Flex::open(p).map_err(e)) {
+                renderer.set_xforms(&t);
+            }
+            map.place_npcs(Some(3));
+            let r = &renderer;
+            map.apply_poses(&|s, f| r.has_frame(s, f));
+            // 主角起始影格在 npc.dat 裡是特殊姿勢，改成面向南的站姿。
+            if let Some(a) = map.npcs.first_mut() {
+                a.facing = 16;
+                a.stand(&|s, f| r.has_frame(s, f));
+            }
+            map.sync_npc_objects();
+            let weights = game
+                .file("WGTVOL.DAT")
+                .ok()
+                .and_then(|p| std::fs::read(p).ok())
+                .map(|b| b.chunks(2).map(|c| (c[0], c.get(1).copied().unwrap_or(0))).unzip::<u8, u8, Vec<u8>, Vec<u8>>())
+                .unwrap_or_default();
+            let (weights, volumes) = weights;
+            let mut names = vec![String::new(); 0x400];
+            // 雜項名稱的範圍和 Exult 相同：黑門到 0x600、蛇島到 0x686。
+            let misc_end = if game.kind == GameKind::SerpentIsle { 0x686 } else { 0x600 };
+            let mut misc_names = vec![String::new(); misc_end - MISC_BASE];
+            if let Ok(entries) = game.file("TEXT.FLX").map_err(e).and_then(|p| rexult_data::text::read_text_flx(p).map_err(e)) {
+                for t in entries {
+                    if t.index < 0x400 {
+                        names[t.index] = t.text;
+                    } else if (MISC_BASE..misc_end).contains(&t.index) {
+                        misc_names[t.index - MISC_BASE] = t.text;
+                    }
+                }
+            }
+            let frame_names = FrameNames::for_game(game.kind);
+            let monsters = rexult_data::monsters::read_monsters(game).unwrap_or_default();
+            let base_npcs = map.npcs.len();
+            let weapons = rexult_data::monsters::read_weapons(game).unwrap_or_default();
+            let armor = rexult_data::monsters::read_armor(game).unwrap_or_default();
+            let ready = rexult_data::monsters::read_ready(game).unwrap_or_default();
+            let shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
+            let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
+            let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
+            Ok(Loaded { map, renderer, col, infos, weights, volumes, misc_names, frame_names, names, monsters, weapons, armor, shots, ammo_family, equip, ready, base_npcs })
+        })();
+        let talk = cx.new(|cx| TalkView::new(game, window, cx));
+        let sub = cx.subscribe(&talk, |this: &mut Self, _, _: &CloseTalk, cx| {
+            this.talking = false;
+            this.finish_object(cx);
+            cx.notify();
+        });
+        // 法術書的法術旗標：主角身上的（含背包內）優先，否則用地圖上找到的那一本（BG 的主角之後會撿到它）。
+        let data_book: Option<[u8; 9]> = data.as_ref().ok().and_then(|l| {
+            fn find(v: &[rexult_data::state::Item]) -> Option<[u8; 9]> {
+                v.iter().find_map(|i| i.circles.or_else(|| find(&i.children)))
+            }
+            l.map.npcs.first().and_then(|a| find(&a.items)).or_else(|| l.map.npcs.iter().find_map(|n| find(&n.items))).or_else(|| l.map.contents.values().find_map(|v| find(v)))
+        });
+        // 背包裡的東西提到最上層（其他袋子保持原樣，可以打開看）。
+        let mut data = data;
+        if let Ok(l) = &mut data {
+            for n in l.map.npcs.iter_mut() {
+                n.items = lift_backpack(std::mem::take(&mut n.items));
+            }
+        }
+        let inv0: Vec<Item> = data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or_else(Vec::new, |a| a.items.clone());
+        let mut v = Self {
+            data,
+            focus: cx.focus_handle(),
+            image: None,
+            clock: 9 * 60,
+            slot: 3,
+            talk,
+            talking: false,
+            view_w: 960.0,
+            view_h: 640.0,
+            scale: 2,
+            gump_art: GumpArt::new(game),
+            cursor_art: CursorArt::new(game),
+            cursor_pos: None,
+            status: "方向鍵移動；右鍵點一下走過去、按住朝滑鼠方向走；雙擊 NPC 或按空白鍵對話".into(),
+            dirty: true,
+            surface_bounds: Bounds::default(),
+            pre_bounds: Bounds::default(),
+            img_bounds: Bounds::default(),
+            view_origin: (0, 0),
+            path: Vec::new(),
+            pending_talk: None,
+            right: RightMouse::default(),
+            next_step: Instant::now(),
+            path_ms: PATH_STEP_MS,
+            blocked_tries: 0,
+            combat: false,
+            show_spells: false,
+            show_stats: false,
+            spell_page: 0,
+            confirm_quit: false,
+            paperdoll: (game.kind == rexult_data::game::GameKind::SerpentIsle).then(|| Arc::new(rexult_data::paperdoll::Paperdoll::serpent_isle())),
+            npc_view: None,
+            shift_down: false,
+            quitting: false,
+            drag: None,
+            gump_rects: Vec::new(),
+            mouse_pos: Point::default(),
+            lift_cutoff: 255,
+            default_book: data_book,
+            female: false,
+            choosing: true,
+            name_input: cx.new(|cx| InputState::new(window, cx).placeholder("聖者")),
+            name_focused: false,
+            is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
+            show_help: true,
+            battle: 0,
+            music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir)),
+            name_override: Default::default(),
+            inventory: inv0,
+            pushed: None,
+            bag_rects: Vec::new(),
+            win_off: Default::default(),
+            z: Vec::new(),
+            next_win: 0,
+            win_drag: None,
+            cur_win: Win::Actor,
+            cur_root: (0.0, 0.0),
+            worn: Vec::new(),
+            bolts: Vec::new(),
+            labels: Vec::new(),
+            weather: (0, 0),
+            open: Vec::new(),
+            show_inventory: false,
+            closed_doors: Default::default(),
+            idle: 0,
+            rng: 0x9E37_79B9_7F4A_7C15,
+            session: None,
+            save_path: {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                let code = if game.kind == rexult_data::game::GameKind::SerpentIsle { "si" } else { "bg" };
+                home.join("Library/Application Support/rexult").join(format!("{code}.sav"))
+            },
+            pending_eggs: Vec::new(),
+            scripts: Vec::new(),
+            calls: Vec::new(),
+            specials: Default::default(),
+            party_busy: Vec::new(),
+            deaths: Vec::new(),
+            revivals: Vec::new(),
+            moves: Vec::new(),
+            restart: false,
+            opening: None,
+            dying: None,
+            fainted: false,
+            fade: Default::default(),
+            napping: None,
+            slept: Vec::new(),
+            auto: Default::default(),
+            _sub: sub,
+        };
+        // 主角起點：npc.dat 的第 0 號角色。
+        if let Ok(l) = &mut v.data {
+            if let Some(a) = l.map.npcs.first_mut() {
+                a.cur = (a.tx, a.ty);
+            }
+            l.map.sync_npc_objects();
+            v.closed_doors = l.map.closed_door_tiles(&l.infos);
+        }
+        // 主角移動計時器（滑鼠路徑、按住右鍵）。
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+            if this.update(cx, |t, cx| t.avatar_tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // usecode script 計時器（Exult 的標準影格時間）。
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            if this.update(cx, |t, cx| t.script_tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // NPC 日程計時器。
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            if this.update(cx, |t, cx| t.tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // 開場放主角附近那顆音樂蛋的曲子（曲 4–7 是雨聲、夜晚之類的環境音，Exult 的 FM 模式也不播）。
+        let start = v.data.as_ref().ok().and_then(|l| {
+            let (ax, ay) = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32))?;
+            l.map.eggs.iter().filter(|e| e.kind == 2).min_by_key(|e| (e.tx as i32 - ax).abs().max((e.ty as i32 - ay).abs())).map(|e| (e.data1 & 0xff) as i64)
+        });
+        if let Some(t) = start {
+            v.music.play(t, true);
+        }
+        v.auto_equip();
+        let e = cx.entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            e.update(cx, |t, cx| {
+                if t.quitting {
+                    return true;
+                }
+                t.confirm_quit = true;
+                cx.notify();
+                false
+            })
+        });
+        v
+    }
+
+    /// 由編輯器提供依目前譯文產生的 usecode 補丁。
+    pub fn set_patch(&mut self, patch: Option<Vec<u8>>, cx: &mut Context<Self>) {
+        self.talk.update(cx, |t, _| t.set_patch(patch));
+    }
+
+    fn avatar(&self) -> Option<(u16, u16)> {
+        self.data.as_ref().ok()?.map.npcs.first().map(|a| a.cur)
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.talking || self.choosing {
+            return; // 對話與選擇性別時世界暫停。
+        }
+        if self.opening.is_none() {
+            self.opening = self.capture_state(cx);
+        }
+        let story = self.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless()) || self.session.is_some();
+        if self.fade.watch(story) {
+            cx.notify();
+        }
+        self.clock = (self.clock + MINUTES_PER_TICK) % 1440;
+        if self.weather.0 != 0 {
+            self.weather.1 = self.weather.1.saturating_sub(MINUTES_PER_TICK);
+            if self.weather.1 == 0 {
+                self.weather.0 = 0;
+            }
+            self.dirty = true;
+        }
+        if !self.labels.is_empty() {
+            for l in &mut self.labels {
+                l.age += 1;
+            }
+            self.labels.retain(|l| l.age < LABEL_TICKS);
+            cx.notify();
+        }
+        if !self.bolts.is_empty() {
+            for b in &mut self.bolts {
+                b.4 += 1;
+            }
+            self.bolts.retain(|b| b.4 <= 5);
+            self.dirty = true;
+        }
+        let slot = (self.clock / 180) as u8;
+        let Ok(l) = &mut self.data else { return };
+        if slot != self.slot {
+            self.slot = slot;
+            let reqs = l.map.request_paths(slot);
+            if !reqs.is_empty() {
+                let col = l.col.clone();
+                cx.spawn(async move |this, cx| {
+                    let done = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let n = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+                            let chunk = reqs.len().div_ceil(n).max(1);
+                            std::thread::scope(|sc| {
+                                let hs: Vec<_> = reqs
+                                    .chunks(chunk)
+                                    .map(|c| {
+                                        let col = &col;
+                                        sc.spawn(move || {
+                                            c.iter().map(|r| (r.clone(), col.find_path(r.from, r.goal, r.z, 400_000))).collect::<Vec<_>>()
+                                        })
+                                    })
+                                    .collect();
+                                hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect::<Vec<_>>()
+                            })
+                        })
+                        .await;
+                    this.update(cx, |t, cx| {
+                        if let Ok(l) = &mut t.data {
+                            for (r, p) in done {
+                                l.map.apply_path(&r, p);
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        self.wear_off();
+        // 死亡流程中敵人不再追打（Exult 不打死者）。
+        if self.dying.is_none() {
+            self.foes_tick(cx);
+            self.check_avatar_death();
+        }
+        self.mend_party();
+        self.avatar_posture();
+        self.watch_nap();
+        if !self.avatar_down() {
+            self.auto_fight(cx);
+        }
+        // 法力每 8 個 tick 回 1 點，上限為「魔力」屬性。
+        if self.clock.is_multiple_of((MINUTES_PER_TICK * 8).max(1)) {
+            if let Ok(l) = &mut self.data {
+                if let Some(a) = l.map.npcs.first_mut() {
+                    if a.props[5] < a.props[6] {
+                        a.props[5] += 1;
+                    }
+                }
+            }
+        }
+        let Ok(l) = &mut self.data else { return };
+        // 隊伍成員跟著主角：太遠就傳送到身邊，離開 2 格以上就尋路走過去。
+        if let Some(&(ax, ay)) = l.map.npcs.first().map(|a| &a.cur) {
+            let az = l.map.npcs[0].tz;
+            let col = l.col.clone();
+            let busy = &self.party_busy;
+            for (_, n) in l.map.npcs.iter_mut().enumerate().skip(1).filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i)) {
+                let d = (n.cur.0 as i32 - ax as i32).abs().max((n.cur.1 as i32 - ay as i32).abs());
+                n.action = None;
+                if d > 24 {
+                    n.cur = (ax, ay);
+                    n.tz = az;
+                    n.path.clear();
+                    n.path_goal = None;
+                } else if d > 2 {
+                    let stale = n.path_goal.is_none_or(|g| (g.0 as i32 - ax as i32).abs().max((g.1 as i32 - ay as i32).abs()) > 1) || n.path.is_empty();
+                    if stale {
+                        match col.find_path(n.cur, (ax, ay), n.tz as i32, 20_000) {
+                            Some(mut p) if p.len() > 1 => {
+                                p.reverse();
+                                p.remove(0); // 不走進主角那一格
+                                n.path_goal = p.first().copied();
+                                n.path = p;
+                            }
+                            _ => {
+                                n.path.clear();
+                                n.path_goal = None;
+                            }
+                        }
+                    }
+                } else {
+                    n.path.clear();
+                    n.path_goal = None;
+                }
+            }
+        }
+        let r = &l.renderer;
+        let has = |s, f| r.has_frame(s, f);
+        l.map.advance_npcs(1, &has);
+        l.map.assign_furniture(&l.infos, &has);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// 主角走一步；`turn_first` 時面向不同只轉身。回傳是否真的移動了。
+    fn step(&mut self, dx: i32, dy: i32, turn_first: bool, cx: &mut Context<Self>) -> bool {
+        if self.avatar_down() {
+            return false;
+        }
+        let Ok(l) = &mut self.data else { return false };
+        // Exult 的 `is_really_blocked` → `move_aside`：擋路的隊友先閃到旁邊（左鍵路徑、右鍵、方向鍵都適用）。
+        if let Some(a) = l.map.npcs.first() {
+            let (ax, ay, z) = (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32);
+            // 轉身那一步不算移動。
+            if !turn_first {
+                let mut need = vec![(ax + dx, ay + dy)];
+                if dx != 0 && dy != 0 {
+                    need.extend([(ax + dx, ay), (ax, ay + dy)]);
+                }
+                if need.iter().all(|&(x, y)| l.col.lift_at(x, y, z, 3).is_some()) {
+                    for &(x, y) in &need {
+                        let Some(i) = l.map.npcs.iter().position(|n| n.follow && n.num != 0 && !n.unused && n.cur.0 as i32 == x && n.cur.1 as i32 == y) else { continue };
+                        let free = |p: (i32, i32)| {
+                            p != (ax, ay)
+                                && !need.contains(&p)
+                                && !self.closed_doors.contains(&(p.0.max(0) as u16, p.1.max(0) as u16))
+                                && l.col.lift_at(p.0, p.1, z, 3).is_some()
+                                && !l.map.npcs.iter().any(|n| !n.unused && n.shape != 0 && n.cur.0 as i32 == p.0 && n.cur.1 as i32 == p.1)
+                        };
+                        // 先試與前進方向垂直的兩格，再試其他鄰格。
+                        let to = [(-dy, dx), (dy, -dx), (1, 1), (-1, 1), (1, -1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)]
+                            .iter()
+                            .map(|&(mx, my)| (x + mx, y + my))
+                            .find(|&p| p != (x, y) && free(p));
+                        if let Some((tx, ty)) = to {
+                            let n = &mut l.map.npcs[i];
+                            n.cur = (tx as u16, ty as u16);
+                            n.path.clear();
+                            n.path_goal = None;
+                        }
+                    }
+                }
+            }
+        }
+        // 其他角色佔的格子（主角不能穿過去）。
+        let others: Vec<(u16, u16, u8)> = l.map.npcs.iter().filter(|n| n.num != 0 && !n.unused && n.shape != 0).map(|n| n.display_pos()).collect();
+        let Some(a) = l.map.npcs.first_mut() else { return false };
+        let r = &l.renderer;
+        let has = |s, f| r.has_frame(s, f);
+        self.idle = 0;
+        let (nx, ny) = (a.cur.0 as i32 + dx, a.cur.1 as i32 + dy);
+        let want = if dy.abs() >= dx.abs() {
+            if dy < 0 { 0 } else { 16 }
+        } else if dx > 0 {
+            48
+        } else {
+            32
+        };
+        if turn_first && a.facing != want {
+            // 面向不同：這一步只轉身，不移動
+            a.facing = want;
+            a.stand(&has);
+            l.map.sync_npc_objects();
+            self.dirty = true;
+            cx.notify();
+            return false;
+        }
+        a.walk_frame(dx, dy, &has); // 撞牆也維持面向
+        let closed = &self.closed_doors;
+        let z = a.tz as i32;
+        // 該格站得上去的話回傳新高度（可踏上 1 階、掉下 1 階，與 Exult 相同）；關著的門擋路。
+        let lift = |x: i32, y: i32| -> Option<i32> {
+            if x >= 0 && y >= 0 && (closed.contains(&(x as u16, y as u16)) || others.iter().any(|&(ox, oy, oz)| ox == x as u16 && oy == y as u16 && (oz as i32 - z).abs() <= 2)) {
+                return None;
+            }
+            l.col.lift_at(x, y, z, 3)
+        };
+        let diagonal_ok = dx == 0 || dy == 0 || (lift(a.cur.0 as i32 + dx, a.cur.1 as i32).is_some() && lift(a.cur.0 as i32, a.cur.1 as i32 + dy).is_some());
+        let target = if diagonal_ok { lift(nx, ny) } else { None };
+        let moved = target.is_some();
+        let from = (a.cur.0 as i32, a.cur.1 as i32);
+        if let Some(nz) = target {
+            a.cur = (nx as u16, ny as u16);
+            a.tz = nz.clamp(0, 255) as u8;
+            // 踏上蛋的範圍：依 Exult 的啟動條件處理（目前實作傳送蛋）。
+            let hour = (self.clock / 60) as i64;
+            let rng = &mut self.rng;
+            let events = l.map.check_eggs((nx, ny, nz), from, hour, || {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 7;
+                *rng ^= *rng << 17;
+                (*rng % 100) as u8 + 1
+            });
+            for ev in events {
+                match ev {
+                    rexult_data::state::EggEvent::Teleport(x, y, z) => {
+                        if let Some(a) = l.map.npcs.first_mut() {
+                            a.cur = (x, y);
+                            a.tz = z;
+                        }
+                        self.path.clear();
+                        self.status = format!("傳送到 ({x},{y})").into();
+                    }
+                    rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
+                    rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
+                    rexult_data::state::EggEvent::Weather(w, len) => {
+                        self.weather = (w, len.max(15) as u32);
+                        self.dirty = true;
+                    }
+                    rexult_data::state::EggEvent::Monster { data: (d1, d2, d3), x, y, z } => {
+                        // Exult：data3 > 0 時 shape = data3、frame = data2 低 8 位元；否則 shape = data2 低 10 位元、frame = data2 >> 10。
+                        let (shape, frame) = if d3 > 0 { (d3, (d2 & 0xff) as u8) } else { (d2 & 0x3ff, (d2 >> 10) as u8) };
+                        let (sched, align, cnt) = (d1 >> 8, (d1 & 3) as u8, ((d1 & 0xff) >> 2).clamp(1, 6));
+                        let info = l.monsters.get(&shape).copied().unwrap_or_default();
+                        if shape == 0 || l.map.npcs.len() > 400 {
+                            continue;
+                        }
+                        let mut placed = 0;
+                        'ring: for r in 1..=5i32 {
+                            for k in 0..(8 * r) {
+                                let (dx, dy) = match k / (2 * r) {
+                                    0 => (-r + k % (2 * r), -r),
+                                    1 => (r, -r + k % (2 * r)),
+                                    2 => (r - k % (2 * r), r),
+                                    _ => (-r, r - k % (2 * r)),
+                                };
+                                let (px, py) = (x as i32 + dx, y as i32 + dy);
+                                if px < 0 || py < 0 || l.map.npcs.iter().any(|n| !n.unused && n.cur == (px as u16, py as u16)) {
+                                    continue;
+                                }
+                                let Some(nz) = l.col.lift_at(px, py, z as i32, 3) else { continue };
+                                let al = if sched == 0 && info.alignment != 1 { 2 } else if align != 0 { align } else { info.alignment };
+                                monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (px as u16, py as u16, nz.clamp(0, 255) as u8), al, &info);
+                                placed += 1;
+                                if placed >= cnt {
+                                    break 'ring;
+                                }
+                            }
+                        }
+                        if placed > 0 {
+                            self.status = "有東西出現了！".into();
+                        }
+                    }
+                }
+            }
+        }
+        l.map.sync_npc_objects();
+        self.dirty = true;
+        for (fun, pos, shape, frame) in std::mem::take(&mut self.pending_eggs) {
+            self.run_egg(fun, pos, shape, frame, cx);
+        }
+        cx.notify();
+        moved
+    }
+
+    /// 滑鼠位置 → 世界像素。
+    /// 主角的防護值：背包裡最好的 4 件護甲相加（簡化的自動穿戴）。
+    fn avatar_prot(&self) -> i64 {
+        let Ok(l) = &self.data else { return 0 };
+        armor_of(&l.armor, self.worn_shapes().into_iter())
+    }
+
+    /// 仍在背包裡的穿戴物 shape。
+    fn worn_shapes(&self) -> Vec<u16> {
+        self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).map(|w| w.1).collect()
+    }
+
+    /// 依 `READY.DAT` 自動穿戴：每個欄位挑防護／傷害最高的；雙手武器與單手互斥。
+    fn auto_equip(&mut self) {
+        use rexult_data::monsters::slot::*;
+        let Ok(l) = &self.data else { return };
+        let mut cand: Vec<(i64, u8, u16)> = self
+            .inventory
+            .iter()
+            .filter_map(|i| {
+                let s = i.shape;
+                let sl = *l.ready.get(&s)?;
+                (sl != NONE).then(|| (l.weapons.get(&s).copied().unwrap_or(0).max(l.armor.get(&s).copied().unwrap_or(0)) as i64, sl, s))
+            })
+            .collect();
+        cand.sort_by(|a, b| b.0.cmp(&a.0));
+        self.worn.clear();
+        for (_, sl, s) in cand {
+            let busy = |w: &[(u8, u16)], x: u8| w.iter().any(|e| e.0 == x);
+            let ok = match sl {
+                BOTH => !busy(&self.worn, LHAND) && !busy(&self.worn, RHAND) && !busy(&self.worn, BOTH),
+                LHAND | RHAND => !busy(&self.worn, sl) && !busy(&self.worn, BOTH),
+                _ => !busy(&self.worn, sl),
+            };
+            if ok {
+                self.worn.push((sl, s));
+            }
+        }
+    }
+
+    /// 穿上或脫下背包第 `n` 件。
+    fn toggle_equip(&mut self, n: usize, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            return;
+        }
+        use rexult_data::monsters::slot::*;
+        let Some((shape, frame, quality)) = self.inventory.get(n).map(|i| (i.shape, i.frame, i.quality)) else { return };
+        let name = self.object_name(shape, frame, Some(quality), 1);
+        // 同款有好幾件時，要穿的那件排到最前面（`worn` 只記 shape，取第一件）。
+        let first = self.inventory.iter().position(|i| i.shape == shape).unwrap_or(n);
+        let Ok(l) = &self.data else { return };
+        let sl = l.ready.get(&shape).copied().unwrap_or(NONE);
+        if sl == NONE {
+            self.status = format!("{name}不能穿戴").into();
+        } else if n == first && self.worn.iter().any(|w| w.1 == shape) {
+            self.worn.retain(|w| w.1 != shape);
+            self.status = format!("脫下了{name}").into();
+        } else {
+            self.worn.retain(|w| match sl {
+                BOTH => !matches!(w.0, LHAND | RHAND | BOTH),
+                LHAND | RHAND => w.0 != sl && w.0 != BOTH,
+                _ => w.0 != sl,
+            });
+            self.worn.retain(|w| w.1 != shape);
+            self.worn.push((sl, shape));
+            // 容器不換位置：開著的袋子視窗是用索引記的。
+            if l.infos.get(shape).class != 6 {
+                self.inventory.swap(first, n);
+            }
+            self.status = format!("裝備了{name}（{}）", NAMES[sl as usize]).into();
+        }
+        cx.notify();
+    }
+
+    fn hp_text(&self) -> String {
+        self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(String::new(), |a| format!("HP {}/{}　MP {}/{}　防護 {}", a.props[3], a.props[0].max(a.props[3]), a.props[5], a.props[6], self.avatar_prot()))
+    }
+
+    fn rand(&mut self, n: u32) -> u32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng % n.max(1) as u64) as u32
+    }
+
+    /// 手上最強的武器能打多遠；遠程武器要有彈藥。
+    fn weapon_reach(&self) -> Option<Reach> {
+        let l = self.data.as_ref().ok()?;
+        let best = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max();
+        let mut reach = Reach { range: 2, ammo: None, thrown: None };
+        if let Some((_, ws)) = best {
+            if let Some(sh) = l.shots.get(&ws).filter(|s| (1..=2).contains(&s.uses) && s.range > 2) {
+                reach.thrown = self.inventory.iter().position(|i| i.shape == ws);
+                if reach.thrown.is_some() {
+                    reach.range = (sh.range as i32).clamp(2, 12);
+                }
+            }
+            if let Some(sh) = l.shots.get(&ws).filter(|s| s.uses == 3 && s.ammo > 0) {
+                let fam = sh.ammo as u16;
+                reach.ammo = self.inventory.iter().position(|i| l.ammo_family.get(&i.shape) == Some(&fam));
+                if reach.ammo.is_some() {
+                    reach.range = (sh.range as i32).clamp(2, 16);
+                }
+            }
+        }
+        Some(reach)
+    }
+
+    /// 主角攻擊 NPC `num`：距離 2 格內才打得到；命中看敏捷，傷害看力量；打死就倒下並掉出隨身物品。
+    fn attack(&mut self, num: usize, cx: &mut Context<Self>) {
+        let (r1, r2) = (self.rand(100), self.rand(1000));
+        let arm = self.weapon_reach();
+        let Ok(l) = &mut self.data else { return };
+        let Some(a) = l.map.npcs.first() else { return };
+        let (apos, az, str_, dex) = (a.cur, a.tz, a.props[0], a.props[1]);
+        let Some(Reach { range: reach, ammo: spend, thrown }) = arm else { return };
+        let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
+        let d = (t.cur.0 as i32 - apos.0 as i32).abs().max((t.cur.1 as i32 - apos.1 as i32).abs());
+        if d > reach {
+            self.status = format!("{}太遠了", t.name).into();
+            cx.notify();
+            return;
+        }
+        // 隔著牆或關著的門打不到；這裡就擋下，箭和投擲物不會消耗。
+        let closed = &self.closed_doors;
+        if d > 1 && !l.col.clear_line((apos.0 as i32, apos.1 as i32), (t.cur.0 as i32, t.cur.1 as i32), az as i32, &|x, y| closed.contains(&(x as u16, y as u16))) {
+            self.status = format!("打不到{}，中間有東西擋著", t.name).into();
+            cx.notify();
+            return;
+        }
+        if d > 2 {
+            let mut removed = Vec::new();
+            self.bolts.push((apos.0 as f32, apos.1 as f32, t.cur.0 as f32, t.cur.1 as f32, 0));
+            if let (Some(k), None) = (thrown, spend) {
+                // 投擲：丟出一件，落在目標腳邊。
+                let (shape, frame) = (self.inventory[k].shape, self.inventory[k].frame);
+                if self.inventory[k].quantity > 1 {
+                    self.inventory[k].quantity -= 1;
+                } else {
+                    self.inventory.remove(k);
+                    self.worn.retain(|w| w.1 != shape);
+                    removed.push(k);
+                }
+                let (x, y, z) = (t.cur.0, t.cur.1, t.tz);
+                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(rexult_data::map::FixedObject { kind: rexult_data::map::ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: 0 });
+            }
+            if let Some(k) = spend {
+                if self.inventory[k].quantity > 1 {
+                    self.inventory[k].quantity -= 1;
+                } else {
+                    self.inventory.remove(k);
+                    removed.push(k);
+                }
+            }
+            for k in removed {
+                fix_open(&mut self.open, &ContRef::top(Root::Inv), k);
+            }
+        }
+        if (r1 as i64) >= 45 + dex.clamp(0, 40) {
+            self.status = format!("沒打中{}", t.name).into();
+            cx.notify();
+            return;
+        }
+        let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64;
+        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, t.items.iter().map(|i| i.shape)) };
+        let dmg = (1 + (r2 as i64 % (str_ / 3).max(2)) + weapon / 2 - prot / 2).max(1);
+        t.props[3] -= dmg;
+        let name = t.name.clone();
+        self.status = format!("打中{name}，傷害 {dmg}（剩 {}）", t.props[3].max(0)).into();
+        if t.props[3] <= 0 {
+            self.bury(num, cx);
+        }
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// 敵我雙方的戰鬥。每個世界 tick 呼叫一次。
+    fn foes_tick(&mut self, cx: &mut Context<Self>) {
+        let worn = self.worn_shapes();
+        let rng = &mut self.rng;
+        let Ok(l) = &mut self.data else { return };
+        let col = l.col.clone();
+        let field = combat::Field { col: &col, closed: &self.closed_doors, shots: &l.shots, weapons: &l.weapons, armor: &l.armor, ammo_family: &l.ammo_family, party_fights: self.combat };
+        let prot = combat::armor_of(&l.armor, worn.into_iter());
+        let out = combat::tick(&mut l.map.npcs, &field, prot, &mut |n| {
+            *rng ^= *rng << 13;
+            *rng ^= *rng >> 7;
+            *rng ^= *rng << 17;
+            (*rng % n.max(1) as u64) as u32
+        });
+        if out.engaged {
+            if self.battle == 0 {
+                let t = if self.rand(100) < 50 { 11 } else { 12 };
+                self.music.play(t, true);
+            }
+            self.battle = 24;
+        } else if self.battle > 0 {
+            self.battle -= 1;
+            if self.battle == 0 {
+                self.music.play(9, false); // 戰鬥結束
+            }
+        }
+        if !out.bolts.is_empty() {
+            self.bolts.extend(out.bolts.iter().map(|&(x, y, tx, ty)| (x, y, tx, ty, 0)));
+            self.dirty = true;
+        }
+        if out.hurt > 0 {
+            if let Some(a) = self.data.as_mut().ok().and_then(|l| l.map.npcs.first_mut()) {
+                a.props[3] -= out.hurt;
+                self.status = if a.props[3] <= 0 {
+                    "你昏倒了".into()
+                } else {
+                    format!("你受到 {} 點傷害（剩 {}）", out.hurt, a.props[3]).into()
+                };
+            }
+        }
+        for n in out.fallen {
+            self.bury(n, cx);
+        }
+        for n in out.downed {
+            if let Some(m) = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(n)) {
+                self.status = format!("{}昏倒了", m.name).into();
+                self.dirty = true;
+            }
+        }
+        self.party_busy = out.busy;
+        for i in out.casters {
+            self.use_ability(i);
+        }
+    }
+
+    /// 昏迷的隊友慢慢恢復（Exult：每 30 秒 1/6 機率回 1 點）。
+    fn mend_party(&mut self) {
+        if !self.clock.is_multiple_of(MINUTES_PER_TICK * 120) {
+            return;
+        }
+        let downed: Vec<usize> = match &self.data {
+            Ok(l) => l.map.npcs.iter().enumerate().filter(|(_, n)| n.knocked_out() && !n.unused).map(|(i, _)| i).collect(),
+            Err(_) => return,
+        };
+        for i in downed {
+            if self.rand(6) != 0 {
+                continue;
+            }
+            if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)) {
+                n.props[3] += 1;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// 在畫面上畫出一個 gump：背景圖加一組絕對定位的子元素；`origin` 是 gump 錨點在畫面上的位置。
+    fn gump_frame(&mut self, shape: u16, origin: (f32, f32), win: Win, cx: &mut Context<Self>) -> Option<(gpui::Stateful<gpui::Div>, f32, f32)> {
+        let k = self.scale as f32;
+        let art = match shape {
+            PANEL => None,
+            PAPERDOLL => self.gump_art.get_pd(123, 0),
+            _ => self.gump_art.get(true, shape, 0),
+        };
+        if art.is_none() && shape != PANEL {
+            return self.gump_frame(PANEL, origin, win, cx);
+        }
+        let (w, h, xl, ya) = art.as_ref().map_or((133.0 * k, 136.0 * k, 0.0, 0.0), |a| (a.1, a.2, a.3, a.4));
+        // 拖動過的位移；至少留一角在畫面裡。
+        let off = self.win_off.get(&win).copied().unwrap_or_default();
+        let x = (origin.0 - xl + off.0).clamp(40.0 - w, self.view_w - 40.0);
+        let y = (origin.1 - ya + off.1).clamp(0.0, self.view_h - 30.0);
+        // 超出畫面的部分不記，往回拖才會馬上跟著動。
+        if off != (0.0, 0.0) {
+            self.win_off.insert(win, (x - (origin.0 - xl), y - (origin.1 - ya)));
+        }
+        self.cur_win = win;
+        self.cur_root = (x, y);
+        self.gump_rects.push((win, x, y, w, h));
+        let root = div()
+            .id(("gump", win.num()))
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                // 雙擊可能剛開了新視窗，不能再把舊的拉到上面。
+                if ev.click_count < 2 {
+                    t.raise(win);
+                    if t.drag.is_none() {
+                        let off = t.win_off.get(&win).copied().unwrap_or_default();
+                        t.win_drag = Some((win, ev.position, off));
+                    }
+                    cx.notify();
+                }
+            }))
+            // 與 Exult 相同：右鍵點視窗就關掉它。
+            .on_mouse_down(MouseButton::Right, cx.listener(move |t, _, _, cx| {
+                t.close_win(win);
+                cx.notify();
+            }));
+        let root = match art {
+            Some(a) => root.child(img(a.0).w(px(w)).h(px(h))),
+            None => root.bg(rgb(0x7a4f24)).border_2().border_color(rgb(0x3b2410)),
+        };
+        Some((root, xl, ya))
+    }
+
+    fn raise(&mut self, win: Win) {
+        self.z.retain(|w| *w != win);
+        self.z.push(win);
+    }
+
+    fn close_win(&mut self, win: Win) {
+        match win {
+            Win::Actor | Win::Pack => self.show_inventory = false,
+            Win::Npc | Win::NpcPack => self.npc_view = None,
+            Win::Stats => self.show_stats = false,
+            Win::Spells => self.show_spells = false,
+            Win::Cont(id) => {
+                self.open.retain(|o| o.id != id);
+                self.win_off.remove(&win);
+            }
+        }
+        self.drag = None;
+    }
+
+    /// Esc、施法時：全部關掉。
+    fn close_all(&mut self) {
+        self.show_inventory = false;
+        self.npc_view = None;
+        self.show_stats = false;
+        self.show_spells = false;
+        self.open.clear();
+        self.drag = None;
+        self.win_drag = None;
+    }
+
+    /// 開一個容器視窗；已經開著就拉到最上面。
+    fn open_window(&mut self, r: ContRef) {
+        let id = match self.open.iter().find(|o| o.r == r) {
+            Some(o) => o.id,
+            None => {
+                self.next_win += 1;
+                let id = self.next_win;
+                let step = (self.open.len() % 8) as f32 * 28.0;
+                self.win_off.insert(Win::Cont(id), (step, step));
+                self.open.push(OpenCont { id, r });
+                id
+            }
+        };
+        self.raise(Win::Cont(id));
+    }
+
+    /// 蛇島的紙娃娃：回傳依序疊好的角色與裝備圖。`worn` 是（`READY.DAT` 欄位碼, shape, frame）。
+    fn paperdoll_children(&mut self, char_shape: u16, worn: &[(u8, u16, u8)], origin: (f32, f32)) -> Vec<gpui::AnyElement> {
+        use rexult_data::monsters::slot;
+        use rexult_data::paperdoll::spot::LHAND;
+        let Some(pd) = self.paperdoll.clone() else { return Vec::new() };
+        let spots: Vec<(i32, u16, u8)> = worn.iter().filter_map(|&(sl, sh, fr)| pd_spot(sl).map(|sp| (sp, sh, fr))).collect();
+        let both = worn.iter().any(|w| w.0 == slot::BOTH);
+        let has_weapon = spots.iter().any(|&(sp, sh, _)| sp == LHAND && self.data.as_ref().is_ok_and(|l| l.weapons.contains_key(&sh)));
+        let k = self.scale as f32;
+        let (bx, by) = (origin.0 + 26.0 * k, origin.1);
+        let mut out = Vec::new();
+        for l in pd.layers(char_shape, &spots, both, has_weapon) {
+            let art = if l.pd { self.gump_art.get_pd(l.shape, l.frame) } else { self.gump_art.get(false, l.shape, l.frame) };
+            let Some((im, w, h, xl, ya)) = art else { continue };
+            let (left, top) = if l.pd { (bx + l.x as f32 * k - xl, by + l.y as f32 * k - ya) } else { (bx + l.x as f32 * k - w / 2.0, by + l.y as f32 * k - h / 2.0) };
+            out.push(div().absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h)).child(img(im).w(px(w)).h(px(h))).into_any_element());
+        }
+        out
+    }
+
+    /// 一件放在 gump 裡的物品（以中心座標 `(cx0, cy0)`，gump 錨點座標系）。
+    fn gump_item(&mut self, id: (&'static str, usize), shape: u16, frame: u8, qty: u16, quality: u8, center: (i32, i32), anchor: (f32, f32), cx: &mut Context<Self>, on_left: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static, hot: Option<f32>) -> Option<gpui::AnyElement> {
+        let (im, w, h, _, _) = self.gump_art.get(false, shape, frame)?;
+        let (w, h) = hot.map_or((w, h), |sz| (sz, sz));
+        let k = self.scale as f32;
+        let (x, y) = (anchor.0 + center.0 as f32 * k - w / 2.0, anchor.1 + center.1 as f32 * k - h / 2.0);
+        let n = id.1;
+        let owner = match id.0 {
+            "citem" => match self.cur_win {
+                Win::Cont(id) => self.open.iter().find(|o| o.id == id).map(|o| o.r.clone()),
+                _ => None,
+            },
+            "nitem" => self.npc_view.map(|num| ContRef::top(Root::Npc(num))),
+            _ => Some(ContRef::top(Root::Inv)),
+        }?;
+        if self.is_container(shape) && !self.locked(shape) {
+            // 主背包的內容就是背包視窗那一層，拖到它上面等於放進背包。
+            let b = if self.is_main_pack(&owner, n) { owner.clone() } else { owner.child(n) };
+            self.bag_rects.push((self.cur_win, b, self.cur_root.0 + x, self.cur_root.1 + y, w, h));
+        }
+        let name = self.object_name(shape, frame, Some(quality), units(shape, qty).max(1));
+        let label_at = LabelAt::Gump((self.cur_root.0 + x) as i32, (self.cur_root.1 + y) as i32);
+        Some(
+            div()
+                .id(id)
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .cursor_pointer()
+                .when(hot.is_none(), |d| d.child(img(im).w(px(w)).h(px(h))))
+                .when(units(shape, qty) > 1, |d| d.child(div().absolute().right_0().bottom_0().text_size(px(8.0 * k)).font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)).child(qty.to_string())))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        t.labels.clear();
+                        t.drag = None;
+                        on_left(t, n, cx);
+                    } else {
+                        t.status = name.clone().into();
+                        t.add_label(label_at, name.clone());
+                        t.drag = Some(Drag { src: DragSrc::Item(owner.clone(), n), shape, frame, start: ev.position, pos: ev.position, active: false });
+                        cx.notify();
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// 背包（主角 gump）、背包容器與世界容器的原版風格畫面。
+    fn build_gumps(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        self.gump_rects.clear();
+        self.bag_rects.clear();
+        let mut wins = self.build_gumps_inner(cx);
+        let z = self.z.clone();
+        let depth = |w: Win| z.iter().position(|x| *x == w).map_or(0, |p| p + 1);
+        wins.sort_by_key(|w| depth(w.0));
+        self.gump_rects.sort_by_key(|r| depth(r.0));
+        let mut out: Vec<gpui::AnyElement> = wins.into_iter().map(|w| w.1).collect();
+        out.extend(self.label_elements());
+        // 拖拉中的物品跟著滑鼠。
+        if let Some((shape, frame, pos)) = self.drag.as_ref().filter(|d| d.active).map(|d| (d.shape, d.frame, d.pos)) {
+            if let Some((im, w, h, _, _)) = self.gump_art.get(false, shape, frame) {
+                let o = self.view_bounds().origin;
+                out.push(div().absolute().left(px(f32::from(pos.x - o.x) - w / 2.0)).top(px(f32::from(pos.y - o.y) - h / 2.0)).w(px(w)).h(px(h)).child(img(im).w(px(w)).h(px(h))).into_any_element());
+            }
+        }
+        out
+    }
+
+    fn build_gumps_inner(&mut self, cx: &mut Context<Self>) -> Vec<(Win, gpui::AnyElement)> {
+        let mut out: Vec<(Win, gpui::AnyElement)> = Vec::new();
+        let k = self.scale as f32;
+        let muted = rgb(0x2b1a0a);
+        // 世界容器（箱子、屍體…）：靠左。
+        let windows: Vec<(u32, ContRef)> = self.open.iter().map(|o| (o.id, o.r.clone())).collect();
+        for (id, open) in windows {
+            let items: Vec<(u16, u8, u16, u8)> = self.list(&open).iter().map(|it| (it.shape, it.frame, it.quantity, it.quality)).collect();
+            let cshape = self.container_shape(&open).unwrap_or(801);
+            let (g, area, check) = container_gump(cshape, self.is_si);
+            let win = Win::Cont(id);
+            let Some((root, xl, ya)) = self.gump_frame(g, (8.0, 8.0), win, cx) else { continue };
+            let origin = (xl, ya);
+            let mut kids = Vec::new();
+            let visible: Vec<usize> = (0..items.len()).filter(|&n| !is_hidden(items[n].0)).collect();
+            for (pos, &n) in spread_in_area(visible.len(), area).into_iter().zip(&visible) {
+                let (shape, frame, qty, quality) = items[n];
+                let from = open.clone();
+                if let Some(e) = self.gump_item(("citem", n), shape, frame, qty, quality, pos, origin, cx, move |t, n, cx| t.use_from_container(from.clone(), n, cx), None) {
+                    kids.push(e);
+                }
+            }
+            if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
+                kids.push(
+                    div().id("close-cont").absolute().left(px(origin.0 + check.0 as f32 * k - cxl)).top(px(origin.1 + check.1 as f32 * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                        .on_click(cx.listener(move |t, _, _, cx| {
+                            t.close_win(win);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            let title = self.item_name(cshape);
+            kids.push(div().absolute().left(px(origin.0 + 8.0)).top(px(origin.1 + 8.0)).text_sm().text_color(muted).child(title).into_any_element());
+            out.push((win, root.children(kids).into_any_element()));
+        }
+        // 隊友的物品視窗（左下）：他的主角 gump（穿著的放在欄位上）加一個放其餘物品的背包。
+        if let Some(num) = self.npc_view {
+            let (nname, nshape, items): (String, u16, Vec<Item>) = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num)).map_or((String::new(), 0, Vec::new()), |n| (n.name.clone(), n.shape, n.items.clone()));
+            let worn = self.npc_worn(&items);
+            let gshape = if self.is_si {
+                PAPERDOLL
+            } else {
+                match nshape {
+                    465 => 59,
+                    487 => 61,
+                    488 => 62,
+                    489 => 60,
+                    490 => 63,
+                    721 => 57,
+                    989 => 58,
+                    _ => 65,
+                }
+            };
+            let (gw, gh) = if gshape == PANEL || gshape == PAPERDOLL { (133.0 * k, 144.0 * k) } else { self.gump_art.get(true, gshape, 0).map_or((133.0 * k, 136.0 * k), |a| (a.1, a.2)) };
+            let gy = (self.view_h - gh - 8.0).max(8.0);
+            let mut shown = std::collections::HashSet::new();
+            if let Some((root, xl, ya)) = self.gump_frame(gshape, (8.0, gy), Win::Npc, cx) {
+                let origin = (xl, ya);
+                let mut kids = Vec::new();
+                if self.is_si {
+                    let wl: Vec<(u8, u16, u8)> = worn.iter().map(|&(sl, n)| (sl, items[n].shape, items[n].frame)).collect();
+                    kids.extend(self.paperdoll_children(nshape, &wl, origin));
+                }
+                for &(sl, n) in &worn {
+                    let (shape, frame, qty) = (items[n].shape, items[n].frame, items[n].quantity);
+                    let (pos, hot) = if self.is_si {
+                        let Some(sp) = pd_spot(sl) else { continue };
+                        let (hx, hy) = rexult_data::paperdoll::HOT[sp as usize];
+                        ((hx + 26, hy), Some(22.0 * k))
+                    } else {
+                        let Some(pos) = actor_slot_pos(sl) else { continue };
+                        (pos, None)
+                    };
+                    shown.insert(n);
+                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.take_from_npc(n, cx), hot) {
+                        kids.push(e);
+                    }
+                }
+                if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
+                    kids.push(
+                        div().id("close-npc").absolute().left(px(origin.0 + 22.0 * k - cxl)).top(px(origin.1 + (if self.is_si { 133.0 } else { 124.0 }) * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.npc_view = None;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                kids.push(div().absolute().left(px(origin.0 + 28.0 * k)).top(px(origin.1 + 118.0 * k)).w(px(102.0 * k)).flex().justify_center().text_sm().text_color(muted).child(nname).into_any_element());
+                out.push((Win::Npc, root.children(kids).into_any_element()));
+            }
+            let rest: Vec<usize> = (0..items.len()).filter(|n| !shown.contains(n) && !is_hidden(items[*n].shape)).collect();
+            let (bg, area, _) = container_gump(801, self.is_si);
+            let bh = self.gump_art.get(true, bg, 0).map_or(0.0, |a| a.2);
+            if let Some((root, xl, ya)) = self.gump_frame(bg, (16.0 + gw, (self.view_h - bh - 8.0).max(8.0)), Win::NpcPack, cx) {
+                let origin = (xl, ya);
+                let mut kids = Vec::new();
+                for (pos, &n) in spread_in_area(rest.len(), area).into_iter().zip(rest.iter()) {
+                    let (shape, frame, qty) = (items[n].shape, items[n].frame, items[n].quantity);
+                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.take_from_npc(n, cx), None) {
+                        kids.push(e);
+                    }
+                }
+                out.push((Win::NpcPack, root.children(kids).into_any_element()));
+            }
+        }
+        // 狀態 gump（左下）。
+        if self.show_stats {
+            let sh = if self.is_si { 42 } else { 47 };
+            if let Some((_, _, h, _, _)) = self.gump_art.get(true, sh, 0) {
+                let origin = (8.0, self.view_h - h - 8.0);
+                if let Some((root, xl, ya)) = self.gump_frame(sh, origin, Win::Stats, cx) {
+                    let (name, p, lvl) = {
+                        let l = self.data.as_ref().ok();
+                        let a = l.and_then(|l| l.map.npcs.first());
+                        let p = a.map_or([0i64; 10], |a| a.props);
+                        let lvl = level_of(p[8]);
+                        (a.map_or(String::new(), |a| a.name.clone()), p, lvl)
+                    };
+                    let vals = [p[0], p[1], p[2], p[4], p[6], p[3], p[5], p[8], lvl, p[7]];
+                    let ys = [17.0f32, 26.0, 35.0, 46.0, 55.0, 67.0, 76.0, 86.0, 95.0, 104.0];
+                    let (ox, oy) = (xl, ya);
+                    let fs = 9.0 * k;
+                    let mut kids = vec![div().absolute().left(px(ox + 30.0 * k)).top(px(oy + 5.0 * k)).w(px(95.0 * k)).flex().justify_center().text_size(px(fs)).text_color(muted).child(name).into_any_element()];
+                    for (v, y) in vals.iter().zip(ys) {
+                        kids.push(div().absolute().left(px(ox)).top(px(oy + y * k - 1.0)).w(px(123.0 * k)).flex().justify_end().text_size(px(fs)).text_color(muted).child(v.to_string()).into_any_element());
+                    }
+                    // 底部的狀態圖示（睡眠、中毒、魅惑、飢餓、保護、詛咒、麻痺）。
+                    let flags = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(0, |a| a.flags);
+                    let has = |f: u32| flags >> f & 1 != 0;
+                    let atts = [(has(1), 0u8), (has(8), 1), (has(2), 2), (p[9] <= 9, 3), (has(9), 4), (has(3), 5), (has(7), 6)];
+                    let mut ax = 29.0f32;
+                    for (on, frame) in atts {
+                        if !on {
+                            continue;
+                        }
+                        if let Some((im, w, h, _, _)) = self.gump_art.get(true, if self.is_si { 23 } else { 28 }, frame) {
+                            kids.push(div().absolute().left(px(ox + ax * k)).top(px(oy + 130.0 * k)).w(px(w)).h(px(h)).child(img(im).w(px(w)).h(px(h))).into_any_element());
+                            ax += w / k + 2.0;
+                        }
+                    }
+                    if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
+                        kids.push(
+                            div().id("close-stats").absolute().left(px(ox + 22.0 * k - cxl)).top(px(oy + 124.0 * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                                .on_click(cx.listener(|t, _, _, cx| {
+                                    t.show_stats = false;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    out.push((Win::Stats, root.children(kids).into_any_element()));
+                }
+            }
+        }
+        // 法術書 gump。
+        // 沒有法術書就沒有畫面可看。
+        let avatar_book = self.avatar_book().map(|i| i.circles.unwrap_or_default());
+        self.show_spells &= avatar_book.is_some();
+        if self.show_spells {
+            let book_spells = avatar_book.unwrap_or_default();
+            let (book, spells0, lp, rp) = if self.is_si { (38u16, 28u16, 39u16, 40u16) } else { (43, 33, 44, 45) };
+            if let Some((_, bw, _, _, _)) = self.gump_art.get(true, book, 0) {
+                let origin = (((self.view_w - bw) / 2.0).max(8.0), 8.0);
+                if let Some((root, ox, oy)) = self.gump_frame(book, origin, Win::Spells, cx) {
+                    let page = self.spell_page.min(8);
+                    let area = (36.0f32, 28.0f32, 102.0f32, 66.0f32);
+                    let dims = self.gump_art.get(true, spells0, 0).map_or((44.0, 16.0, 0.0, 0.0), |a| (a.1 / k, a.2 / k, a.3 / k, a.4 / k));
+                    let (spw, sph, sxl, syb) = dims;
+                    let vert = ((area.3 - 4.0 * sph) / 4.0).floor();
+                    let mut kids = Vec::new();
+                    for sp in 0..8usize {
+                        if book_spells[page] >> sp & 1 == 0 {
+                            continue;
+                        }
+                        let ax = if sp < 4 { area.0 + sxl + 1.0 } else { area.0 + area.2 - (spw - sxl) - 2.0 };
+                        let ay = area.1 + syb + (sph + vert) * (sp % 4) as f32;
+                        if let Some((im, w, h, xl, ya)) = self.gump_art.get(true, spells0 + sp as u16, page as u8) {
+                            let n = page * 8 + sp;
+                            kids.push(
+                                div().id(("spellbtn", n)).absolute().left(px(ox + ax * k - xl)).top(px(oy + ay * k - ya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                                    .on_click(cx.listener(move |t, _, _, cx| t.cast_spell(n, cx)))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    let fs = 9.0 * k;
+                    kids.push(div().absolute().left(px(ox + 40.0 * k)).top(px(oy + 18.0 * k)).w(px(44.0 * k)).flex().justify_center().text_size(px(fs)).text_color(muted).child(format!("第{}圈", page + 1)).into_any_element());
+                    for (btn, ax, ay, d) in [(lp, 43.0f32, 25.0f32, -1i32), (rp, 137.0, 25.0, 1)] {
+                        if (d < 0 && page == 0) || (d > 0 && page >= 8) {
+                            continue;
+                        }
+                        if let Some((im, w, h, xl, ya)) = self.gump_art.get(true, btn, 0) {
+                            kids.push(
+                                div().id(("page", btn as usize)).absolute().left(px(ox + ax * k - xl)).top(px(oy + ay * k - ya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                                    .on_click(cx.listener(move |t, _, _, cx| {
+                                        t.spell_page = (t.spell_page as i32 + d).clamp(0, 8) as usize;
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
+                        kids.push(
+                            div().id("close-spells").absolute().left(px(ox + 23.0 * k - cxl)).top(px(oy + 42.0 * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                                .on_click(cx.listener(|t, _, _, cx| {
+                                    t.show_spells = false;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    out.push((Win::Spells, root.children(kids).into_any_element()));
+                }
+            }
+        }
+        if !self.show_inventory {
+            return out;
+        }
+        // 主角 gump（右側）：裝備欄位 + 重量。
+        let actor_shape = if self.is_si { PAPERDOLL } else if self.female { 58 } else { 57 };
+        let aw = if self.is_si { 133.0 * k } else { self.gump_art.get(true, 57, 0).map_or(260.0, |a| a.1) };
+        let actor_x = self.view_w - aw - 8.0 + if self.is_si { 0.0 } else { self.gump_art.get(true, 57, 0).map_or(0.0, |a| a.3) };
+        let worn_idx: Vec<(u8, usize)> = self.worn.iter().filter_map(|&(sl, sh)| self.inventory.iter().position(|i| i.shape == sh).map(|n| (sl, n))).collect();
+        let (load, cap) = {
+            let l = self.data.as_ref().ok();
+            let load = l.map_or(0, |l| total_weight(&self.inventory, &l.weights));
+            (load / 10, l.and_then(|l| l.map.npcs.first()).map_or(0, |a| a.props[0] * 2))
+        };
+        let mut shown_in_actor = std::collections::HashSet::new();
+        if let Some((root, xl, ya)) = self.gump_frame(actor_shape, (actor_x, 8.0), Win::Actor, cx) {
+            let origin = (xl, ya);
+            let mut kids = Vec::new();
+            if self.is_si {
+                let avshape = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(721, |a| a.shape);
+                let wl: Vec<(u8, u16, u8)> = worn_idx.iter().map(|&(sl, n)| (sl, self.inventory[n].shape, self.inventory[n].frame)).collect();
+                kids.extend(self.paperdoll_children(avshape, &wl, origin));
+            }
+            for &(sl, n) in &worn_idx {
+                let (shape, frame, qty) = (self.inventory[n].shape, self.inventory[n].frame, self.inventory[n].quantity);
+                let (pos, hot) = if self.is_si {
+                    let Some(sp) = pd_spot(sl) else { continue };
+                    let (hx, hy) = rexult_data::paperdoll::HOT[sp as usize];
+                    ((hx + 26, hy), Some(22.0 * k))
+                } else {
+                    let Some(pos) = actor_slot_pos(sl) else { continue };
+                    (pos, None)
+                };
+                shown_in_actor.insert(n);
+                if let Some(e) = self.gump_item(("worn", n), shape, frame, qty, self.inventory[n].quality, pos, origin, cx, |t, n, cx| t.toggle_equip(n, cx), hot) {
+                    kids.push(e);
+                }
+            }
+            if let Some((im, w, h, cxl, cya)) = self.gump_art.get(true, 2, 0) {
+                kids.push(
+                    div().id("close-inv").absolute().left(px(origin.0 + 22.0 * k - cxl)).top(px(origin.1 + (if self.is_si { 133.0 } else { 124.0 }) * k - cya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h)))
+                        .on_click(cx.listener(|t, _, _, cx| {
+                            t.show_inventory = false;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            kids.push(div().absolute().left(px(origin.0 + if self.is_si { 33.0 } else { 28.0 } * k)).top(px(origin.1 + if self.is_si { 112.0 } else { 118.0 } * k)).w(px(102.0 * k)).flex().justify_center().text_sm().text_color(muted).child(format!("{load}/{cap}")).into_any_element());
+            out.push((Win::Actor, root.children(kids).into_any_element()));
+        }
+        // 背包 gump（主角 gump 左邊）：其餘的物品。
+        let rest: Vec<usize> = (0..self.inventory.len()).filter(|n| !shown_in_actor.contains(n) && !is_hidden(self.inventory[*n].shape)).collect();
+        let (bg, area, check) = container_gump(801, self.is_si);
+        let (bw, bxl) = self.gump_art.get(true, bg, 0).map_or((260.0, 0.0), |a| (a.1, a.3));
+        let pack_x = actor_x - aw.min(260.0) * 0.0 - bw - 12.0 + bxl;
+        if let Some((root, xl, ya)) = self.gump_frame(bg, (pack_x.max(8.0), 8.0), Win::Pack, cx) {
+            let origin = (xl, ya);
+            let mut kids = Vec::new();
+            for (pos, &n) in spread_in_area(rest.len(), area).into_iter().zip(rest.iter()) {
+                let (shape, frame, qty) = (self.inventory[n].shape, self.inventory[n].frame, self.inventory[n].quantity);
+                if let Some(e) = self.gump_item(("pack", n), shape, frame, qty, self.inventory[n].quality, pos, origin, cx, |t, n, cx| {
+                    let Some(sh) = t.inventory.get(n).map(|i| i.shape) else { return };
+                    let eq = t.data.as_ref().is_ok_and(|l| l.ready.get(&sh).is_some_and(|&s| s != 0));
+                    if t.is_container(sh) {
+                        t.activate_container(ContRef::top(Root::Inv), n, sh, cx)
+                    } else if eq {
+                        t.toggle_equip(n, cx)
+                    } else {
+                        t.use_item(vec![n], cx)
+                    }
+                }, None) {
+                    kids.push(e);
+                }
+            }
+            let _ = check;
+            kids.push(div().absolute().left(px(origin.0 + 8.0)).top(px(origin.1 + 8.0)).text_sm().text_color(muted).child(format!("背包（{} 件）", rest.len())).into_any_element());
+            out.push((Win::Pack, root.children(kids).into_any_element()));
+        }
+        out
+    }
+
+    fn view_bounds(&self) -> Bounds<Pixels> {
+        if f32::from(self.img_bounds.size.width) > 100.0 { self.img_bounds } else { self.surface_bounds }
+    }
+
+    fn world_px(&self, pos: Point<Pixels>) -> (i32, i32) {
+        let b = self.view_bounds();
+        let wx = self.view_origin.0 as f32 * 8.0 + f32::from(pos.x - b.origin.x) / self.scale as f32;
+        let wy = self.view_origin.1 as f32 * 8.0 + f32::from(pos.y - b.origin.y) / self.scale as f32;
+        (wx.floor() as i32, wy.floor() as i32)
+    }
+
+    /// 規劃主角走到 `goal` 的路徑；找不到回傳 false。
+    fn walk_to(&mut self, goal: (u16, u16)) -> bool {
+        let Ok(l) = &self.data else { return false };
+        let Some(a) = l.map.npcs.first() else { return false };
+        match l.col.find_path(a.cur, goal, a.tz as i32, 120_000) {
+            Some(mut p) => {
+                p.reverse();
+                self.path = p;
+                self.path_ms = PATH_STEP_MS;
+                self.blocked_tries = 0;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// usecode 在等目標（`click_on_item`）：把這次點擊換成物件或地面座標回覆給 VM。
+    fn resolve_target(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.status = "".into();
+        let (wx, wy) = self.world_px(pos);
+        let Ok(l) = &self.data else { return };
+        // 人物和物件一樣只看不透明像素（一般點擊用的方框太寬，站在旁邊會搶走目標）。
+        let npc = l.map.npc_hit(wx, wy, self.lift_cutoff, &|o| l.renderer.object_hit(o, wx, wy));
+        // 和一般點擊同一套優先順序：高的、可移動的、有 usecode 的優先。
+        let mut hit: Option<(usize, (u8, bool, bool, u16, u16))> = None;
+        let has_uc = |s: u16| self.talk.read(cx).has_usecode(s);
+        if let Some(sess) = &self.session {
+            for (k, &(ci, j, kind)) in sess.map.iter().enumerate() {
+                if kind == rexult_data::map::ObjKind::Npc {
+                    continue;
+                }
+                let Some(o) = l.map.objects.get(ci).and_then(|v| v.get(j)) else { continue };
+                let key = pick_key(o, has_uc(o.shape));
+                if o.tz < self.lift_cutoff && l.renderer.object_hit(o, wx, wy) && hit.is_none_or(|(_, best)| key > best) {
+                    hit = Some((k, key));
+                }
+            }
+        }
+        // 人物和物件重疊時取畫在前面的。
+        let front = |o: (u8, u16, u16)| (o.0, o.1 as u32 + o.2 as u32);
+        if let Some((n, at)) = npc {
+            if hit.is_none_or(|(_, key)| front(at) >= front((key.0, key.3, key.4))) {
+                self.talk.update(cx, |t, _| t.provide_npc_target(n));
+                self.after_target(cx);
+                return;
+            }
+        }
+        let ground = (!hit.is_some()).then_some(((wx / 8) as i64, (wy / 8) as i64, 0));
+        self.talk.update(cx, |t, _| t.provide_target(hit.map(|h| h.0), ground));
+        self.after_target(cx);
+    }
+
+    fn after_target(&mut self, cx: &mut Context<Self>) {
+        if !self.talk.read(cx).active() {
+            self.talking = false;
+            self.finish_object(cx);
+        }
+        cx.notify();
+    }
+
+    fn on_click(&mut self, pos: Point<Pixels>, clicks: usize, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            return;
+        }
+        self.mouse_pos = pos;
+        self.drag = None;
+        if self.choosing {
+            return;
+        }
+        if self.talking {
+            if self.talk.read(cx).targeting() {
+                self.resolve_target(pos, cx);
+            }
+            return;
+        }
+        let (wx, wy) = self.world_px(pos);
+        self.right.clear_hold();
+        self.pending_talk = None;
+        let Ok(l) = &self.data else { return };
+        let npc = l.map.npc_at_pixel(wx, wy);
+        if let Some(n) = npc {
+            if clicks < 2 {
+                self.label_npc(n, cx);
+            } else {
+                self.labels.clear();
+            }
+        }
+        let Ok(l) = &self.data else { return };
+        if npc == Some(0) {
+            // 與 Exult 相同：雙擊聖者打開身上的裝備與背包。
+            let name = l.map.npcs.first().map_or_else(String::new, |a| a.name.clone());
+            if clicks >= 2 {
+                self.path.clear();
+                self.show_inventory = true;
+                self.status = format!("{name}的物品").into();
+            } else {
+                self.status = format!("{name}（雙擊打開物品欄）").into();
+            }
+        } else if let Some(n) = npc {
+            let Some(target) = l.map.npcs.iter().find(|x| x.num == n) else { return };
+            let name = target.name.clone();
+            let (x, y, _) = target.display_pos();
+            // 與 Exult 相同：已經開著物品視窗、或在戰鬥模式時，雙擊隊友是看他的物品；否則是對話。
+            if clicks >= 2 && target.follow && (self.show_inventory || self.combat) {
+                self.npc_view = Some(n);
+                self.status = format!("{name}的物品").into();
+                cx.notify();
+                return;
+            }
+            if clicks >= 2 && target.knocked_out() {
+                self.status = format!("{name}昏迷中").into();
+                cx.notify();
+                return;
+            }
+            if clicks >= 2 && self.combat {
+                self.path.clear();
+                // Exult `set_target`：之後自動追著這個對象打。
+                self.auto.target = Some(n);
+                self.attack(n, cx);
+                return;
+            }
+            if clicks >= 2 {
+                let near = self.avatar().is_some_and(|(ax, ay)| (x as i32 - ax as i32).abs().max((y as i32 - ay as i32).abs()) <= TALK_RANGE);
+                if near {
+                    self.path.clear();
+                    self.talk_with(n, cx);
+                } else if self.walk_to((x, y)) {
+                    self.pending_talk = Some(n);
+                    self.status = format!("走向 {name}…").into();
+                } else {
+                    self.status = format!("走不到 {name}").into();
+                }
+            } else {
+                self.status = format!("{name}（雙擊對話）").into();
+            }
+        } else {
+            self.click_object((wx, wy), clicks, cx);
+            cx.notify();
+            return;
+        }
+        cx.notify();
+    }
+
+    /// 物品名稱：譯文優先，其次原文，都沒有就顯示編號。
+    fn item_name(&self, shape: u16) -> String {
+        self.counted_name(shape, 1)
+    }
+
+    /// 帶數量的名稱（「5 金幣」），不分外觀。
+    fn counted_name(&self, shape: u16, quantity: u16) -> String {
+        self.shape_text(shape).map_or_else(|| format!("物品 {shape}"), |n| display_name(&n, quantity))
+    }
+
+    /// shape 的原始名稱（譯文優先）。
+    fn shape_text(&self, shape: u16) -> Option<String> {
+        let raw = self.name_override.get(&(shape as usize)).filter(|n| !n.is_empty()).or_else(|| self.data.as_ref().ok().and_then(|l| l.names.get(shape as usize)).filter(|n| !n.is_empty()));
+        raw.cloned()
+    }
+
+    fn misc_text(&self, i: usize) -> Option<String> {
+        let raw = self.name_override.get(&(MISC_BASE + i)).filter(|n| !n.is_empty()).or_else(|| self.data.as_ref().ok().and_then(|l| l.misc_names.get(i)).filter(|n| !n.is_empty()));
+        raw.cloned()
+    }
+
+    /// 依外觀區分的名稱（黑珍珠、麵包…）；`quality` 不知道時給 `None`。
+    fn object_name(&self, shape: u16, frame: u8, quality: Option<u8>, quantity: u16) -> String {
+        let Ok(l) = &self.data else { return self.counted_name(shape, quantity) };
+        // 與 Exult 相同：只有帶品質欄位的類別才拿品質來比對。
+        let quality = quality.filter(|_| matches!(l.infos.get(shape).class, 2 | 6 | 7 | 11 | 12 | 13));
+        let text = self.shape_text(shape).unwrap_or_else(|| format!("物品 {shape}"));
+        let misc = |i: usize| self.misc_text(i);
+        let npc = |num: usize| l.map.npcs.iter().find(|n| n.num == num && !n.unused && !n.name.is_empty()).map(|n| n.name.clone());
+        l.frame_names.name(shape, frame, quality, quantity, &NameSources { shape: &text, misc: &misc, npc: &npc })
+    }
+
+    pub(crate) fn add_label(&mut self, at: LabelAt, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.labels.retain(|l| l.at != at);
+        self.labels.push(Label { text, at, age: 0 });
+    }
+
+    /// NPC 的名字：認識了才叫名字，否則是他的種類（守衛、女人…）；聖者一律是「聖者」。
+    fn label_npc(&mut self, num: usize, cx: &mut Context<Self>) {
+        let Ok(l) = &self.data else { return };
+        let Some(n) = l.map.npcs.iter().find(|n| n.num == num) else { return };
+        let met = num != 0 && (n.flags >> rexult_data::vm::FLAG_MET & 1 != 0 || self.talk.read(cx).npc_met(num));
+        let text = if num == 0 {
+            // 與 Exult 相同：點自己顯示雜項名稱裡的「yourself」。
+            let i = if self.is_si { 0x4e } else { 0x42 };
+            self.misc_text(i).unwrap_or_else(|| self.item_name(n.shape))
+        } else if met && !n.name.is_empty() {
+            n.name.clone()
+        } else {
+            self.item_name(n.shape)
+        };
+        self.add_label(LabelAt::Npc(num), text);
+    }
+
+    /// 浮在畫面上的名稱。
+    fn label_elements(&self) -> Vec<gpui::AnyElement> {
+        let Ok(l) = &self.data else { return Vec::new() };
+        let k = self.scale as f32;
+        let to_screen = |wx: i32, wy: i32| ((wx - self.view_origin.0 * 8) as f32 * k, (wy - self.view_origin.1 * 8) as f32 * k);
+        let mut out = Vec::new();
+        for label in &self.labels {
+            let (x, y) = match label.at {
+                LabelAt::Gump(x, y) => (x as f32, y as f32),
+                LabelAt::World(wx, wy) => to_screen(wx, wy),
+                LabelAt::Npc(num) => {
+                    let Some(n) = l.map.npcs.iter().find(|n| n.num == num && !n.unused) else { continue };
+                    let (tx, ty, _) = n.display_pos();
+                    let ci = (ty as usize / 16) * 192 + tx as usize / 16;
+                    let found = l.map.objects.get(ci).and_then(|v| v.iter().filter(|o| o.kind == rexult_data::map::ObjKind::Npc && o.tx == tx && o.ty == ty).find_map(|o| l.renderer.object_bounds(o)));
+                    let Some((x0, y0, _, _)) = found else { continue };
+                    to_screen(x0, y0)
+                }
+            };
+            // 黑邊黃字，任何底色都看得清楚。
+            for (dx, dy, color) in [(-1.0, 0.0, 0x000000), (1.0, 0.0, 0x000000), (0.0, -1.0, 0x000000), (0.0, 1.0, 0x000000), (0.0, 0.0, 0xffe070)] {
+                out.push(div().absolute().left(px(x.max(0.0) + dx)).top(px(y.max(0.0) + dy)).whitespace_nowrap().text_size(px(8.0 * k)).font_weight(FontWeight::BOLD).text_color(rgb(color)).child(label.text.clone()).into_any_element());
+            }
+        }
+        out
+    }
+
+    /// 點到世界物件：單擊顯示名稱；雙擊執行該 shape 的 usecode（沒有的話，拿得動的就撿起來）。
+    fn click_object(&mut self, (wx, wy): (i32, i32), clicks: usize, cx: &mut Context<Self>) {
+        use rexult_data::map::ObjKind;
+        let Some((ax, ay)) = self.avatar() else { return };
+        let Ok(l) = &self.data else { return };
+        // 附近被點到（不透明像素）的物件，偏好有 usecode 的、可移動的、最上層的。
+        let (cx0, cx1) = (((ax as i32 - 16) / 16).max(0), ((ax as i32 + 16) / 16).min(191));
+        let (cy0, cy1) = (((ay as i32 - 16) / 16).max(0), ((ay as i32 + 16) / 16).min(191));
+        let has_uc = |shape: u16| self.talk.read(cx).has_usecode(shape);
+        let mut best: Option<((u8, bool, bool, u16, u16), usize, usize)> = None;
+        for cy in cy0..=cy1 {
+            for cxx in cx0..=cx1 {
+                let ci = cy as usize * 192 + cxx as usize;
+                for (i, o) in l.map.objects[ci].iter().enumerate() {
+                    if o.kind != ObjKind::Npc && o.tz < self.lift_cutoff && l.renderer.object_hit(o, wx, wy) {
+                        let key = pick_key(o, has_uc(o.shape));
+                        if best.is_none_or(|(k, _, _)| key > k) {
+                            best = Some((key, ci, i));
+                        }
+                    }
+                }
+            }
+        }
+        let Some((_, ci, i)) = best else {
+            // 點到空地：走過去（比 Exult 只認右鍵直覺）。
+            self.walk_to_pixel(wx, wy);
+            return;
+        };
+        let o = l.map.objects[ci][i];
+        // 點到屋頂、樓板這類高處又沒有互動的東西：當成點到它底下的地面（高度會讓畫面位置偏移），走過去。
+        let az = l.map.npcs.first().map_or(0, |a| a.tz);
+        if o.tz > az + 2 && o.kind != ObjKind::Loose && !has_uc(o.shape) && l.infos.get(o.shape).class != 6 {
+            let (tx, ty) = ((wx + 4 * o.tz as i32).div_euclid(8), (wy + 4 * o.tz as i32).div_euclid(8));
+            self.walk_to_near(tx, ty, 2);
+            return;
+        }
+        let uc = has_uc(o.shape);
+        let quantity = if o.kind == ObjKind::Loose && l.infos.get(o.shape).class == 3 { (o.quality & 0x7f) as u16 } else { 1 };
+        let name = self.object_name(o.shape, o.frame, Some(o.quality), quantity);
+        if clicks < 2 {
+            if let Some((x0, y0, _, _)) = l.renderer.object_bounds(&o) {
+                self.add_label(LabelAt::World(x0, y0), name.clone());
+            }
+        } else {
+            self.labels.clear();
+        }
+        let Ok(l) = &self.data else { return };
+        // 與 Exult 相同：固定又沒有互動的景物只顯示名稱。
+        if o.kind != ObjKind::Loose && !uc && l.infos.get(o.shape).class != 6 {
+            self.status = name.into();
+            return;
+        }
+        if clicks < 2 {
+            self.status = name.into();
+            if o.kind == ObjKind::Loose {
+                let mp = self.mouse_pos;
+                self.drag = Some(Drag { src: DragSrc::World(ci, i), shape: o.shape, frame: o.frame, start: mp, pos: mp, active: false });
+            }
+            return;
+        }
+        let dist = (o.tx as i32 - ax as i32).abs().max((o.ty as i32 - ay as i32).abs());
+        let locked = self.locked(o.shape);
+        if locked && !uc {
+            self.status = format!("{name}鎖住了").into();
+            return;
+        }
+        let Ok(l) = &self.data else { return };
+        if l.infos.get(o.shape).class == 6 && !locked {
+            if dist > 4 {
+                self.status = format!("{name}太遠了，走近一點").into();
+            } else {
+                let key = (o.tx, o.ty, o.tz, o.shape);
+                let empty = l.map.contents.get(&key).is_none_or(|v| v.is_empty());
+                self.open_window(ContRef::top(Root::World(key)));
+                self.show_inventory = true;
+                self.status = if empty { format!("{name}是空的").into() } else { format!("打開了{name}").into() };
+            }
+            return;
+        }
+        if uc {
+            if dist > 6 {
+                self.status = format!("{name}太遠了，走近一點").into();
+            } else {
+                self.run_object(ci, i, cx);
+            }
+            return;
+        }
+        let weight = l.weights.get(o.shape as usize).copied().unwrap_or(0);
+        self.status = if o.kind != ObjKind::Loose || weight == 0 {
+            format!("{name}沒有反應").into()
+        } else if dist > 3 {
+            format!("{name}太遠了，走近一點").into()
+        } else if {
+            let load = total_weight(&self.inventory, &l.weights);
+            let cap = l.map.npcs.first().map_or(100, |a| a.props[0] * 2) * 10;
+            load + weight as i64 > cap
+        } {
+            format!("{name}太重了，拿不動").into()
+        } else {
+            let mut it = Item::new(o.shape, o.frame, carried(l.infos.get(o.shape).class, o.shape, o.quality));
+            if let Ok(l) = &mut self.data {
+                it.circles = l.map.books.remove(&(o.tx, o.ty, o.tz, o.shape));
+                it.quality = stored_quality(l.infos.get(o.shape).class, o.shape, o.quality);
+            }
+            self.inventory.push(it);
+            if let Ok(l) = &mut self.data {
+                l.map.objects[ci].remove(i);
+            }
+            self.dirty = true;
+            format!("撿起了{name}").into()
+        };
+    }
+
+    /// 對 `objects[ci][i]` 執行它的 usecode：把附近的物件做成快照交給 VM，結束後把差異套回世界。
+    fn run_object(&mut self, ci: usize, i: usize, cx: &mut Context<Self>) {
+        use rexult_data::map::ObjKind;
+        use rexult_data::vm::WorldObj;
+        let Ok(l) = &self.data else { return };
+        let item = l.map.objects[ci][i];
+        let (ix, iy) = (item.tx as i32, item.ty as i32);
+        let (cx0, cx1) = (((ix - 40) / 16).max(0), ((ix + 40) / 16).min(191));
+        let (cy0, cy1) = (((iy - 40) / 16).max(0), ((iy + 40) / 16).min(191));
+        let mut map = Vec::new();
+        let mut base = Vec::new();
+        let mut item_idx = 0;
+        for cy in cy0..=cy1 {
+            for cxx in cx0..=cx1 {
+                let cj = cy as usize * 192 + cxx as usize;
+                for (j, o) in l.map.objects[cj].iter().enumerate() {
+                    if o.kind == ObjKind::Npc || (o.tx as i32 - ix).abs() > 40 || (o.ty as i32 - iy).abs() > 40 {
+                        continue;
+                    }
+                    if (cj, j) == (ci, i) {
+                        item_idx = base.len();
+                    }
+                    map.push((cj, j, o.kind));
+                    base.push(WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                }
+            }
+        }
+        let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
+        let hour = (self.clock / 60) as i64;
+        let shape = item.shape;
+        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone() });
+        let conts = self.push_items(cx);
+        self.push_props(cx);
+        self.talk.update(cx, |t, _| t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts));
+        if self.talk.read(cx).active() {
+            self.talking = true; // 物件說了話（告示、書…）：顯示對話框，結束時再套用變更
+            if self.talk.read(cx).targeting() {
+                self.status = "請在地圖上點選目標（Esc 取消）".into();
+            }
+        } else {
+            self.finish_object(cx);
+        }
+        cx.notify();
+    }
+
+    /// 使用背包第 `n` 件（吃、喝、讀…）：它當作主角腳下的物件執行 usecode；用掉就從背包移除。
+    fn use_item(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            return;
+        }
+        if node(&self.inventory, &path).is_some_and(|i| i.shape == 761) {
+            self.open_spellbook(cx);
+            return;
+        }
+        use rexult_data::map::ObjKind;
+        use rexult_data::vm::WorldObj;
+        if self.talking || self.session.is_some() {
+            return;
+        }
+        let Some((shape, frame, qty, item_quality)) = node(&self.inventory, &path).map(|i| (i.shape, i.frame, i.quantity, i.quality)) else { return };
+        if !self.talk.read(cx).has_usecode(shape) {
+            self.status = format!("{}不能這樣用", self.object_name(shape, frame, None, 1)).into();
+            cx.notify();
+            return;
+        }
+        let Some((ax, ay)) = self.avatar() else { return };
+        let Ok(l) = &self.data else { return };
+        let az = l.map.npcs.first().map_or(0, |a| a.tz);
+        let (ix, iy) = (ax as i32, ay as i32);
+        let (cx0, cx1) = (((ix - 40) / 16).max(0), ((ix + 40) / 16).min(191));
+        let (cy0, cy1) = (((iy - 40) / 16).max(0), ((iy + 40) / 16).min(191));
+        let mut map = Vec::new();
+        let mut base = Vec::new();
+        for cy in cy0..=cy1 {
+            for cxx in cx0..=cx1 {
+                let cj = cy as usize * 192 + cxx as usize;
+                for (j, o) in l.map.objects[cj].iter().enumerate() {
+                    if o.kind == ObjKind::Npc || (o.tx as i32 - ix).abs() > 40 || (o.ty as i32 - iy).abs() > 40 {
+                        continue;
+                    }
+                    map.push((cj, j, o.kind));
+                    base.push(WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                }
+            }
+        }
+        let item_idx = base.len();
+        map.push((0, 0, ObjKind::Npc));
+        let keeps_count = l.infos.get(shape).class == 3 || shape == KEY_SHAPE;
+        base.push(WorldObj { shape, frame, quality: if keeps_count { qty.min(255) as u8 } else { item_quality }, pos: (ax as i64, ay as i64, az as i64), removed: false, created: false, placed: false });
+        let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
+        let hour = (self.clock / 60) as i64;
+        self.session = Some(ObjSession { inv: Some((path, item_idx)), inv_item: Some((shape, frame, qty)), map, base: base.clone() });
+        let conts = self.push_items(cx);
+        self.push_props(cx);
+        self.talk.update(cx, |t, _| t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts));
+        if self.talk.read(cx).active() {
+            self.talking = true;
+            if self.talk.read(cx).targeting() {
+                self.status = "請在地圖上點選目標（Esc 取消）".into();
+            }
+        } else {
+            self.finish_object(cx);
+        }
+        cx.notify();
+    }
+
+    /// usecode 蛋啟動：以蛋當 item 執行函式 `fun`（事件 3 = egg_proximity）。
+    fn run_egg(&mut self, fun: u16, pos: (u16, u16, u8), shape: u16, frame: u8, cx: &mut Context<Self>) {
+        self.run_function(fun, pos, shape, frame, 3, Caller::Egg, cx);
+    }
+
+    /// 以主角為施法者執行法術 usecode（`0x640 + 法術編號`，事件 1）。
+    /// 身上（含袋子裡）的第一本法術書。
+    fn avatar_book(&self) -> Option<&Item> {
+        flatten(&self.inventory).1.iter().find_map(|p| node(&self.inventory, p).filter(|i| i.shape == 761))
+    }
+
+    fn avatar_book_mut(&mut self) -> Option<&mut Item> {
+        let path = flatten(&self.inventory).1.into_iter().find(|p| node(&self.inventory, p).is_some_and(|i| i.shape == 761))?;
+        let (&last, parent) = path.split_last()?;
+        list_mut(&mut self.inventory, parent)?.get_mut(last)
+    }
+
+    fn open_spellbook(&mut self, cx: &mut Context<Self>) {
+        if self.avatar_book().is_some() {
+            self.show_spells = true;
+            self.raise(Win::Spells);
+        } else {
+            self.status = "身上沒有法術書".into();
+        }
+        cx.notify();
+    }
+
+    fn toggle_spells(&mut self, cx: &mut Context<Self>) {
+        if self.show_spells {
+            self.show_spells = false;
+            cx.notify();
+        } else {
+            self.open_spellbook(cx);
+        }
+    }
+
+    /// 聖者的性別決定外形、臉與 usecode 的 `is_pc_female`。
+    fn set_gender(&mut self, female: bool, cx: &mut Context<Self>) {
+        self.female = female;
+        if let Ok(l) = &mut self.data {
+            let r = &l.renderer;
+            if let Some(a) = l.map.npcs.first_mut() {
+                a.shape = if female { 989 } else { 721 };
+                a.stand(&|s, f| r.has_frame(s, f));
+            }
+            l.map.sync_npc_objects();
+        }
+        self.talk.update(cx, |t, _| t.set_female(female));
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// 劇情裡角色用這個名字稱呼聖者。
+    fn set_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Ok(l) = &mut self.data {
+            if let Some(a) = l.map.npcs.first_mut() {
+                a.name = name.to_string();
+            }
+        }
+        self.talk.update(cx, |t, _| t.set_avatar_name(name));
+    }
+
+    fn start_game(&mut self, female: bool, cx: &mut Context<Self>) {
+        self.choosing = false;
+        let typed: String = self.name_input.read(cx).value().trim().chars().take(16).collect();
+        let name = if typed.is_empty() { "聖者".to_string() } else { typed };
+        self.set_name(&name, cx);
+        self.set_gender(female, cx);
+        self.status = format!("歡迎，{name}").into();
+    }
+
+    /// 施法（條件與消耗同 Exult）：等級、法力、藥材都夠才放得出來。
+    fn cast_spell(&mut self, spell: usize, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            return;
+        }
+        if self.weather.0 == 3 {
+            self.status = "魔法風暴：法術失效".into();
+            cx.notify();
+            return;
+        }
+        if self.talking || self.session.is_some() {
+            return;
+        }
+        let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+        let circle = (spell / 8) as i64;
+        let cost = spells::mana_cost(kind, spell);
+        // `worn` 只記 shape：戴的是背包裡第一個同款的（`toggle_equip` 保證）。
+        let ring = self.worn.iter().any(|w| w.1 == 296).then(|| self.inventory.iter().find(|i| i.shape == 296).map(|i| (i.shape, i.frame))).flatten();
+        let need = if spells::reagent_ring(kind, ring) { Vec::new() } else { spells::reagents(kind, spell) };
+        let Ok(l) = &self.data else { return };
+        let Some(a) = l.map.npcs.first() else { return };
+        let (mana, level) = (a.props[5], level_of(a.props[8]));
+        let (x, y, z) = (a.cur.0, a.cur.1, a.tz);
+        let missing = spells::missing(&self.inventory, &need);
+        let problem = if !contains_shape(&self.inventory, 761) {
+            Some("需要法術書（背包裡沒有）".to_string())
+        } else if level < circle {
+            Some(format!("等級不夠（第 {circle} 圈需要 {circle} 級，現在 {level} 級）"))
+        } else if mana < cost {
+            Some(format!("法力不足（需要 {cost}，現有 {mana}）"))
+        } else if !self.talk.read(cx).has_function(0x640 + spell as u32) {
+            // 放不出來就不扣藥材與法力。
+            Some("這個法術無法施放".to_string())
+        } else if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|&f| self.object_name(spells::REAGENT_SHAPE, f, None, 1)).collect();
+            Some(format!("缺少藥材：{}", names.join("、")))
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            self.status = p.into();
+            cx.notify();
+            return;
+        }
+        for &f in &need {
+            if let Some((parent, n)) = spells::take_one(&mut self.inventory, f) {
+                fix_open(&mut self.open, &ContRef { root: Root::Inv, path: parent }, n);
+            }
+        }
+        if let Ok(l) = &mut self.data {
+            if let Some(a) = l.map.npcs.first_mut() {
+                a.props[5] -= cost;
+            }
+        }
+        // Exult 施法時會把視窗全部收起來。
+        self.close_all();
+        self.status = format!("施放第 {} 圈法術 #{}", circle, spell % 8 + 1).into();
+        self.run_function(0x640 + spell as u16, (x, y, z), 0, 0, 1, Caller::Npc(0), cx);
+    }
+
+    /// 執行 script 排定的 usecode 呼叫。
+    pub(crate) fn run_call(&mut self, c: scripts::Call, cx: &mut Context<Self>) {
+        let who = match (c.npc, &self.data) {
+            (Some(n), _) => Caller::Npc(n),
+            (None, Ok(l)) => {
+                let (x, y, z) = c.at;
+                let ci = (y as usize / 16) * 192 + x as usize / 16;
+                let found = l.map.objects[ci].iter().position(|o| o.kind != rexult_data::map::ObjKind::Npc && (o.tx, o.ty, o.tz, o.shape) == (x, y, z, c.shape));
+                found.map_or(Caller::Egg, |i| Caller::Object(ci, i))
+            }
+            _ => Caller::Egg,
+        };
+        // 排隊等著的時候怪物可能已經死了。
+        if let (Some(n), Ok(l)) = (c.npc, &self.data) {
+            if n >= l.base_npcs && l.map.npcs.get(n).is_none_or(|m| m.unused) {
+                return;
+            }
+        }
+        // 蛋孵出的怪物不在 VM 的 NPC 清單裡，先登記。
+        if let (Some(n), Ok(l)) = (c.npc, &self.data) {
+            if let Some(npc) = l.map.npcs.get(n).filter(|_| n >= l.base_npcs) {
+                let (shape, alignment, pos) = (npc.shape, npc.alignment, (npc.cur.0 as i64, npc.cur.1 as i64, npc.tz as i64));
+                self.talk.update(cx, |t, _| t.register_monster(n, shape, alignment, pos));
+            }
+        }
+        self.run_function(c.function, c.at, c.shape, c.frame, c.event, who, cx);
+    }
+
+    fn run_function(&mut self, fun: u16, (x, y, z): (u16, u16, u8), shape: u16, frame: u8, event: i64, who: Caller, cx: &mut Context<Self>) {
+        use rexult_data::map::ObjKind;
+        use rexult_data::vm::WorldObj;
+        if self.talking || self.session.is_some() || !self.talk.read(cx).has_function(fun as u32) {
+            return;
+        }
+        let Ok(l) = &self.data else { return };
+        let (map_objs, mut base) = snapshot(&l.map, (x as i32, y as i32));
+        let mut map = map_objs;
+        let object = match who {
+            Caller::Object(ci, i) => map.iter().position(|&(c, j, _)| (c, j) == (ci, i)),
+            _ => None,
+        };
+        // 蛋本身：放在快照最後，對應的世界位置用 Npc 當作「不套回」的記號。
+        let egg_idx = if let Some(k) = object {
+            k
+        } else if let Caller::Npc(n) = who {
+            (1 << 30) + n
+        } else {
+            map.push((0, 0, ObjKind::Npc));
+            base.push(WorldObj { shape, frame, quality: 0, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false });
+            base.len() - 1
+        };
+        let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
+        let hour = (self.clock / 60) as i64;
+        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone() });
+        let conts = self.push_items(cx);
+        self.push_props(cx);
+        self.talk.update(cx, |t, _| t.start_object(egg_idx, fun as u32, event, base, &npc_pos, hour, conts));
+        if self.talk.read(cx).active() {
+            self.talking = true;
+            if self.talk.read(cx).targeting() {
+                self.status = "請在地圖上點選目標（Esc 取消）".into();
+            }
+        } else {
+            self.finish_object(cx);
+        }
+        cx.notify();
+    }
+
+    /// 取回 VM 裡的物件，與快照比對，把變更套回世界。
+    /// 執行 usecode 前：把背包、NPC 身上與快照中各容器的內容攤平交給 VM，回傳容器部分。
+    fn push_items(&mut self, cx: &mut Context<Self>) -> std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>> {
+        let mut conts = std::collections::HashMap::new();
+        let Ok(l) = &self.data else { return conts };
+        let (inv, inv_paths) = flatten(&self.inventory);
+        let mut npcs = Vec::new();
+        let mut npc_lists = Vec::new();
+        for (n, npc) in l.map.npcs.iter().enumerate().take(l.base_npcs).skip(1) {
+            let (list, paths) = flatten(&npc.items);
+            npcs.push((n, paths));
+            npc_lists.push((n, list));
+        }
+        let mut cont_paths = std::collections::HashMap::new();
+        for (k, &(ci, j, kind)) in self.session.iter().flat_map(|s| s.map.iter().enumerate()) {
+            if kind == rexult_data::map::ObjKind::Npc {
+                continue;
+            }
+            let Some(o) = l.map.objects.get(ci).and_then(|v| v.get(j)) else { continue };
+            if let Some(items) = l.map.contents.get(&(o.tx, o.ty, o.tz, o.shape)) {
+                let (list, paths) = flatten(items);
+                conts.insert(k, list);
+                cont_paths.insert(k, paths);
+            }
+        }
+                let book = self.avatar_book().and_then(|i| i.circles).unwrap_or_default();
+        self.pushed = Some(Pushed { inv: inv_paths, npcs, conts: cont_paths, book });
+        self.talk.update(cx, |t, _| {
+            t.set_inventory(inv);
+            t.set_npc_items(npc_lists);
+            t.set_book(book);
+        });
+        conts
+    }
+
+    /// 執行後：把 VM 改過的清單套回（要在世界物件變更之前，容器的鍵還是舊的）。
+    /// 回傳被拿掉、還沒有新主人的法術書內容。
+    fn pull_items(&mut self, objs: &[rexult_data::vm::WorldObj], cx: &mut Context<Self>) -> Vec<Extra> {
+        let mut pool = Vec::new();
+        let Some(pushed) = self.pushed.take() else { return pool };
+        // usecode 可能拿走了開著的袋子或它前面的東西：記下是哪種容器，套回後對不上就關掉。
+        let shapes: Vec<(u32, u16)> = self.open.iter().filter(|o| !o.r.path.is_empty()).filter_map(|o| self.container_shape(&o.r).map(|s| (o.id, s))).collect();
+        let inv = self.talk.read(cx).inventory();
+        let book = self.talk.read(cx).book();
+        let (conts, npc_items) = self.talk.update(cx, |t, _| t.take_items());
+        let Ok(l) = &mut self.data else { return pool };
+        // 世界裡被拿掉的東西身上的法術與 quality 先收下。
+        for (k, _) in objs.iter().enumerate().filter(|(_, o)| o.removed) {
+            let Some(&(ci, j, kind)) = self.session.as_ref().and_then(|s| s.map.get(k)) else { continue };
+            if kind == rexult_data::map::ObjKind::Npc {
+                continue; // 沒有對應世界物件的項目
+            }
+            let Some(old) = l.map.objects.get(ci).and_then(|v| v.get(j)) else { continue };
+            let circles = if old.shape == BOOK_SHAPE { l.map.books.remove(&(old.tx, old.ty, old.tz, old.shape)) } else { None };
+            let extra = Extra { shape: old.shape, quality: stored_quality(l.infos.get(old.shape).class, old.shape, old.quality), circles };
+            if !extra.is_empty() {
+                pool.push(extra);
+            }
+        }
+        // 背包、NPC、容器的清單一起套回（東西可能在任兩份之間移動）。
+        enum Home {
+            Inv,
+            Npc(usize),
+            Cont(ContainerKey),
+        }
+        let mut homes = Vec::new();
+        let mut lists = Vec::new();
+        if let Some(flat) = inv {
+            homes.push(Home::Inv);
+            lists.push(Synced { items: std::mem::take(&mut self.inventory), flat, paths: pushed.inv });
+        }
+        for (n, paths) in pushed.npcs {
+            if let (Some(npc), Some(flat)) = (l.map.npcs.get_mut(n), npc_items.get(n)) {
+                homes.push(Home::Npc(n));
+                lists.push(Synced { items: std::mem::take(&mut npc.items), flat: flat.clone(), paths });
+            }
+        }
+        let mut cont_paths = pushed.conts;
+        for (k, flat) in conts {
+            let Some(&(ci, j, _)) = self.session.as_ref().and_then(|s| s.map.get(k)) else { continue };
+            let Some(o) = l.map.objects.get(ci).and_then(|v| v.get(j)) else { continue };
+            let key = (o.tx, o.ty, o.tz, o.shape);
+            homes.push(Home::Cont(key));
+            lists.push(Synced { items: l.map.contents.remove(&key).unwrap_or_default(), flat, paths: cont_paths.remove(&k).unwrap_or_default() });
+        }
+        apply_lists(&mut lists, &mut pool);
+        // 能疊的是數量類（3）；鑰匙的那個欄位是編號，不能拆。
+        let stackable = |s: u16| l.infos.get(s).class == 3 || s == KEY_SHAPE;
+        for list in &mut lists {
+            split_unstackable(&mut list.items, &stackable);
+        }
+        for (home, list) in homes.into_iter().zip(lists) {
+            match home {
+                Home::Inv => self.inventory = list.items,
+                Home::Npc(n) => l.map.npcs[n].items = list.items,
+                Home::Cont(key) => {
+                    if !list.items.is_empty() {
+                        l.map.contents.insert(key, list.items);
+                    }
+                }
+            }
+        }
+        for (id, shape) in shapes {
+            if self.open.iter().find(|o| o.id == id).and_then(|o| self.container_shape(&o.r)) != Some(shape) {
+                self.open.retain(|o| o.id != id);
+            }
+        }
+        // 法術書內容只在 usecode 真的改過時寫回（它可能剛給了一本新的並把法術加進去）。
+        if let Some(book) = book.filter(|b| *b != pushed.book) {
+            if let Some(it) = self.avatar_book_mut() {
+                it.circles = Some(book);
+            }
+        }
+        pool
+    }
+
+    fn push_props(&mut self, cx: &mut Context<Self>) {
+        let Ok(l) = &self.data else { return };
+        let props: Vec<(usize, [i64; 10])> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.props)).collect();
+        let combat = self.combat;
+        let now: Vec<(usize, u8, u8)> = l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| (n.num, if n.follow { if combat { 0 } else { 31 } } else { n.action.unwrap_or(n.schedule_type) }, n.alignment)).collect();
+        self.talk.update(cx, |t, _| {
+            t.set_props(&props);
+            t.set_schedules(&now);
+            t.set_in_combat(combat);
+        });
+    }
+
+    /// 執行後：把 VM 改過的屬性（生命、法力…）寫回；生命歸零的 NPC 倒下。
+    fn pull_props(&mut self, cx: &mut Context<Self>) {
+        let vp = self.talk.read(cx).props();
+        let Ok(l) = &mut self.data else { return };
+        let mut died = Vec::new();
+        for n in l.map.npcs.iter_mut().take(l.base_npcs) {
+            let Some(&p) = vp.get(n.num) else { continue };
+            if p != n.props {
+                n.props = p;
+                if n.num != 0 && !n.unused && n.is_dying() {
+                    died.push(n.num);
+                }
+            }
+        }
+        // 先讓 VM 知道，隊伍名單才不含死者；屍體等物品套回後再做。
+        for &n in &died {
+            self.talk.update(cx, |t, _| t.set_npc_flag(n, 4));
+        }
+        self.deaths.extend(died);
+    }
+
+    /// 依 usecode 的隊伍旗標更新哪些 NPC 跟隨主角。
+    fn sync_party(&mut self, cx: &mut Context<Self>) {
+        let party = self.talk.read(cx).party();
+        let Ok(l) = &mut self.data else { return };
+        for n in l.map.npcs.iter_mut().skip(1) {
+            let f = party.contains(&{ n.num });
+            if n.follow && !f {
+                n.path.clear();
+                n.path_goal = None;
+                n.held = false;
+            }
+            n.follow = f;
+        }
+    }
+
+    fn finish_object(&mut self, cx: &mut Context<Self>) {
+        self.apply_usecode(cx);
+        self.settle_deaths(cx);
+    }
+
+    fn apply_usecode(&mut self, cx: &mut Context<Self>) {
+        if let Some((t, rep)) = self.talk.update(cx, |t, _| t.take_music()) {
+            self.music.play(t, rep);
+        }
+        if let Some(w) = self.talk.update(cx, |t, _| t.take_weather()) {
+            self.weather = (w.clamp(0, 6) as u8, 15);
+            self.dirty = true;
+        }
+        let w = self.weather.0 as i64;
+        self.talk.update(cx, |t, _| t.put_weather(w));
+        self.pull_props(cx);
+        self.sync_party(cx);
+        let mut scripts = self.talk.update(cx, |t, _| t.take_scripts());
+        // 背包裡的物品沒有世界物件可播：趁快照還在先跑完（用掉、換影格）。
+        if let Some(k) = self.session.as_ref().and_then(|s| s.inv.as_ref()).map(|i| i.1) {
+            scripts.retain(|e| match e {
+                rexult_data::vm::Event::Script { target: rexult_data::vm::ScriptTarget::Obj(i), ops, .. } if *i == k => {
+                    // 它要說的話浮在聖者頭上。
+                    for pair in ops.windows(2) {
+                        if let [rexult_data::script::Cell::Int(0x52), rexult_data::script::Cell::Str(text)] = pair {
+                            self.add_label(LabelAt::Npc(0), text.trim_matches(['@', ' ']).to_string());
+                        }
+                    }
+                    self.talk.update(cx, |t, _| t.finish_script(k, ops.clone()));
+                    false
+                }
+                _ => true,
+            });
+        }
+        let objs = if self.session.is_some() { self.talk.update(cx, |t, _| t.take_world()) } else { Vec::new() };
+        let mut extras = self.pull_items(&objs, cx);
+        use rexult_data::map::FixedObject;
+        let Some(sess) = self.session.take() else {
+            // 純對話：沒有物件快照，只有 NPC 的 script。
+            self.queue_scripts(scripts, &[], &[]);
+            return;
+        };
+        if let Some((path, k)) = sess.inv {
+            // 背包物品被用掉（removed）就少一件；否則同步它的影格。VM 可能已改過背包，位置不對就依 shape 找。
+            if let (Some(o), Some(&(shape, frame, _))) = (objs.get(k), sess.inv_item.as_ref()) {
+                let same = |i: &Item| i.shape == shape && i.frame == frame;
+                let found = if node(&self.inventory, &path).is_some_and(same) {
+                    Some(path)
+                } else {
+                    let (_, paths) = flatten(&self.inventory);
+                    paths.into_iter().find(|p| node(&self.inventory, p).is_some_and(same))
+                };
+                if let Some((&last, parent)) = found.as_deref().and_then(<[usize]>::split_last) {
+                    if let Some(list) = list_mut(&mut self.inventory, parent) {
+                        if !o.removed {
+                            // 只寫回這件物件本身被改過的欄位：usecode 可能另外經背包清單改了它。
+                            let before = &sess.base[k];
+                            if o.shape != before.shape {
+                                list[last].shape = o.shape;
+                            }
+                            if o.frame != before.frame {
+                                list[last].frame = o.frame;
+                            }
+                            let keeps_count = self.data.as_ref().is_ok_and(|l| l.infos.get(shape).class == 3) || shape == KEY_SHAPE;
+                            if !keeps_count && o.quality != before.quality {
+                                list[last].quality = o.quality;
+                            }
+                        } else if units(shape, list[last].quantity) > 1 {
+                            list[last].quantity -= 1;
+                        } else {
+                            list.remove(last);
+                            fix_open(&mut self.open, &ContRef { root: Root::Inv, path: parent.to_vec() }, last);
+                        }
+                    }
+                }
+            }
+        }
+        let Ok(l) = &mut self.data else { return };
+        let mut remove: Vec<(usize, usize)> = Vec::new();
+        let mut add: Vec<(usize, FixedObject)> = Vec::new();
+        // 只有「會擋路的一般物件」變了才需要重算碰撞（門另外處理）。
+        let blocks = |shape: u16| {
+            let i = l.infos.get(shape);
+            i.solid && !i.door
+        };
+        let mut solid_changed = false;
+        // 換了 shape 或位置的容器，內容物要跟著走。
+        let mut moved: Vec<(ContainerKey, ContainerKey)> = Vec::new();
+        let chunk_of = |x: u16, y: u16| (y as usize / 16) * 192 + x as usize / 16;
+        for (k, o) in objs.iter().enumerate() {
+            if k < sess.base.len() {
+                let (ci, i, kind) = sess.map[k];
+                if kind == rexult_data::map::ObjKind::Npc {
+                    continue; // 蛋這類沒有對應世界物件的項目
+                }
+                if *o == sess.base[k] {
+                    continue;
+                }
+                solid_changed |= blocks(sess.base[k].shape) || blocks(o.shape);
+                if o.removed {
+                    remove.push((ci, i));
+                    continue;
+                }
+                let (x, y) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16);
+                let new = FixedObject { kind, tx: x, ty: y, tz: o.pos.2.clamp(0, 255) as u8, shape: o.shape, frame: o.frame, quality: o.quality };
+                if let Some(old) = l.map.objects[ci].get(i) {
+                    moved.push(((old.tx, old.ty, old.tz, old.shape), (new.tx, new.ty, new.tz, new.shape)));
+                }
+                if chunk_of(x, y) == ci {
+                    l.map.objects[ci][i] = new;
+                } else {
+                    remove.push((ci, i));
+                    add.push((chunk_of(x, y), new));
+                }
+            } else if o.created && o.placed && !o.removed {
+                solid_changed |= blocks(o.shape);
+                let (x, y) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16);
+                add.push((chunk_of(x, y), FixedObject { kind: rexult_data::map::ObjKind::Loose, tx: x, ty: y, tz: o.pos.2.clamp(0, 255) as u8, shape: o.shape, frame: o.frame, quality: o.quality }));
+            }
+        }
+        l.map.rekey_contents(&moved);
+        for o in &mut self.open {
+            if let Root::World(key) = &mut o.r.root {
+                if let Some(&(_, to)) = moved.iter().find(|m| m.0 == *key) {
+                    *key = to;
+                }
+            }
+        }
+        // 劇情把開著的箱子鎖上了：關掉視窗。
+        let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+        self.open.retain(|o| !matches!(o.r.root, Root::World(k) if items::is_locked(kind, k.3)));
+        remove.sort_unstable_by(|a, b| b.cmp(a));
+        remove.dedup();
+        for (ci, i) in remove {
+            l.map.objects[ci].remove(i);
+        }
+        for (ci, o) in add {
+            // 東西從清單移到地上：把法術與 quality 帶過去。
+            let mut o = o;
+            if let Some(k) = extras.iter().position(|e| e.shape == o.shape) {
+                let e = extras.remove(k);
+                if o.quality == 0 {
+                    o.quality = e.quality;
+                }
+                if let Some(c) = e.circles {
+                    l.map.books.entry((o.tx, o.ty, o.tz, o.shape)).or_insert(c);
+                }
+            }
+            l.map.objects[ci].push(o);
+        }
+        // 世界變了：重算會擋路的東西。
+        self.closed_doors = l.map.closed_door_tiles(&l.infos);
+        if solid_changed {
+            l.col = Arc::new(Collision::build(&l.map, &l.infos));
+        }
+        // 物件變更套用完才收 script：對象用世界裡的位置認。
+        self.queue_scripts(scripts, &objs, &sess.map);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn locked(&self, shape: u16) -> bool {
+        items::is_locked(if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate }, shape)
+    }
+
+    fn is_container(&self, shape: u16) -> bool {
+        self.data.as_ref().is_ok_and(|l| l.infos.get(shape).class == 6)
+    }
+
+    /// 主角或隊友身上第一個背包（801）：它的內容在開局時已提到最上層。
+    fn is_main_pack(&self, r: &ContRef, n: usize) -> bool {
+        r.path.is_empty() && !matches!(r.root, Root::World(_)) && self.list(r).iter().position(|i| i.shape == 801) == Some(n) && self.list(r)[n].children.is_empty()
+    }
+
+    fn list(&self, r: &ContRef) -> &[Item] {
+        let root: &[Item] = match (&r.root, &self.data) {
+            (Root::Inv, _) => &self.inventory,
+            (Root::Npc(n), Ok(l)) => l.map.npcs.iter().find(|x| x.num == *n).map_or(&[][..], |x| &x.items),
+            (Root::World(k), Ok(l)) => l.map.contents.get(k).map_or(&[][..], |v| v),
+            _ => &[],
+        };
+        items::list(root, &r.path).unwrap_or(&[])
+    }
+
+    fn list_of(&mut self, r: &ContRef) -> Option<&mut Vec<Item>> {
+        let root = match (&r.root, &mut self.data) {
+            (Root::Inv, _) => &mut self.inventory,
+            (Root::Npc(n), Ok(l)) => &mut l.map.npcs.iter_mut().find(|x| x.num == *n)?.items,
+            (Root::World(k), Ok(l)) => l.map.contents.entry(*k).or_default(),
+            _ => return None,
+        };
+        list_mut(root, &r.path)
+    }
+
+    /// 清單 `r` 本身是哪個容器（背包與 NPC 身上的最上層不是容器）。
+    fn container_shape(&self, r: &ContRef) -> Option<u16> {
+        match r.path.split_last() {
+            Some((&n, parent)) => self.list(&ContRef { root: r.root.clone(), path: parent.to_vec() }).get(n).map(|i| i.shape),
+            None => match r.root {
+                Root::World(k) => Some(k.3),
+                _ => None,
+            },
+        }
+    }
+
+    /// 從清單拿走第 `n` 件；開著的袋子路徑跟著調整。
+    fn take_item(&mut self, r: &ContRef, n: usize) -> Option<Item> {
+        let list = self.list_of(r)?;
+        if n >= list.len() {
+            return None;
+        }
+        let it = list.remove(n);
+        fix_open(&mut self.open, r, n);
+        if r.root == Root::Inv && r.path.is_empty() && !self.inventory.iter().any(|i| i.shape == it.shape) {
+            self.worn.retain(|w| w.1 != it.shape);
+        }
+        if let (Root::World(k), Ok(l)) = (&r.root, &mut self.data) {
+            if l.map.contents.get(k).is_some_and(|v| v.is_empty()) {
+                l.map.contents.remove(k);
+            }
+        }
+        Some(it)
+    }
+
+    fn open_bag(&mut self, r: ContRef, cx: &mut Context<Self>) {
+        if let Some((&n, parent)) = r.path.split_last() {
+            if self.is_main_pack(&ContRef { root: r.root.clone(), path: parent.to_vec() }, n) {
+                self.status = "背包裡的東西就在背包視窗".into();
+                cx.notify();
+                return;
+            }
+        }
+        if let Some(shape) = self.container_shape(&r) {
+            let name = self.item_name(shape);
+            if self.locked(shape) {
+                self.status = format!("{name}鎖住了").into();
+                cx.notify();
+                return;
+            }
+            self.status = if self.list(&r).is_empty() { format!("{name}是空的").into() } else { format!("打開了{name}").into() };
+            self.open_window(r);
+        }
+        cx.notify();
+    }
+
+    /// 雙擊清單 `list` 裡的容器：一般的打開；身上上鎖的跑 usecode（黑門的封盒靠這個拆封），
+    /// 其他上鎖的由 [`Self::open_bag`] 提示。
+    fn activate_container(&mut self, list: ContRef, n: usize, shape: u16, cx: &mut Context<Self>) {
+        if self.locked(shape) && list.root == Root::Inv && self.talk.read(cx).has_usecode(shape) {
+            let mut path = list.path;
+            path.push(n);
+            self.use_item(path, cx);
+        } else {
+            self.open_bag(list.child(n), cx);
+        }
+    }
+
+    /// 雙擊開著的容器裡第 `n` 件：袋子就打開；自己袋子裡的東西直接使用；其餘拿進背包。
+    fn use_from_container(&mut self, open: ContRef, n: usize, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            return;
+        }
+        let Some(shape) = self.list(&open).get(n).map(|i| i.shape) else { return };
+        if self.is_container(shape) {
+            self.activate_container(open, n, shape, cx);
+        } else if open.root == Root::Inv && self.talk.read(cx).has_usecode(shape) {
+            let mut path = open.path.clone();
+            path.push(n);
+            self.use_item(path, cx);
+        } else {
+            self.move_to_inventory(&open, n, cx);
+        }
+    }
+
+    /// 把清單 `from` 的第 `n` 件收進背包最上層（檢查重量）。
+    fn move_to_inventory(&mut self, from: &ContRef, n: usize, cx: &mut Context<Self>) {
+        let Some(it) = self.list(from).get(n) else { return };
+        let Ok(l) = &self.data else { return };
+        let cap = l.map.npcs.first().map_or(100, |a| a.props[0] * 2) * 10;
+        if from.root != Root::Inv && total_weight(&self.inventory, &l.weights) + items::weight(it, &l.weights) > cap {
+            self.status = "太重了，拿不動".into();
+            cx.notify();
+            return;
+        }
+        let Some(it) = self.take_item(from, n) else { return };
+        self.status = format!("拿了{}", self.object_name(it.shape, it.frame, Some(it.quality), 1)).into();
+        self.inventory.push(it);
+        cx.notify();
+    }
+
+    /// 隊友的物品裡哪些「穿著」：每個欄位取第一件符合 `READY.DAT` 的（沒有記錄他實際穿什麼，所以這樣推算）。
+    fn npc_worn(&self, items: &[Item]) -> Vec<(u8, usize)> {
+        use rexult_data::monsters::slot::*;
+        let Ok(l) = &self.data else { return Vec::new() };
+        let mut used: Vec<(u8, usize)> = Vec::new();
+        for (n, it) in items.iter().enumerate() {
+            let sl = l.ready.get(&it.shape).copied().unwrap_or(NONE);
+            if sl == NONE {
+                continue;
+            }
+            let conflict = used.iter().any(|&(u, _)| match sl {
+                BOTH => matches!(u, LHAND | RHAND | BOTH),
+                LHAND | RHAND => u == sl || u == BOTH,
+                _ => u == sl,
+            });
+            if !conflict {
+                used.push((sl, n));
+            }
+        }
+        used
+    }
+
+    /// 雙擊隊友視窗裡的東西：袋子就打開，其餘拿進背包。
+    fn take_from_npc(&mut self, n: usize, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            return;
+        }
+        let Some(num) = self.npc_view else { return };
+        let r = ContRef::top(Root::Npc(num));
+        let Some(shape) = self.list(&r).get(n).map(|i| i.shape) else { return };
+        if self.is_container(shape) {
+            self.open_bag(r.child(n), cx);
+        } else {
+            self.move_to_inventory(&r, n, cx);
+        }
+    }
+
+    fn drag_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((win, start, off)) = self.win_drag {
+            let new = (off.0 + f32::from(pos.x - start.x), off.1 + f32::from(pos.y - start.y));
+            if self.win_off.get(&win).copied().unwrap_or_default() != new {
+                self.win_off.insert(win, new);
+                cx.notify();
+            }
+        }
+        let Some(d) = &mut self.drag else { return };
+        d.pos = pos;
+        let (dx, dy) = (f32::from(pos.x - d.start.x), f32::from(pos.y - d.start.y));
+        if !d.active && dx * dx + dy * dy > 36.0 {
+            d.active = true;
+        }
+        if d.active {
+            cx.notify();
+        }
+    }
+
+    fn drag_end(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.win_drag = None;
+        let Some(d) = self.drag.take() else { return };
+        if d.active && !self.talking {
+            self.drop_drag(d, pos, cx);
+        }
+        cx.notify();
+    }
+
+    /// 拖拉落點上的世界容器（箱子、袋子…）。
+    fn world_container_at(&self, wx: i32, wy: i32, skip: Option<(usize, usize)>) -> Option<ContainerKey> {
+        let Ok(l) = &self.data else { return None };
+        let (ax, ay) = self.avatar()?;
+        let (cx, cy) = (ax as i32 / 16, ay as i32 / 16);
+        let mut best: Option<(u8, ContainerKey)> = None;
+        for y in (cy - 1).max(0)..=(cy + 1).min(191) {
+            for x in (cx - 1).max(0)..=(cx + 1).min(191) {
+                let ci = (y * 192 + x) as usize;
+                for (i, o) in l.map.objects[ci].iter().enumerate() {
+                    let near = (o.tx as i32 - ax as i32).abs().max((o.ty as i32 - ay as i32).abs()) <= 5;
+                    if near && skip != Some((ci, i)) && o.tz < self.lift_cutoff && l.infos.get(o.shape).class == 6 && !self.locked(o.shape) && l.renderer.object_hit(o, wx, wy) && best.is_none_or(|b| o.tz >= b.0) {
+                        best = Some((o.tz, (o.tx, o.ty, o.tz, o.shape)));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// 把拖拉的物品放到 `pos`：主角 gump（穿戴）、背包、容器或袋子、隊友，或世界地面。
+    fn drop_drag(&mut self, d: Drag, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            cx.notify();
+            return;
+        }
+        use rexult_data::map::ObjKind;
+        use rexult_data::monsters::slot::NONE;
+        let b = self.view_bounds();
+        let (rx, ry) = (f32::from(pos.x - b.origin.x), f32::from(pos.y - b.origin.y));
+        let inside = |x: f32, y: f32, w: f32, h: f32| rx >= x && rx < x + w && ry >= y && ry < y + h;
+        // 最上層蓋住落點的視窗。
+        let over = self.gump_rects.iter().rev().find(|r| inside(r.1, r.2, r.3, r.4)).map(|r| r.0);
+        // 落在那個視窗裡的袋子圖示上（自己除外）。
+        let own = match &d.src {
+            DragSrc::Item(r, n) => Some(r.child(*n)),
+            DragSrc::World(..) => None,
+        };
+        let bag = self.bag_rects.iter().rev().find(|r| Some(r.0) == over && Some(&r.1) != own.as_ref() && inside(r.2, r.3, r.4, r.5)).map(|r| r.1.clone());
+        let name = self.object_name(d.shape, d.frame, None, 1);
+        let Ok(l) = &self.data else { return };
+        let Some(av) = l.map.npcs.first() else { return };
+        let (ax, ay, az) = (av.cur.0 as i32, av.cur.1 as i32, av.tz);
+        let cap = av.props[0] * 2 * 10;
+        let equippable = l.ready.get(&d.shape).is_some_and(|&s| s != NONE);
+        // 來源物品（含內容物）。
+        let (item, src_key) = match &d.src {
+            DragSrc::Item(r, n) => {
+                let Some(it) = self.list(r).get(*n).filter(|i| i.shape == d.shape) else { return };
+                (it.clone(), None)
+            }
+            DragSrc::World(ci, i) => {
+                let Some(o) = l.map.objects.get(*ci).and_then(|v| v.get(*i)).copied().filter(|o| o.shape == d.shape && o.kind == ObjKind::Loose) else { return };
+                if l.weights.get(o.shape as usize).copied().unwrap_or(0) == 0 {
+                    self.status = format!("{name}拿不起來").into();
+                    return;
+                }
+                if (o.tx as i32 - ax).abs().max((o.ty as i32 - ay).abs()) > 5 {
+                    self.status = format!("{name}太遠了").into();
+                    return;
+                }
+                let key = (o.tx, o.ty, o.tz, o.shape);
+                let mut it = Item::new(o.shape, o.frame, carried(l.infos.get(o.shape).class, o.shape, o.quality));
+                it.children = l.map.contents.get(&key).cloned().unwrap_or_default();
+                it.circles = l.map.books.get(&key).copied();
+                it.quality = stored_quality(l.infos.get(o.shape).class, o.shape, o.quality);
+                (it, Some(key))
+            }
+        };
+        let name = self.object_name(item.shape, item.frame, Some(item.quality), 1);
+        // 目的地：某份清單，或地面（`None`）。
+        let inv_top = ContRef::top(Root::Inv);
+        let (wx, wy) = self.world_px(pos);
+        let dest: Option<ContRef> = if let Some(b) = bag {
+            Some(b)
+        } else {
+            match over {
+                Some(Win::Actor | Win::Pack) => Some(inv_top.clone()),
+                Some(Win::Cont(id)) => match self.open.iter().find(|o| o.id == id) {
+                    Some(o) => Some(o.r.clone()),
+                    None => return,
+                },
+                Some(Win::Npc | Win::NpcPack) => match self.npc_view {
+                    Some(n) => Some(ContRef::top(Root::Npc(n))),
+                    None => return,
+                },
+                Some(Win::Stats | Win::Spells) => return,
+                None => match l.map.npc_at_pixel(wx, wy) {
+                    // 和原版一樣：拖到主角身上就是收進背包。
+                    Some(0) if matches!(&d.src, DragSrc::Item(r, _) if r.root == Root::Inv) => return,
+                    Some(0) => Some(inv_top.clone()),
+                    // 只有隊友收下。
+                    Some(num) => {
+                        let Some(n) = l.map.npcs.iter().find(|x| x.num == num) else { return };
+                        if !n.follow {
+                            self.status = format!("{}不想要{name}", n.name).into();
+                            return;
+                        }
+                        if (n.cur.0 as i32 - ax).abs().max((n.cur.1 as i32 - ay).abs()) > 5 {
+                            self.status = format!("{}太遠了", n.name).into();
+                            return;
+                        }
+                        Some(ContRef::top(Root::Npc(num)))
+                    }
+                    None => {
+                        let skip = match &d.src {
+                            DragSrc::World(ci, i) => Some((*ci, *i)),
+                            DragSrc::Item(..) => None,
+                        };
+                        self.world_container_at(wx, wy, skip).map(|k| ContRef::top(Root::World(k)))
+                    }
+                },
+            }
+        };
+        // 地面落點。
+        let mut ground = None;
+        if dest.is_none() {
+            let (tx, ty) = ((wx + 4 * az as i32).div_euclid(8), (wy + 4 * az as i32).div_euclid(8));
+            if !(0..3072).contains(&tx) || !(0..3072).contains(&ty) {
+                return;
+            }
+            if (tx - ax).abs().max((ty - ay).abs()) > 5 {
+                self.status = "太遠了，放不到那裡".into();
+                return;
+            }
+            if l.col.blocked(tx, ty, az as i32) {
+                self.status = "那裡放不下".into();
+                return;
+            }
+            ground = Some((tx as u16, ty as u16));
+        }
+        if let Some(to) = &dest {
+            match &d.src {
+                // 原地放下：只處理穿脫。
+                DragSrc::Item(from, n) if from == to => {
+                    if *from == inv_top {
+                        let worn = self.worn.iter().any(|w| w.1 == d.shape);
+                        if (over == Some(Win::Pack) && worn) || (over == Some(Win::Actor) && equippable && !worn) {
+                            self.toggle_equip(*n, cx);
+                        }
+                    }
+                    return;
+                }
+                DragSrc::Item(from, n) if from.root == to.root && to.path.starts_with(&from.child(*n).path) => {
+                    self.status = format!("{name}不能放進自己裡面").into();
+                    return;
+                }
+                _ => {}
+            }
+            if src_key.is_some_and(|k| to.root == Root::World(k)) {
+                self.status = format!("{name}不能放進自己裡面").into();
+                return;
+            }
+            // 放進容器：同種容器不能互裝、體積要放得下。
+            if let Some(shape) = self.container_shape(to) {
+                if !can_put(shape, self.list(to), item.shape, &l.volumes) {
+                    self.status = format!("{}放不下{name}", self.item_name(shape)).into();
+                    return;
+                }
+            }
+            let from_inv = matches!(&d.src, DragSrc::Item(r, _) if r.root == Root::Inv);
+            if to.root == Root::Inv && !from_inv && total_weight(&self.inventory, &l.weights) + items::weight(&item, &l.weights) > cap {
+                self.status = "太重了，拿不動".into();
+                return;
+            }
+        }
+        // 取出來源。
+        let mut dest = dest;
+        match &d.src {
+            DragSrc::Item(from, n) => {
+                if self.take_item(from, *n).is_none() {
+                    return;
+                }
+                // 拿走之後同一份清單後面的索引會前移。
+                if let Some(to) = &mut dest {
+                    if to.root == from.root {
+                        match items::path_after_remove(&to.path, &from.path, *n) {
+                            Some(p) => to.path = p,
+                            None => return,
+                        }
+                    }
+                }
+            }
+            DragSrc::World(ci, i) => {
+                let Ok(l) = &mut self.data else { return };
+                let gone = l.map.objects[*ci].remove(*i);
+                l.map.books.remove(&(gone.tx, gone.ty, gone.tz, gone.shape));
+                if let Some(k) = src_key {
+                    l.map.contents.remove(&k);
+                    self.open.retain(|o| o.r.root != Root::World(k));
+                }
+                self.dirty = true;
+            }
+        }
+        // 放到目標。
+        match dest {
+            Some(to) => {
+                let who = match (&to.root, to.path.is_empty()) {
+                    (Root::Inv, true) => format!("放進背包：{name}"),
+                    (Root::Npc(num), true) => {
+                        let n = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|x| x.num == *num)).map(|x| x.name.clone()).unwrap_or_default();
+                        format!("把{name}交給了{n}")
+                    }
+                    _ => format!("放進容器：{name}"),
+                };
+                let is_inv = to == inv_top;
+                let Some(list) = self.list_of(&to) else { return };
+                list.push(item);
+                self.status = who.into();
+                if over == Some(Win::Actor) && is_inv && equippable && !self.worn.iter().any(|w| w.1 == d.shape) {
+                    let n = self.inventory.len() - 1;
+                    self.toggle_equip(n, cx);
+                }
+            }
+            None => {
+                let Some((tx, ty)) = ground else { return };
+                if let Ok(l) = &mut self.data {
+                    place_on_ground(&mut l.map, &l.infos, item, tx, ty, az);
+                    self.dirty = true;
+                    self.status = format!("放下了{name}").into();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_game(&mut self, cx: &mut Context<Self>) {
+        if self.dying.is_some() || self.napping.is_some() {
+            self.status = "現在不能存檔".into();
+            cx.notify();
+            return;
+        }
+        if self.talking || self.session.is_some() {
+            self.status = "對話或物件動作進行中，不能存檔".into();
+            cx.notify();
+            return;
+        }
+        self.finish_all_scripts(cx);
+        let Some(sd) = self.capture_state(cx) else {
+            self.status = "存檔失敗：usecode 沒載入".into();
+            cx.notify();
+            return;
+        };
+        let r = self.save_path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&self.save_path, sd.to_bytes()));
+        self.status = match r {
+            Ok(()) => format!("已存檔 → {}", self.save_path.display()).into(),
+            Err(e) => format!("存檔失敗：{e}").into(),
+        };
+        cx.notify();
+    }
+
+    /// 目前遊戲狀態（存檔內容）。
+    fn capture_state(&mut self, cx: &mut Context<Self>) -> Option<rexult_data::save::SaveData> {
+        use rexult_data::save::SaveData;
+        if let Ok(l) = &self.data {
+            let base = l.base_npcs;
+            self.talk.update(cx, |t, _| t.forget_monsters(base));
+        }
+        let Some((gflags, npc_flags)) = self.talk.update(cx, |t, _| t.export_state()) else {
+            return None;
+        };
+        let Ok(l) = &self.data else { return None };
+        let Some(a) = l.map.npcs.first() else { return None };
+        let mut sd = SaveData { clock: self.clock, avatar: (a.cur.0, a.cur.1, a.tz), facing: a.facing, inventory: self.inventory.iter().map(|i| (i.shape, i.frame, i.quantity)).collect(), inventory_tree: Some(self.inventory.clone()), gflags, npc_flags, worn: Some(self.worn.clone()), weather: Some(self.weather), female: self.female, name: l.map.npcs.first().map(|a| a.name.clone()), npc_items: Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| (n.num as u16, n.items.clone())).collect()), monsters: Some(l.map.npcs.iter().skip(l.base_npcs).filter(|n| !n.unused).map(|n| rexult_data::save::SavedMonster { shape: n.shape, frame: n.frame, pos: (n.cur.0, n.cur.1, n.tz), alignment: n.alignment, hp: n.props[3] as i32, items: n.items.clone() }).collect()), ..Default::default() };
+        sd.npc_props = Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, n.props)).collect());
+        sd.npc_places = Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| rexult_data::save::SavedPlace { num: n.num as u16, pos: (n.cur.0, n.cur.1, n.tz), kind: n.action.unwrap_or(n.schedule_type), alignment: n.alignment, held: n.held }).collect());
+        sd.capture_world(&l.map);
+        Some(sd)
+    }
+
+    /// 讀取存檔並還原世界。
+    fn load_game(&mut self, cx: &mut Context<Self>) {
+        use rexult_data::save::SaveData;
+        let sd = match std::fs::read(&self.save_path).map_err(|e| e.to_string()).and_then(|b| SaveData::from_bytes(&b).map_err(|e| e.to_string())) {
+            Ok(sd) => sd,
+            Err(e) => {
+                self.status = format!("讀檔失敗：{e}").into();
+                cx.notify();
+                return;
+            }
+        };
+        self.apply_save(sd, cx);
+        self.status = "已讀檔".into();
+        cx.notify();
+    }
+
+    /// 把存檔內容套到目前的世界。
+    fn apply_save(&mut self, sd: rexult_data::save::SaveData, cx: &mut Context<Self>) {
+        self.dying = None;
+        self.fainted = false;
+        self.fade = Default::default();
+        self.get_up();
+        self.slept.clear();
+        self.moves.clear();
+        self.restart = false;
+        // 讀得到存檔才丟掉正在播的 script；NPC 解除控制。
+        self.scripts.clear();
+        self.calls.clear();
+        self.specials.clear();
+        self.auto = Default::default();
+        self.mark_scripted();
+        let Ok(l) = &mut self.data else { return };
+        sd.apply_world(&mut l.map);
+        l.map.npcs.truncate(l.base_npcs);
+        for m in sd.monsters.iter().flatten() {
+            let info = l.monsters.get(&m.shape).copied().unwrap_or_default();
+            let name = l.names.get(m.shape as usize).map(|n| display_name(n, 1)).unwrap_or_default();
+            let n = l.map.spawn_monster(name, m.shape, m.frame, m.pos, m.alignment, &info);
+            l.map.npcs[n].props[3] = m.hp as i64;
+            l.map.npcs[n].items = m.items.clone();
+        }
+        self.clock = sd.clock % 1440;
+        self.slot = (self.clock / 180) as u8;
+        l.map.place_npcs(Some(self.slot));
+        if let Some(a) = l.map.npcs.first_mut() {
+            a.cur = (sd.avatar.0, sd.avatar.1);
+            a.tz = sd.avatar.2;
+            a.facing = sd.facing;
+            let r = &l.renderer;
+            a.stand(&|s, f| r.has_frame(s, f));
+        }
+        for p in sd.npc_places.iter().flatten() {
+            let Some(n) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == p.num as usize) else { continue };
+            n.alignment = p.alignment;
+            if p.held {
+                n.cur = (p.pos.0, p.pos.1);
+                n.tz = p.pos.2;
+                n.schedule_type = p.kind;
+                n.action = Some(p.kind);
+                n.hold();
+            }
+        }
+        let r = &l.renderer;
+        l.map.apply_poses(&|s, f| r.has_frame(s, f));
+        l.map.sync_npc_objects();
+        l.col = Arc::new(Collision::build(&l.map, &l.infos));
+        self.closed_doors = l.map.closed_door_tiles(&l.infos);
+        self.inventory = sd.inventory_tree.clone().unwrap_or_else(|| sd.inventory.iter().map(|&(s, f, q)| Item::new(s, f, q)).collect());
+        match &sd.worn {
+            Some(w) => self.worn = w.clone(),
+            None => self.auto_equip(),
+        }
+        self.weather = sd.weather.unwrap_or((0, 0));
+        // 要在 `push_props` 之前寫回，usecode 虛擬機才拿得到。
+        if let (Some(props), Ok(l)) = (&sd.npc_props, &mut self.data) {
+            for &(num, p) in props {
+                if let Some(n) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == num as usize) {
+                    n.props = p;
+                }
+            }
+        }
+        if let (Some(ni), Ok(l)) = (&sd.npc_items, &mut self.data) {
+            for (num, items) in ni {
+                if let Some(n) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == *num as usize) {
+                    n.items = items.clone();
+                }
+            }
+        }
+        self.path.clear();
+        self.pending_talk = None;
+        self.session = None;
+        self.close_all();
+        self.win_off.clear();
+        let base = match &self.data {
+            Ok(l) => l.base_npcs,
+            Err(_) => return,
+        };
+        self.talk.update(cx, |t, _| {
+            t.forget_monsters(base);
+            t.import_state(&sd.gflags, &sd.npc_flags);
+        });
+        if let Ok(l) = &mut self.data {
+            for (i, n) in l.map.npcs.iter_mut().enumerate().take(base).skip(1) {
+                let Some(&flags) = sd.npc_flags.get(i) else { continue };
+                // 和目前不同的，就是遊戲中死掉（或存檔後才死掉）的人。
+                if (flags & (1 << 4) != 0) != (n.flags & (1 << 4) != 0) {
+                    n.unused = flags & (1 << 4) != 0;
+                    n.flags ^= 1 << 4;
+                }
+            }
+            l.map.sync_npc_objects();
+        }
+        self.deaths.clear();
+        self.revivals.clear();
+        self.pushed = None;
+        self.drag = None;
+        self.labels.clear();
+        self.choosing = false;
+        if sd.books.is_none() {
+            if let (Some(c), Some(it)) = (self.default_book, self.avatar_book_mut()) {
+                it.circles.get_or_insert(c);
+            }
+        }
+        self.set_gender(sd.female, cx);
+        if let Some(name) = &sd.name {
+            self.set_name(name, cx);
+        }
+        self.push_props(cx);
+        self.sync_party(cx);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// 由編輯器提供譯文裡的物品名稱。
+    pub fn set_item_names(&mut self, names: std::collections::HashMap<usize, String>, cx: &mut Context<Self>) {
+        self.name_override = names;
+        cx.notify();
+    }
+
+    /// 滑鼠相對主角腳下熱點的位移（遊戲像素，y 向下）。熱點只由畫面大小決定，不受重畫落後影響。
+    fn mouse_offset(&self, pos: Point<Pixels>) -> (f32, f32) {
+        let b = self.view_bounds();
+        let tz = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
+        let cell = 8 * self.scale;
+        let (w, h) = ((self.view_w / cell as f32) as i32, (self.view_h / cell as f32) as i32);
+        let ax = ((w / 2 + 1) * 8 - 1 - 4 * tz) as f32;
+        let ay = ((h / 2 + 1) * 8 - 1 - 4 * tz) as f32;
+        (f32::from(pos.x - b.origin.x) / self.scale as f32 - ax, f32::from(pos.y - b.origin.y) / self.scale as f32 - ay)
+    }
+
+    fn speed_for(&self, pos: Point<Pixels>) -> u64 {
+        let (dx, dy) = self.mouse_offset(pos);
+        let view = (self.view_w / self.scale as f32, self.view_h / self.scale as f32);
+        mouse::step_interval(dx, dy, view, self.combat)
+    }
+
+    /// 右鍵按下：立刻走第一步（Exult 在按下當下就 `start_actor`）。
+    fn right_down(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.talking || self.confirm_quit || self.choosing {
+            return;
+        }
+        self.right.down(pos);
+        self.next_step = Instant::now();
+        self.avatar_tick(cx);
+    }
+
+    /// 右鍵放開：單擊停下，雙擊尋路走過去。
+    fn right_up(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(release) = self.right.up(pos, Instant::now()) else { return };
+        self.path.clear();
+        self.pending_talk = None;
+        if let Release::Path(p) = release {
+            let (wx, wy) = self.world_px(p);
+            self.walk_to_pixel(wx, wy);
+            self.path_ms = self.speed_for(p);
+        }
+        cx.notify();
+    }
+
+    /// 走到 `(tx, ty)`；走不到就試半徑 `r` 內由近到遠的其他格子。
+    fn walk_to_near(&mut self, tx: i32, ty: i32, r: i32) {
+        self.pending_talk = None;
+        let mut cands: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).collect();
+        cands.sort_by_key(|&(dx, dy)| dx * dx + dy * dy);
+        for (dx, dy) in cands {
+            let (x, y) = (tx + dx, ty + dy);
+            if (0..3072).contains(&x) && (0..3072).contains(&y) && self.walk_to((x as u16, y as u16)) {
+                self.status = format!("走向 ({x},{y})").into();
+                return;
+            }
+        }
+        self.path.clear();
+        self.status = "走不到那裡".into();
+    }
+
+    fn walk_to_pixel(&mut self, wx: i32, wy: i32) {
+        let Ok(l) = &self.data else { return };
+        let tz = l.map.npcs.first().map_or(0, |a| a.tz as i32);
+        let (tx, ty) = ((wx + 4 * tz).div_euclid(8), (wy + 4 * tz).div_euclid(8));
+        if !(0..3072).contains(&tx) || !(0..3072).contains(&ty) {
+            return;
+        }
+        self.pending_talk = None;
+        if self.walk_to((tx as u16, ty as u16)) {
+            self.status = format!("走向 ({tx},{ty})").into();
+        } else {
+            self.path.clear();
+            self.status = "走不到那裡".into();
+        }
+    }
+
+    fn in_talk_range(&self, n: usize) -> bool {
+        let Ok(l) = &self.data else { return false };
+        let (Some(t), Some((ax, ay))) = (l.map.npcs.iter().find(|x| x.num == n), self.avatar()) else { return false };
+        let (x, y, _) = t.display_pos();
+        (x as i32 - ax as i32).abs().max((y as i32 - ay as i32).abs()) <= TALK_RANGE
+    }
+
+    /// 按住右鍵時朝滑鼠走一步（Exult `start_actor_alt`）：量化成 8 個方向，被擋住試鄰向；
+    /// 三個方向都不行時，若擋路的是隊友就請他讓開，否則停下。
+    fn walk_towards(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        // 0 北 1 東北 2 東 3 東南 4 南 5 西南 6 西 7 西北（與 Exult 的 `Get_direction_NoWrap` 相同）。
+        const D: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
+        let (dx, dy) = self.mouse_offset(pos);
+        let dir = direction(dx, -dy);
+        let Ok(l) = &self.data else { return };
+        let Some(a) = l.map.npcs.first() else { return };
+        let (ax, ay, tz) = (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32);
+        let others: Vec<(u16, u16, u8)> = l.map.npcs.iter().filter(|n| n.num != 0 && !n.unused && n.shape != 0).map(|n| n.display_pos()).collect();
+        let closed = &self.closed_doors;
+        let col = &l.col;
+        let wall = |x: i32, y: i32| (x >= 0 && y >= 0 && closed.contains(&(x as u16, y as u16))) || col.lift_at(x, y, tz, 3).is_none();
+        let blk = |x: i32, y: i32| wall(x, y) || others.iter().any(|p| p.0 as i32 == x && p.1 as i32 == y && (p.2 as i32 - tz).abs() <= 2);
+        let blocked = |d: usize| {
+            let (mx, my) = D[d];
+            blk(ax + mx, ay + my) || (mx != 0 && my != 0 && (blk(ax + mx, ay) || blk(ax, ay + my)))
+        };
+        // 三個方向都不行就照原方向走：擋路的若是隊友，`step` 會請他讓開；否則停下。
+        let d = mouse::choose_dir(dir, blocked).unwrap_or(dir);
+        if !self.step(D[d].0, D[d].1, false, cx) {
+            if let Ok(l) = &mut self.data {
+                if let Some(a) = l.map.npcs.first_mut() {
+                    let r = &l.renderer;
+                    a.stand(&|s, f| r.has_frame(s, f));
+                }
+                l.map.sync_npc_objects();
+            }
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    fn cursor_moved(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if self.cursor_pos != pos {
+            self.cursor_pos = pos;
+            cx.notify();
+        }
+    }
+
+    /// 遊戲畫面上用原版游標：走路方向與速度的箭頭，gump／對話框上是手型。
+    /// 滑鼠在畫面外、視窗不在前景時還原系統游標。
+    fn cursor_overlay(&mut self, active: bool, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let pos = self.cursor_pos.filter(|&p| active && self.data.is_ok() && self.view_bounds().contains(&p));
+        let art = pos.and_then(|p| {
+            let b = self.view_bounds();
+            let (rx, ry) = (f32::from(p.x - b.origin.x), f32::from(p.y - b.origin.y));
+            let over_gump = self.gump_rects.iter().any(|r| rx >= r.1 && rx < r.1 + r.3 && ry >= r.2 && ry < r.2 + r.4);
+            let frame = if self.talking && self.talk.read(cx).targeting() {
+                mouse::CURSOR_SELECT
+            } else if self.talking || self.confirm_quit || self.choosing || over_gump || self.drag.as_ref().is_some_and(|d| d.active) {
+                mouse::CURSOR_HAND
+            } else {
+                let (dx, dy) = self.mouse_offset(p);
+                mouse::cursor_frame(direction(dx, -dy), self.speed_for(p), self.combat)
+            };
+            self.cursor_art.get(frame, self.scale)
+        });
+        self.cursor_art.hide_system(art.is_some());
+        let ((im, w, h, xl, ya), p) = (art?, pos?);
+        // 絕對定位的原點就是遊戲影像的左上角（與 gump 相同）。`surface_bounds` 來自排在影像後面的
+        // canvas，原點在影像下方，不能拿來定位。
+        let origin = self.view_bounds().origin;
+        Some(
+            div()
+                .absolute()
+                .left(p.x - origin.x - px(xl))
+                .top(p.y - origin.y - px(ya))
+                .child(img(im).w(px(w)).h(px(h)))
+                .into_any_element(),
+        )
+    }
+
+    /// 主角移動計時：沿路徑走、按住右鍵朝滑鼠走、停下後換回站姿。
+    fn avatar_tick(&mut self, cx: &mut Context<Self>) {
+        if self.talking || self.confirm_quit || self.choosing || self.avatar_down() {
+            self.right.clear();
+            return;
+        }
+        let now = Instant::now();
+        if now < self.next_step {
+            return;
+        }
+        self.next_step = now + Duration::from_millis(PATH_STEP_MS);
+        if let Some(p) = self.right.hold() {
+            self.path.clear();
+            self.pending_talk = None;
+            self.next_step = now + Duration::from_millis(self.speed_for(p));
+            self.walk_towards(p, cx);
+            return;
+        }
+        if let Some(next) = self.path.pop() {
+            let Some((ax, ay)) = self.avatar() else { return };
+            let (dx, dy) = ((next.0 as i32 - ax as i32).signum(), (next.1 as i32 - ay as i32).signum());
+            self.next_step = now + Duration::from_millis(self.path_ms);
+            if self.step(dx, dy, false, cx) {
+                self.blocked_tries = 0;
+            } else if self.blocked_tries < 3 && !self.pending_talk.is_some_and(|n| self.in_talk_range(n)) {
+                // Exult 的 `Path_walking_actor_action`：被擋住先等一下再試，三次都不行才放棄。
+                self.blocked_tries += 1;
+                self.path.push(next);
+                self.next_step = now + Duration::from_millis(300);
+                return;
+            } else {
+                // 留著 `pending_talk`：下面依距離決定能不能交談（目的地那格就是對方站著的地方）。
+                self.blocked_tries = 0;
+                self.path.clear();
+            }
+        }
+        if self.path.is_empty() {
+            if let Some(n) = self.pending_talk.take() {
+                if self.in_talk_range(n) {
+                    self.talk_with(n, cx);
+                } else {
+                    self.status = "對方已經走遠了".into();
+                    cx.notify();
+                }
+            }
+            self.idle += 1;
+            if self.idle == 2 {
+                if let Ok(l) = &mut self.data {
+                    if let Some(a) = l.map.npcs.first_mut() {
+                        let r = &l.renderer;
+                        a.stand(&|s, f| r.has_frame(s, f));
+                    }
+                    l.map.sync_npc_objects();
+                }
+                self.dirty = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn talk_with(&mut self, num: usize, cx: &mut Context<Self>) {
+        if self.data.as_ref().is_ok_and(|l| num >= l.base_npcs) {
+            self.status = "牠不會說話".into();
+            cx.notify();
+            return;
+        }
+        let name = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num).map(|n| n.name.clone())).unwrap_or_default();
+        let hour = (self.clock / 60) as i64;
+        // 對話的 usecode 也看得到周圍物件（治療師要找地上的屍體）。
+        let Ok(l) = &self.data else { return };
+        let Some(a) = l.map.npcs.first() else { return };
+        let (map, base) = snapshot(&l.map, (a.cur.0 as i32, a.cur.1 as i32));
+        let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
+        self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone() });
+        let conts = self.push_items(cx);
+        self.push_props(cx);
+        self.talk.update(cx, |t, _| {
+            t.set_surroundings(base, npc_pos, conts);
+            t.start_in_game(num, hour);
+        });
+        self.talking = true;
+        self.status = format!("與 {name} 對話").into();
+        cx.notify();
+    }
+
+    /// 與主角附近最近的 NPC 對話。
+    fn talk_nearby(&mut self, cx: &mut Context<Self>) {
+        if self.avatar_down() {
+            return;
+        }
+        let Ok(l) = &self.data else { return };
+        let Some(a) = l.map.npcs.first() else { return };
+        let (ax, ay) = (a.cur.0 as i32, a.cur.1 as i32);
+        let best = l
+            .map
+            .npcs
+            .iter()
+            .filter(|n| n.num != 0 && !n.unused && n.shape != 0)
+            .filter_map(|n| {
+                let (x, y, _) = n.display_pos();
+                let d = (x as i32 - ax).abs().max((y as i32 - ay).abs());
+                (d <= TALK_RANGE).then_some((d, n.num, ()))
+            })
+            .min();
+        match best {
+            Some((_, num, _)) => {
+                self.path.clear();
+                self.talk_with(num, cx);
+                return;
+            }
+            None => self.status = "附近沒有人可以交談".into(),
+        }
+        cx.notify();
+    }
+
+    fn render_view(&mut self) {
+        let Some((ax, ay)) = self.avatar() else { return };
+        let Ok(l) = &self.data else { return };
+        let az = l.map.npcs.first().map_or(0, |a| a.tz as i32);
+        let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
+        let view = View {
+            tx: ax as i32 - w / 2,
+            ty: ay as i32 - h / 2,
+            w,
+            h,
+            // 頭上有屋頂或樓板時，隱藏它與更高的東西（Exult 的 skip_above_actor），才看得到室內。
+            lift_cutoff: l.col.ceiling(ax as i32, ay as i32, az).map_or(255, |c| c.clamp(1, 255) as u8),
+            layers: rexult_data::map::ALL_LAYERS,
+        };
+        self.view_origin = (view.tx, view.ty);
+        let indoors = view.lift_cutoff != 255;
+        self.lift_cutoff = view.lift_cutoff;
+        let mut c = l.renderer.render(&l.map, view);
+        // 日夜色調（Exult 用調色盤變化；這裡直接調亮度與偏藍）。室內不變。
+        let m = self.clock as i32; // 分鐘
+        let night = if indoors {
+            0.0
+        } else if (7 * 60..=18 * 60).contains(&m) {
+            0.0
+        } else if !(5 * 60..=20 * 60).contains(&m) {
+            1.0
+        } else if m < 7 * 60 {
+            (7 * 60 - m) as f32 / 120.0
+        } else {
+            (m - 18 * 60) as f32 / 120.0
+        };
+        if night > 0.0 {
+            let (kr, kg, kb) = (1.0 - 0.5 * night, 1.0 - 0.45 * night, 1.0 - 0.2 * night);
+            for px in c.rgba.as_chunks_mut::<4>().0 {
+                px[0] = (px[0] as f32 * kr) as u8;
+                px[1] = (px[1] as f32 * kg) as u8;
+                px[2] = (px[2] as f32 * kb) as u8;
+            }
+        }
+        // 魔法風暴：偏紫的閃爍。
+        if !indoors && self.weather.0 == 3 {
+            for px in c.rgba.as_chunks_mut::<4>().0 {
+                px[0] = px[0].saturating_add(25);
+                px[2] = px[2].saturating_add(40);
+            }
+        }
+        // 陰天／多雲：整體變暗；霧：往灰白混合。
+        if !indoors && matches!(self.weather.0, 4..=6) {
+            let (k, fog) = match self.weather.0 { 4 => (0.9, 0.35), 5 => (0.9, 0.0), _ => (0.75, 0.0) };
+            for px in c.rgba.as_chunks_mut::<4>().0 {
+                for ch in &mut px[..3] {
+                    *ch = ((*ch as f32 * k) * (1.0 - fog) + 190.0 * fog) as u8;
+                }
+            }
+        }
+        // 天氣：雨（斜線）或雪（白點）；室內不顯示。
+        if self.weather.0 != 0 && !indoors {
+            let seed = (self.clock as u64).wrapping_mul(2654435761);
+            let (w, h) = (c.width as u64, c.height as u64);
+            for k in 0..(w * h / 90) {
+                let r = seed.wrapping_add(k.wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0xBF58476D1CE4E5B9);
+                let (x, y) = ((r >> 8) % w, (r >> 32) % h);
+                let pts: &[(i64, i64)] = if self.weather.0 == 2 { &[(0, 0), (1, 1), (2, 2)] } else { &[(0, 0)] };
+                for &(dx, dy) in pts {
+                    let (qx, qy) = (x as i64 + dx, y as i64 + dy);
+                    if qx < w as i64 && qy < h as i64 {
+                        let i = ((qy as u64 * w + qx as u64) * 4) as usize;
+                        let v = if self.weather.0 == 2 { [150, 170, 220] } else { [240, 240, 250] };
+                        c.rgba[i..i + 3].copy_from_slice(&v);
+                    }
+                }
+            }
+        }
+        // 飛行中的箭矢：在起點與終點之間插值，畫一個小亮點與尾巴。
+        for &(x0, y0, x1, y1, age) in &self.bolts {
+            let t = (age as f32 / 5.0).min(1.0);
+            for k in 0..4 {
+                let tt = (t - k as f32 * 0.04).max(0.0);
+                let (wx, wy) = (x0 + (x1 - x0) * tt, y0 + (y1 - y0) * tt);
+                let (px, py) = (((wx - view.tx as f32) * 8.0 + 4.0) as i32, ((wy - view.ty as f32) * 8.0 + 2.0 - 4.0 * az as f32) as i32);
+                let s: i32 = if k == 0 { 1 } else { 0 };
+                for dy in -s..=s {
+                    for dx in -s..=s {
+                        let (qx, qy) = (px + dx, py + dy);
+                        if qx >= 0 && qy >= 0 && (qx as u32) < c.width && (qy as u32) < c.height {
+                            let i = ((qy as u32 * c.width + qx as u32) * 4) as usize;
+                            let v = if k == 0 { [255, 255, 200] } else { [220, 200, 120] };
+                            c.rgba[i..i + 3].copy_from_slice(&v);
+                        }
+                    }
+                }
+            }
+        }
+        self.image = make_image(&c.rgba, c.width, c.height, self.scale);
+        self.dirty = false;
+    }
+}
+
+impl Render for GameView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !window.is_window_active() {
+            self.right.clear();
+        }
+        if let Some((out, cycles)) = self.talk.update(cx, |t, _| t.take_fade()) {
+            self.fade.set(out, cycles);
+        }
+        if self.fade.animating() {
+            window.request_animation_frame();
+        }
+        let dark = self.fade.level();
+        let cursor = self.cursor_overlay(window.is_window_active(), cx);
+        if let Err(e) = &self.data {
+            return div().p_4().child(format!("載入遊戲資料失敗：{e}")).into_any_element();
+        }
+        {
+            // 依視窗大小決定畫面倍率與大小（全螢幕時放大）。
+            let vp = window.viewport_size();
+            let (aw, ah) = ((f32::from(vp.width) - 26.0).max(480.0), (f32::from(vp.height) - 96.0).max(320.0));
+            let scale = ((aw / 480.0).min(ah / 320.0).floor() as u32).clamp(2, 4);
+            let step = (8 * scale) as f32;
+            let (vw, vh) = ((aw / step).floor() * step, (ah / step).floor() * step);
+            if scale != self.scale || vw != self.view_w || vh != self.view_h {
+                self.scale = scale;
+                self.view_w = vw;
+                self.view_h = vh;
+                self.gump_art.set_scale(scale);
+                self.dirty = true;
+            }
+        }
+        if self.dirty || self.image.is_none() {
+            self.render_view();
+        }
+        if self.choosing && !self.name_focused {
+            self.name_focused = true;
+            self.name_input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        if !self.talking && !self.choosing && !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        let theme = cx.theme();
+        let (border, muted) = (theme.border, theme.muted_foreground);
+        let talking = self.talking;
+        let gumps_ui = if talking { Vec::new() } else { self.build_gumps(cx) };
+        let clock = format!("{:02}:{:02}", self.clock / 60, self.clock % 60);
+
+        v_flex()
+            .size_full()
+            .p_3()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(div().font_weight(FontWeight::BOLD).child(format!("遊戲時間 {clock}")))
+                    .child(div().text_sm().text_color(muted).child(self.status.clone()))
+                    .child(div().flex_1())
+                    .child(Button::new("save").label("存檔（F5）").on_click(cx.listener(|t, _, _, cx| t.save_game(cx))))
+                    .child(Button::new("load").label("讀檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
+                    .child(Button::new("music-prev").label("◀").on_click(cx.listener(|t, _, _, cx| {
+                        t.music.step(-1);
+                        cx.notify();
+                    })))
+                    .child(div().text_sm().child(match (self.music.current, self.music.status.is_empty()) {
+                        (Some(c), _) => format!("曲 {c}"),
+                        (None, true) => "無曲".to_string(),
+                        (None, false) => self.music.status.clone(),
+                    }))
+                    .child(Button::new("music-next").label("▶").on_click(cx.listener(|t, _, _, cx| {
+                        t.music.step(1);
+                        cx.notify();
+                    })))
+                    .child(Button::new("music").label(if self.music.muted { "音樂：關（M）" } else { "音樂：開（M）" }).on_click(cx.listener(|t, _, _, cx| {
+                        let m = !t.music.muted;
+                        t.music.set_muted(m);
+                        cx.notify();
+                    })))
+                    .child(Button::new("combat").label(if self.combat { "戰鬥：開（C）" } else { "戰鬥：關（C）" }).on_click(cx.listener(|t, _, _, cx| {
+                        t.combat = !t.combat;
+                        cx.notify();
+                    })))
+                    .child(div().text_sm().child(self.hp_text()))
+                    .child(Button::new("help").label("說明（H）").on_click(cx.listener(|t, _, _, cx| {
+                        t.show_help = !t.show_help;
+                        cx.notify();
+                    })))
+                    .child(Button::new("stats").label("狀態（P）").on_click(cx.listener(|t, _, _, cx| {
+                        t.show_stats = !t.show_stats;
+                        cx.notify();
+                    })))
+                    .child(Button::new("spells").label("法術（S）").on_click(cx.listener(|t, _, _, cx| {
+                        t.toggle_spells(cx);
+                    })))
+                    .child(Button::new("inv").label(format!("背包（I）{}", self.inventory.iter().filter(|i| !is_hidden(i.shape)).count())).on_click(cx.listener(|t, _, _, cx| {
+                        t.show_inventory = !t.show_inventory;
+                        cx.notify();
+                    })))
+                    .child(Button::new("talk").label("對話（空白鍵）").on_click(cx.listener(|t, _, _, cx| t.talk_nearby(cx)))),
+            )
+            .child(
+                div()
+                    .on_children_prepainted({
+                        let e = cx.entity();
+                        move |bs, _, cx| {
+                            if let Some(b) = bs.iter().find(|b| f32::from(b.size.width) > 100.0) {
+                                let b = *b;
+                                e.update(cx, |t, _| t.img_bounds = b);
+                            }
+                        }
+                    })
+                    .id("game-surface")
+                    .key_context("Game")
+                    .on_action(cx.listener(|t, _: &Quit, _, cx| {
+                        t.confirm_quit = true;
+                        cx.notify();
+                    }))
+                    .track_focus(&self.focus)
+                    .relative()
+                    .w(px(self.view_w))
+                    .h(px(self.view_h))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(border)
+                    .bg(rgb(0x000000))
+                    .when_some(self.image.clone(), |d, im| d.child(img(im).w(px(self.view_w)).h(px(self.view_h))))
+                    .when(dark > 0.0, |d| d.child(div().absolute().top_0().left_0().w(px(self.view_w)).h(px(self.view_h)).bg(gpui::black().opacity(dark))))
+                    .child({
+                        let e = cx.entity();
+                        {
+                            let e2 = e.clone();
+                            canvas(
+                                move |b, _, cx| e.update(cx, |t, _| t.pre_bounds = b),
+                                move |b, _, window, cx| {
+                                    e2.update(cx, |t, _| t.surface_bounds = b);
+                                    let (em, eu, rm, ru) = (e2.clone(), e2.clone(), e2.clone(), e2.clone());
+                                    let (cm, cl) = (e2.clone(), e2.clone());
+                                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            cm.update(cx, |t, cx| t.cursor_moved(Some(ev.position), cx));
+                                        }
+                                    });
+                                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            cl.update(cx, |t, cx| t.cursor_moved(None, cx));
+                                        }
+                                    });
+                                    window.on_mouse_event(move |ev: &MouseMoveEvent, _, _, cx| em.update(cx, |t, cx| t.drag_move(ev.position, cx)));
+                                    // 右鍵走路看整個視窗的事件：移到 gump 上照走，放開一定收得到。
+                                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            rm.update(cx, |t, _| t.right.moved(ev.position, ev.pressed_button.is_none()));
+                                        }
+                                    });
+                                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Right {
+                                            ru.update(cx, |t, cx| t.right_up(ev.position, cx));
+                                        }
+                                    });
+                                    window.on_mouse_event(move |ev: &MouseUpEvent, _, _, cx| {
+                                        if ev.button == MouseButton::Left {
+                                            eu.update(cx, |t, cx| t.drag_end(ev.position, cx));
+                                        }
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .size_full()
+                        }
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|t, ev: &MouseDownEvent, _, cx| {
+                            t.shift_down = ev.modifiers.shift;
+                            t.on_click(ev.position, ev.click_count, cx)
+                        }),
+                    )
+                    .on_mouse_down(MouseButton::Right, cx.listener(|t, ev: &MouseDownEvent, _, cx| t.right_down(ev.position, cx)))
+                    .on_key_down(cx.listener(|t, ev: &KeyDownEvent, window, cx| {
+                        let k = ev.keystroke.key.as_str();
+                        if t.confirm_quit {
+                            match k {
+                                "y" | "enter" => {
+                                    t.quitting = true;
+                                    cx.quit();
+                                }
+                                "n" | "escape" => {
+                                    t.confirm_quit = false;
+                                    cx.notify();
+                                }
+                                _ => {}
+                            }
+                            return;
+                        }
+                        if k == "q" && ev.keystroke.modifiers.platform {
+                            t.confirm_quit = true;
+                            cx.notify();
+                            return;
+                        }
+                        // 取名畫面的按鍵都留給輸入框（不然打 f 會切全螢幕）。
+                        if t.choosing {
+                            if k == "f9" {
+                                t.load_game(cx);
+                            }
+                            return;
+                        }
+                        if k == "f" && !ev.keystroke.modifiers.platform {
+                            window.toggle_fullscreen();
+                            return;
+                        }
+                        if t.talking {
+                            if !t.talk.read(cx).targeting() && t.talk.update(cx, |v, cx| v.key(k, cx)) {
+                                return;
+                            }
+                            if k == "escape" {
+                                if t.talk.read(cx).targeting() {
+                                    t.talk.update(cx, |v, _| v.provide_target(None, None));
+                                }
+                                t.talking = false;
+                                t.finish_object(cx);
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        match k {
+                            "left" => {
+                                t.path.clear();
+                                t.pending_talk = None;
+                                t.step(-1, 0, true, cx);
+                            }
+                            "right" => {
+                                t.path.clear();
+                                t.pending_talk = None;
+                                t.step(1, 0, true, cx);
+                            }
+                            "up" => {
+                                t.path.clear();
+                                t.pending_talk = None;
+                                t.step(0, -1, true, cx);
+                            }
+                            "down" => {
+                                t.path.clear();
+                                t.pending_talk = None;
+                                t.step(0, 1, true, cx);
+                            }
+                            "space" | "enter" => t.talk_nearby(cx),
+                            "escape" => {
+                                t.close_all();
+                                cx.notify();
+                            }
+                            "f5" => t.save_game(cx),
+                            "f9" => t.load_game(cx),
+                            "h" => {
+                                t.show_help = !t.show_help;
+                                cx.notify();
+                            }
+                            "p" => {
+                                t.show_stats = !t.show_stats;
+                                cx.notify();
+                            }
+                            "m" => {
+                                let m = !t.music.muted;
+                                t.music.set_muted(m);
+                                cx.notify();
+                            }
+                            "s" => {
+                                t.toggle_spells(cx);
+                            }
+                            "c" => {
+                                t.combat = !t.combat;
+                                cx.notify();
+                            }
+                            "i" => {
+                                t.show_inventory = !t.show_inventory;
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .when(self.show_help && !talking, |d| {
+                        let lines = [
+                            "操作說明（按 H 關閉）",
+                            "左鍵：點空地走過去；點人物看名字，雙擊對話",
+                            "左鍵雙擊物品：撿起、開箱、使用（門、開關…）",
+                            "右鍵：按住朝滑鼠方向走（越遠越快）；雙擊走到該處",
+                            "方向鍵：移動　空白鍵：與附近的人對話",
+                            "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
+                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂開關　F5/F9：存檔/讀檔",
+                        ];
+                        d.child(
+                            v_flex()
+                                .absolute()
+                                .top_2()
+                                .left_2()
+                                .p_2()
+                                .gap_1()
+                                .bg(cx.theme().background)
+                                .border_1()
+                                .border_color(border)
+                                .children(lines.into_iter().enumerate().map(|(i, t)| div().text_sm().when(i == 0, |d| d.font_weight(FontWeight::BOLD)).child(t))),
+                        )
+                    })
+                    .children(gumps_ui)
+                    .when(self.choosing, |d| {
+                        let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {
+                            div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))
+                        };
+                        d.child(
+                            div().id("choose-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x000000cc)).child(
+                                v_flex()
+                                    .gap_3()
+                                    .p_5()
+                                    .items_center()
+                                    .bg(rgb(0xe8dab0))
+                                    .border_2()
+                                    .border_color(rgb(0x6b4a1c))
+                                    .rounded_md()
+                                    .text_color(rgb(0x2b1a0a))
+                                    .child(div().text_xl().font_weight(FontWeight::BOLD).child("聖者，你叫什麼名字？"))
+                                    .child(div().w(px(260.0)).child(Input::new(&self.name_input)))
+                                    .child(h_flex().gap_6().child(pick("male", "以男性開始", false, cx)).child(pick("female", "以女性開始", true, cx)))
+                                    .child(div().id("choose-load").cursor_pointer().text_sm().child("讀取存檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx)))),
+                            ),
+                        )
+                    })
+                    .when(self.confirm_quit, |d| {
+                        d.child(
+                            div().id("quit-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(
+                                v_flex()
+                                    .gap_3()
+                                    .p_5()
+                                    .items_center()
+                                    .bg(rgb(0xe8dab0))
+                                    .border_2()
+                                    .border_color(rgb(0x6b4a1c))
+                                    .rounded_md()
+                                    .text_color(rgb(0x2b1a0a))
+                                    .child(div().text_xl().font_weight(FontWeight::BOLD).child("要離開遊戲嗎？"))
+                                    .child(
+                                        h_flex()
+                                            .gap_6()
+                                            .child(div().id("quit-yes").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("是（Y）").on_click(cx.listener(|t, _, _, cx| {
+                                                t.quitting = true;
+                                                cx.quit();
+                                            })))
+                                            .child(div().id("quit-no").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("否（N）").on_click(cx.listener(|t, _, _, cx| {
+                                                t.confirm_quit = false;
+                                                cx.notify();
+                                            }))),
+                                    ),
+                            ),
+                        )
+                    })
+                    .when(talking && !self.talk.read(cx).targeting(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .child(self.talk.clone()),
+                        )
+                    })
+                    .children(cursor),
+            )
+            .into_any_element()
+    }
+}
+
+
+type ArtKey = (u8, u16, u8);
+type ArtImg = Option<(Arc<RenderImage>, f32, f32, f32, f32)>;
+
+/// 原版游標圖（`POINTERS.SHP` 整個檔案是一個 shape），以及系統游標的隱藏狀態。
+struct CursorArt {
+    frames: Vec<rexult_data::shape::Frame>,
+    pal: Option<Palette>,
+    cache: std::collections::HashMap<(usize, u32), ArtImg>,
+    hidden: bool,
+}
+
+impl CursorArt {
+    fn new(game: &GameDir) -> Self {
+        let frames = game.file("POINTERS.SHP").ok().and_then(|p| std::fs::read(p).ok()).and_then(|d| rexult_data::shape::parse_shape(&d).ok());
+        let pal = game.file("PALETTES.FLX").ok().and_then(|p| Flex::open(p).ok()).and_then(|f| Palette::from_flex(&f, 0).ok());
+        Self { frames: frames.unwrap_or_default(), pal, cache: Default::default(), hidden: false }
+    }
+
+    /// `(影像, 寬, 高, 熱點 x, 熱點 y)`，單位是螢幕像素。
+    fn get(&mut self, frame: usize, scale: u32) -> ArtImg {
+        let (frames, pal) = (&self.frames, &self.pal);
+        self.cache
+            .entry((frame, scale))
+            .or_insert_with(|| {
+                let (f, pal) = (frames.get(frame)?, pal.as_ref()?);
+                let im = make_image(&f.to_rgba(pal), f.width, f.height, scale)?;
+                let k = scale as f32;
+                Some((im, f.width as f32 * k, f.height as f32 * k, f.xleft as f32 * k, f.yabove as f32 * k))
+            })
+            .clone()
+    }
+
+    /// 隱藏或還原系統游標（AppKit 的 hide／unhide 要成對呼叫，所以記住狀態）。
+    fn hide_system(&mut self, hide: bool) {
+        if hide == self.hidden {
+            return;
+        }
+        self.hidden = hide;
+        #[cfg(target_os = "macos")]
+        if hide {
+            objc2_app_kit::NSCursor::hide();
+        } else {
+            objc2_app_kit::NSCursor::unhide();
+        }
+    }
+}
+
+/// 原版 gump 與物品圖的載入與快取（每個影格轉成 2 倍放大的 `RenderImage`）。
+struct GumpArt {
+    gumps: Option<Flex>,
+    shapes: Option<Flex>,
+    paperdol: Option<Flex>,
+    pal: Option<Palette>,
+    cache: std::collections::HashMap<ArtKey, ArtImg>,
+    scale: u32,
+}
+
+impl GumpArt {
+    fn new(game: &GameDir) -> Self {
+        let open = |n: &str| game.file(n).ok().and_then(|p| Flex::open(p).ok());
+        let pal = open("PALETTES.FLX").and_then(|f| Palette::from_flex(&f, 0).ok());
+        Self { gumps: open("GUMPS.VGA"), shapes: open("SHAPES.VGA"), paperdol: open("PAPERDOL.VGA"), pal, cache: Default::default(), scale: 2 }
+    }
+
+    /// 取影像與（寬、高、xleft、yabove，單位是螢幕像素）。
+    fn set_scale(&mut self, scale: u32) {
+        if scale != self.scale {
+            self.scale = scale;
+            self.cache.clear();
+        }
+    }
+
+    fn get(&mut self, gump: bool, shape: u16, frame: u8) -> ArtImg {
+        self.get_k(u8::from(gump), shape, frame)
+    }
+
+    /// `PAPERDOL.VGA`（蛇島的紙娃娃部件）。
+    fn get_pd(&mut self, shape: u16, frame: u8) -> ArtImg {
+        self.get_k(2, shape, frame)
+    }
+
+    fn get_k(&mut self, kind: u8, shape: u16, frame: u8) -> ArtImg {
+        if let Some(v) = self.cache.get(&(kind, shape, frame)) {
+            return v.clone();
+        }
+        let v = (|| {
+            let flex = match kind {
+                1 => self.gumps.as_ref()?,
+                2 => self.paperdol.as_ref()?,
+                _ => self.shapes.as_ref()?,
+            };
+            let frames = rexult_data::shape::parse_shape(flex.get(shape as usize)?).ok()?;
+            let f = frames.get(frame as usize).or_else(|| frames.first())?;
+            let im = make_image(&f.to_rgba(self.pal.as_ref()?), f.width, f.height, self.scale)?;
+            let k = self.scale as f32;
+            Some((im, f.width as f32 * k, f.height as f32 * k, f.xleft as f32 * k, f.yabove as f32 * k))
+        })();
+        self.cache.insert((kind, shape, frame), v.clone());
+        v
+    }
+}
+
+/// 容器物件的 gump 圖樣（原版寫死在程式裡；取自 Exult 的 container.dat）與物件區 `(x, y, w, h)`、關閉鈕位置。
+/// 容器 shape 的 gump 編號、放物品的區域、勾號位置。蛇島版面相同、GUMPS.VGA 編號不同
+/// （Exult 的 `container.dat`／`gump_info.txt`）。
+fn container_gump(shape: u16, si: bool) -> (u16, (i32, i32, i32, i32), (i32, i32)) {
+    let g = match shape {
+        799 => 0,
+        800 => 22,
+        801 => 10,
+        802 => 9,
+        803 => 11,
+        804 => 1,
+        819 => 8,
+        405 => 26,
+        406 | 407 | 416 | 679 | 283 => 27,
+        _ => 53,
+    };
+    let (area, check) = match g {
+        0 => ((46, 28, 74, 32), (24, 44)),
+        1 => ((50, 20, 80, 24), (24, 52)),
+        8 => ((32, 32, 40, 40), (28, 112)),
+        9 => ((48, 20, 66, 44), (24, 54)),
+        10 => ((36, 36, 85, 40), (24, 50)),
+        11 => ((42, 32, 70, 26), (24, 44)),
+        22 => ((40, 18, 60, 37), (24, 34)),
+        26 => ((38, 10, 82, 80), (24, 80)),
+        27 => ((36, 12, 70, 26), (24, 34)),
+        _ => ((36, 46, 84, 40), (24, 58)),
+    };
+    let g = match g {
+        22 if si => 18,
+        26 if si => 21,
+        27 if si => 22,
+        53 if si => 48,
+        g => g,
+    };
+    (g, area, check)
+}
+
+/// 主角 gump（GUMPS.VGA 57）上各裝備欄位的物件中心座標。
+fn actor_slot_pos(slot: u8) -> Option<(i32, i32)> {
+    use rexult_data::monsters::slot::*;
+    Some(match slot {
+        HEAD => (114, 10),
+        CLOAK => (115, 24),
+        BELT => (115, 37),
+        LHAND => (115, 55),
+        LFINGER => (115, 71),
+        LEGS => (114, 85),
+        FEET => (76, 98),
+        RFINGER => (35, 70),
+        RHAND | BOTH => (37, 56),
+        TORSO => (37, 37),
+        NECK => (37, 24),
+        QUIVER => (37, 11),
+        _ => return None,
+    })
+}
+
+/// 在 `(w, h)` 的區域裡替 `n` 件物品排出中心座標：格子盡量大，放不下就互相重疊（原版也是）。
+fn spread_in_area(n: usize, (ax, ay, aw, ah): (i32, i32, i32, i32)) -> Vec<(i32, i32)> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let cell = (((aw * ah) as f32 / n as f32).sqrt().clamp(6.0, 20.0)) as i32;
+    let cols = (aw / cell).max(1) as usize;
+    (0..n)
+        .map(|i| {
+            let (c, r) = ((i % cols) as i32, (i / cols) as i32);
+            let rows = n.div_ceil(cols) as i32;
+            let ry = if rows * cell > ah { (r * (ah - cell)) / (rows - 1).max(1) } else { r * cell };
+            (ax + c * cell + cell / 2, ay + ry + cell / 2)
+        })
+        .collect()
+}
+
+
+/// `READY.DAT` 的欄位碼 → 紙娃娃欄位編號。
+fn pd_spot(slot: u8) -> Option<i32> {
+    use rexult_data::monsters::slot::*;
+    use rexult_data::paperdoll::spot;
+    Some(match slot {
+        HEAD => spot::HEAD,
+        NECK => spot::AMULET,
+        TORSO => spot::TORSO,
+        LEGS => spot::LEGS,
+        FEET => spot::FEET,
+        LHAND | BOTH => spot::LHAND,
+        RHAND => spot::RHAND,
+        LFINGER => spot::LFINGER,
+        RFINGER => spot::RFINGER,
+        BELT => spot::BELT,
+        QUIVER => spot::QUIVER,
+        CLOAK => spot::CLOAK,
+        GLOVES => spot::GLOVES,
+        EARRINGS => spot::EARRINGS,
+        _ => return None,
+    })
+}
+

@@ -1,0 +1,386 @@
+//! 存檔：把遊戲進行中會變的東西寫成一個小型二進位檔（開頭 `RXSV1`），與原版存檔格式無關。
+//! 內容：遊戲時間、主角位置與面向、背包、usecode 全域旗標與 NPC 旗標、世界物件（除 NPC 外全部）、
+//! 容器內容物、蛋的已觸發狀態。讀檔時以「重新載入原始資料再覆寫」的方式還原。
+
+use crate::map::{FixedObject, ObjKind, WorldMap};
+use crate::state::Item;
+use crate::{fmt_err, Result};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SaveData {
+    /// 遊戲時鐘（分鐘）。
+    pub clock: u32,
+    pub avatar: (u16, u16, u8),
+    pub facing: u8,
+    pub inventory: Vec<(u16, u8, u16)>,
+    /// 背包的完整內容（含袋子裡面）；舊存檔沒有，改用 `inventory`。
+    pub inventory_tree: Option<Vec<Item>>,
+    pub gflags: Vec<u8>,
+    pub npc_flags: Vec<u64>,
+    pub objects: Vec<FixedObject>,
+    pub contents: Vec<((u16, u16, u8, u16), Vec<Item>)>,
+    pub eggs_hatched: Vec<bool>,
+    /// 穿戴狀態（欄位, shape）；舊存檔沒有這一段，就是 `None`。
+    pub worn: Option<Vec<(u8, u16)>>,
+    /// 存活的怪物；舊存檔沒有這一段。
+    pub monsters: Option<Vec<SavedMonster>>,
+    /// 天氣（種類, 剩餘分鐘）；舊存檔沒有。
+    pub weather: Option<(u8, u32)>,
+    /// 各 NPC 的隨身物品（NPC 編號, 物品）；舊存檔沒有。
+    pub npc_items: Option<Vec<(u16, Vec<Item>)>>,
+    /// 世界裡的法術書內容（舊存檔沒有，沿用資料檔的）。這段和 `female` 接在 `inventory_tree`
+    /// 後面，所以要有 `npc_items` 與 `inventory_tree` 才會寫出去。
+    pub books: Option<Vec<((u16, u16, u8, u16), [u8; 9])>>,
+    pub female: bool,
+    /// 聖者的名字（接在 `female` 後面）。
+    pub name: Option<String>,
+    /// 原版 NPC（含聖者）的屬性：力量、生命、法力…；舊存檔沒有。接在怪物物品後面。
+    pub npc_props: Option<Vec<(u16, [i64; 10])>>,
+    /// 原版 NPC 的陣營，以及被 usecode 留在原地的位置；舊存檔沒有。接在 `npc_props` 後面。
+    pub npc_places: Option<Vec<SavedPlace>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedPlace {
+    pub num: u16,
+    pub pos: (u16, u16, u8),
+    pub kind: u8,
+    pub alignment: u8,
+    pub held: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedMonster {
+    pub shape: u16,
+    pub frame: u8,
+    pub pos: (u16, u16, u8),
+    pub alignment: u8,
+    pub hp: i32,
+    /// 身上的東西（寫在存檔最後面；舊存檔沒有）。
+    pub items: Vec<Item>,
+}
+
+struct W(Vec<u8>);
+impl W {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend(v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend(v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend(v.to_le_bytes());
+    }
+}
+
+struct R<'a>(&'a [u8], usize);
+impl R<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let s = self.0.get(self.1..self.1 + n)?;
+        self.1 += n;
+        Some(s)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    }
+    fn u32(&mut self) -> Option<u32> {
+        self.take(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        self.take(8).and_then(|b| b.first_chunk().map(|a| u64::from_le_bytes(*a)))
+    }
+}
+
+fn write_items(w: &mut W, items: &[Item]) {
+    w.u32(items.len() as u32);
+    for it in items {
+        // shape 編號小於 0x400，最高位元拿來表示後面跟著法術書內容（舊存檔沒有）。
+        // shape 編號遠小於 0x4000：高兩位元表示後面有沒有法術圈、quality。
+        w.u16(it.shape | if it.circles.is_some() { 0x8000 } else { 0 } | if it.quality != 0 { 0x4000 } else { 0 });
+        w.u8(it.frame);
+        w.u16(it.quantity);
+        if let Some(c) = it.circles {
+            w.0.extend(c);
+        }
+        if it.quality != 0 {
+            w.u8(it.quality);
+        }
+        write_items(w, &it.children);
+    }
+}
+
+fn read_items(r: &mut R, depth: usize) -> Option<Vec<Item>> {
+    let n = r.u32()? as usize;
+    if n > 100_000 || depth > 16 {
+        return None;
+    }
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (shape, frame, quantity) = (r.u16()?, r.u8()?, r.u16()?);
+        let circles = if shape & 0x8000 != 0 { Some(r.take(9)?.try_into().ok()?) } else { None };
+        let quality = if shape & 0x4000 != 0 { r.u8()? } else { 0 };
+        v.push(Item { shape: shape & 0x3fff, frame, quantity, children: read_items(r, depth + 1)?, circles, quality });
+    }
+    Some(v)
+}
+
+impl SaveData {
+    /// 從目前世界擷取（世界物件、容器、蛋）。其餘欄位由呼叫端填。
+    pub fn capture_world(&mut self, map: &WorldMap) {
+        self.objects = map.objects.iter().flatten().filter(|o| o.kind != ObjKind::Npc).copied().collect();
+        self.contents = map.contents.iter().map(|(k, v)| (*k, v.clone())).collect();
+        self.contents.sort_by_key(|(k, _)| *k);
+        let mut books: Vec<_> = map.books.iter().map(|(k, v)| (*k, *v)).collect();
+        books.sort_by_key(|(k, _)| *k);
+        self.books = Some(books);
+        self.eggs_hatched = map.eggs.iter().map(|e| e.hatched).collect();
+    }
+
+    /// 套用到剛載入原始資料的世界：換掉所有非 NPC 物件，還原容器與蛋。
+    pub fn apply_world(&self, map: &mut WorldMap) {
+        for list in &mut map.objects {
+            list.retain(|o| o.kind == ObjKind::Npc);
+        }
+        for o in &self.objects {
+            let (cx, cy) = (o.tx as usize / 16, o.ty as usize / 16);
+            if cx < 192 && cy < 192 {
+                map.objects[cy * 192 + cx].push(*o);
+            }
+        }
+        map.contents = self.contents.iter().cloned().collect();
+        if let Some(books) = &self.books {
+            map.books = books.iter().copied().collect();
+        }
+        for (e, &h) in map.eggs.iter_mut().zip(&self.eggs_hatched) {
+            e.hatched = h;
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = W(b"RXSV1".to_vec());
+        w.u32(self.clock);
+        w.u16(self.avatar.0);
+        w.u16(self.avatar.1);
+        w.u8(self.avatar.2);
+        w.u8(self.facing);
+        w.u32(self.inventory.len() as u32);
+        for &(s, f, q) in &self.inventory {
+            w.u16(s);
+            w.u8(f);
+            w.u16(q);
+        }
+        w.u32(self.gflags.len() as u32);
+        w.0.extend(&self.gflags);
+        w.u32(self.npc_flags.len() as u32);
+        for &f in &self.npc_flags {
+            w.u64(f);
+        }
+        w.u32(self.objects.len() as u32);
+        for o in &self.objects {
+            w.u8(match o.kind {
+                ObjKind::Fixed => 0,
+                ObjKind::Loose => 1,
+                ObjKind::Npc => 2,
+            });
+            w.u16(o.tx);
+            w.u16(o.ty);
+            w.u8(o.tz);
+            w.u16(o.shape);
+            w.u8(o.frame);
+            w.u8(o.quality);
+        }
+        w.u32(self.contents.len() as u32);
+        for ((x, y, z, s), items) in &self.contents {
+            w.u16(*x);
+            w.u16(*y);
+            w.u8(*z);
+            w.u16(*s);
+            write_items(&mut w, items);
+        }
+        w.u32(self.eggs_hatched.len() as u32);
+        for &h in &self.eggs_hatched {
+            w.u8(h as u8);
+        }
+        if let Some(worn) = &self.worn {
+            w.u32(worn.len() as u32);
+            for &(sl, s) in worn {
+                w.u8(sl);
+                w.u16(s);
+            }
+            if let Some(ms) = &self.monsters {
+                w.u32(ms.len() as u32);
+                for m in ms {
+                    w.u16(m.shape);
+                    w.u8(m.frame);
+                    w.u16(m.pos.0);
+                    w.u16(m.pos.1);
+                    w.u8(m.pos.2);
+                    w.u8(m.alignment);
+                    w.u32(m.hp as u32);
+                }
+                if let Some((k, m)) = self.weather {
+                    w.u8(k);
+                    w.u32(m);
+                    if let Some(ni) = &self.npc_items {
+                        w.u32(ni.len() as u32);
+                        for (num, items) in ni {
+                            w.u16(*num);
+                            write_items(&mut w, items);
+                        }
+                        if let Some(tree) = &self.inventory_tree {
+                            write_items(&mut w, tree);
+                            if let Some(books) = &self.books {
+                                w.u32(books.len() as u32);
+                                for ((x, y, z, s), c) in books {
+                                    w.u16(*x);
+                                    w.u16(*y);
+                                    w.u8(*z);
+                                    w.u16(*s);
+                                    w.0.extend(c);
+                                }
+                                w.u8(self.female as u8);
+                                if let Some(name) = &self.name {
+                                    w.u16(name.len() as u16);
+                                    w.0.extend(name.as_bytes());
+                                    w.u32(ms.len() as u32);
+                                    for m in ms {
+                                        write_items(&mut w, &m.items);
+                                    }
+                                    if let Some(props) = &self.npc_props {
+                                        w.u32(props.len() as u32);
+                                        for (num, p) in props {
+                                            w.u16(*num);
+                                            for &v in p {
+                                                w.u64(v as u64);
+                                            }
+                                        }
+                                        if let Some(places) = &self.npc_places {
+                                            w.u32(places.len() as u32);
+                                            for p in places {
+                                                w.u16(p.num);
+                                                w.u16(p.pos.0);
+                                                w.u16(p.pos.1);
+                                                w.u8(p.pos.2);
+                                                w.u8(p.kind);
+                                                w.u8(p.alignment);
+                                                w.u8(p.held as u8);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        w.0
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Result<Self> {
+        let bad = || fmt_err("存檔", "格式錯誤或被截斷");
+        if !b.starts_with(b"RXSV1") {
+            return bad();
+        }
+        let mut r = R(b, 5);
+        let parse = |r: &mut R| -> Option<SaveData> {
+            let mut s = SaveData { clock: r.u32()?, avatar: (r.u16()?, r.u16()?, r.u8()?), facing: r.u8()?, ..Default::default() };
+            for _ in 0..r.u32()? {
+                s.inventory.push((r.u16()?, r.u8()?, r.u16()?));
+            }
+            let n = r.u32()? as usize;
+            s.gflags = r.take(n)?.to_vec();
+            for _ in 0..r.u32()? {
+                s.npc_flags.push(r.u64()?);
+            }
+            let n = r.u32()? as usize;
+            if n > 2_000_000 {
+                return None;
+            }
+            s.objects.reserve(n);
+            for _ in 0..n {
+                let kind = match r.u8()? {
+                    0 => ObjKind::Fixed,
+                    1 => ObjKind::Loose,
+                    _ => ObjKind::Npc,
+                };
+                s.objects.push(FixedObject { kind, tx: r.u16()?, ty: r.u16()?, tz: r.u8()?, shape: r.u16()?, frame: r.u8()?, quality: r.u8()? });
+            }
+            for _ in 0..r.u32()? {
+                let key = (r.u16()?, r.u16()?, r.u8()?, r.u16()?);
+                s.contents.push((key, read_items(r, 0)?));
+            }
+            for _ in 0..r.u32()? {
+                s.eggs_hatched.push(r.u8()? != 0);
+            }
+            if let Some(n) = r.u32() {
+                let mut worn = Vec::new();
+                for _ in 0..n {
+                    worn.push((r.u8()?, r.u16()?));
+                }
+                s.worn = Some(worn);
+                if let Some(n) = r.u32() {
+                    let mut ms = Vec::new();
+                    for _ in 0..n {
+                        ms.push(SavedMonster { shape: r.u16()?, frame: r.u8()?, pos: (r.u16()?, r.u16()?, r.u8()?), alignment: r.u8()?, hp: r.u32()? as i32, items: Vec::new() });
+                    }
+                    s.monsters = Some(ms);
+                    if let Some(k) = r.u8() {
+                        s.weather = Some((k, r.u32()?));
+                        if let Some(n) = r.u32() {
+                            let mut ni = Vec::new();
+                            for _ in 0..n {
+                                ni.push((r.u16()?, read_items(r, 0)?));
+                            }
+                            s.npc_items = Some(ni);
+                            s.inventory_tree = read_items(r, 0);
+                            if let Some(n) = r.u32() {
+                                let mut books = Vec::new();
+                                for _ in 0..n {
+                                    books.push(((r.u16()?, r.u16()?, r.u8()?, r.u16()?), r.take(9)?.try_into().ok()?));
+                                }
+                                s.books = Some(books);
+                                s.female = r.u8()? != 0;
+                                if let Some(n) = r.u16() {
+                                    s.name = Some(String::from_utf8_lossy(r.take(n as usize)?).into_owned());
+                                    if r.u32().is_some() {
+                                        for m in s.monsters.iter_mut().flatten() {
+                                            m.items = read_items(r, 0)?;
+                                        }
+                                        if let Some(n) = r.u32() {
+                                            let mut props = Vec::new();
+                                            for _ in 0..n {
+                                                let num = r.u16()?;
+                                                let mut p = [0i64; 10];
+                                                for v in &mut p {
+                                                    *v = r.u64()? as i64;
+                                                }
+                                                props.push((num, p));
+                                            }
+                                            s.npc_props = Some(props);
+                                            if let Some(n) = r.u32() {
+                                                let mut places = Vec::new();
+                                                for _ in 0..n {
+                                                    places.push(SavedPlace { num: r.u16()?, pos: (r.u16()?, r.u16()?, r.u8()?), kind: r.u8()?, alignment: r.u8()?, held: r.u8()? != 0 });
+                                                }
+                                                s.npc_places = Some(places);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(s)
+        };
+        parse(&mut r).ok_or_else(|| crate::Error::Format { what: "存檔", detail: "格式錯誤或被截斷".into() })
+    }
+}

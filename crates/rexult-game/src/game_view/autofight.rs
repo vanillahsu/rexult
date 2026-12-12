@@ -1,0 +1,55 @@
+//! 戰鬥模式下聖者自己找敵人打（Exult 的聖者也排進 `Combat_schedule`）。
+//! 玩家走動時讓玩家優先。
+
+use super::GameView;
+use gpui_kit::Context;
+use rexult_data::combat::avatar_target;
+
+/// 出手間隔（250ms 的 tick 數）。
+const SWING_TICKS: u8 = 4;
+
+#[derive(Default)]
+pub(super) struct AutoFight {
+    pub(super) target: Option<usize>,
+    cooldown: u8,
+}
+
+impl GameView {
+    pub(super) fn auto_fight(&mut self, cx: &mut Context<Self>) {
+        if !self.combat {
+            self.auto.target = None;
+            return;
+        }
+        self.auto.cooldown = self.auto.cooldown.saturating_sub(1);
+        // 施法等動作播放中不打斷。
+        if self.data.as_ref().is_ok_and(|l| l.map.npcs.first().is_some_and(|a| a.scripted)) {
+            return;
+        }
+        if !self.path.is_empty() || self.pending_talk.is_some() || self.right.hold().is_some() || self.session.is_some() || self.confirm_quit || self.idle < 4 {
+            return;
+        }
+        let Some(range) = self.weapon_reach().map(|r| r.range) else { return };
+        let Ok(l) = &self.data else { return };
+        self.auto.target = avatar_target(&l.map.npcs, self.auto.target);
+        let Some(i) = self.auto.target else { return };
+        let (Some(a), Some(t)) = (l.map.npcs.first(), l.map.npcs.get(i)) else { return };
+        let (from, to, z, num) = (a.cur, t.cur, a.tz as i32, t.num);
+        let (from_i, to_i) = ((from.0 as i32, from.1 as i32), (to.0 as i32, to.1 as i32));
+        let d = (from_i.0 - to_i.0).abs().max((from_i.1 - to_i.1).abs());
+        let closed = &self.closed_doors;
+        if d <= range && (d <= 1 || l.col.clear_line(from_i, to_i, z, &|x, y| closed.contains(&(x as u16, y as u16)))) {
+            if self.auto.cooldown == 0 {
+                self.auto.cooldown = SWING_TICKS;
+                self.attack(num, cx);
+            }
+            return;
+        }
+        // 走向目標旁邊：每個 tick 一步，不走進目標那一格。
+        let Some(path) = l.col.find_path(from, to, z, 5_000) else { return };
+        let Some(&next) = path.first().filter(|_| path.len() > 1) else { return };
+        let idle = self.idle;
+        self.step((next.0 as i32 - from_i.0).signum(), (next.1 as i32 - from_i.1).signum(), false, cx);
+        // 自動走的步不算玩家的操作。
+        self.idle = idle;
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "rexult-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rexult"
+path = "src/main.rs"
+
+[dependencies]
+rexult-data = { path = "../rexult-data" }
+serde_json = "1"
+png = "0.17"
+
+[lints]
+workspace = true
