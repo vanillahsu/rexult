@@ -549,7 +549,7 @@ impl TalkView {
                     self.faces_on.say(true, &m);
                     self.log.push(Line::Note(m))
                 }
-                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. }) => self.scripts.push(e),
+                e @ (Event::Script { .. } | Event::HaltScripts(_) | Event::Summon { .. } | Event::Kill { .. } | Event::Resurrect { .. } | Event::MoveParty { .. } | Event::MoveNpc { .. } | Event::Restart | Event::Schedule { .. } | Event::Alignment { .. } | Event::Nap { .. } | Event::AdvanceTime { .. } | Event::Remove { .. } | Event::Reschedule { .. } | Event::RunSchedule { .. } | Event::PathRun { .. } | Event::PathFail { .. }) => self.scripts.push(e),
                 // 淡出淡入不等對話結束。
                 Event::Fade { out, cycles } => self.fade = Some((out, cycles)),
             }

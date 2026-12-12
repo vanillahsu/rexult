@@ -4,6 +4,7 @@
 use super::{GameView, LabelAt, Loaded};
 use gpui_kit::Context;
 use rexult_data::map::{FixedObject, ObjKind};
+use super::walks::{Run, Walk};
 use rexult_data::script::{Cell, Script, ScriptWorld};
 use rexult_data::vm::{Event, ScriptTarget, WorldObj};
 
@@ -260,6 +261,25 @@ impl ScriptWorld for World<'_> {
     }
 }
 
+/// VM 的對象換成世界裡認得出來的位置。
+fn place(target: ScriptTarget, objs: &[WorldObj], sess: &[(usize, usize, ObjKind)]) -> Option<Target> {
+    Some(match target {
+        ScriptTarget::Npc(n) => Target::Npc(n),
+        ScriptTarget::Obj(k) => {
+            let o = objs.get(k).filter(|o| !o.removed && (!o.created || o.placed))?;
+            let (x, y, z) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16, o.pos.2.clamp(0, 255) as u8);
+            if sess.get(k).is_some_and(|s| s.2 == ObjKind::Npc) {
+                Target::Virtual { x, y, z, shape: o.shape, frame: o.frame }
+            } else {
+                Target::Obj { x, y, z, shape: o.shape }
+            }
+        }
+    })
+}
+
+/// Exult 的 `si_path_fail` 事件。
+const PATH_FAIL_EVENT: i64 = 14;
+
 impl GameView {
     /// usecode 執行完後，把排定的 script 收進來。`objs` 是這次快照的最後狀態（沒有快照就是空的）。
     /// `chained`：這批是劇情 script 自己接續呼叫產生的。
@@ -312,6 +332,21 @@ impl GameView {
                     }
                     continue;
                 }
+                Event::PathRun { npc, to, run, always } => {
+                    let success = run.and_then(|(function, t, event)| Some(Run { function, target: place(t, objs, sess)?, event }));
+                    // Exult：走不到也要做的情況，失敗事件固定是 14。
+                    let failure = success.filter(|_| always).map(|r| Run { event: PATH_FAIL_EVENT, ..r });
+                    let goal = (to.0.clamp(0, 3071) as u16, to.1.clamp(0, 3071) as u16);
+                    self.walks.retain(|w| w.npc != npc);
+                    self.walks.push(Walk { npc, goal, success, failure, ticks: None, retries: 0 });
+                    continue;
+                }
+                Event::PathFail { run: (function, t, event) } => {
+                    if let (Some(w), Some(target)) = (self.walks.last_mut(), place(t, objs, sess)) {
+                        w.failure = Some(Run { function, target, event });
+                    }
+                    continue;
+                }
                 Event::RunSchedule { npc } => {
                     // 等 `move_object` 的搬動做完才照日程走，順序反了會又被定在原地。
                     self.runs.push(npc);
@@ -349,18 +384,7 @@ impl GameView {
                 Event::HaltScripts(t) => (t, None),
                 _ => continue,
             };
-            let target = match target {
-                ScriptTarget::Npc(n) => Target::Npc(n),
-                ScriptTarget::Obj(k) => {
-                    let Some(o) = objs.get(k).filter(|o| !o.removed && (!o.created || o.placed)) else { continue };
-                    let (x, y, z) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16, o.pos.2.clamp(0, 255) as u8);
-                    if sess.get(k).is_some_and(|s| s.2 == ObjKind::Npc) {
-                        Target::Virtual { x, y, z, shape: o.shape, frame: o.frame }
-                    } else {
-                        Target::Obj { x, y, z, shape: o.shape }
-                    }
-                }
-            };
+            let Some(target) = place(target, objs, sess) else { continue };
             batch.push((target, start));
         }
         enqueue(&mut self.scripts, batch, chained);
@@ -379,6 +403,7 @@ impl GameView {
         if self.talking || self.choosing || self.session.is_some() {
             return;
         }
+        self.walk_tick();
         if !self.calls.is_empty() {
             let c = self.calls.remove(0);
             self.from_script = true;

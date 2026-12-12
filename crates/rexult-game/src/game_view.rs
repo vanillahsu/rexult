@@ -127,6 +127,7 @@ mod fade;
 mod sleep;
 mod monsters;
 mod scripts;
+mod walks;
 
 pub(crate) struct Loaded {
     pub(crate) map: WorldMap,
@@ -288,6 +289,8 @@ struct ObjSession {
 /// 原版的畫面大小（遊戲像素）。
 const SCREEN: (f32, f32) = (320.0, 200.0);
 
+/// 點擊走路時，最多容許幾次尋路失敗就放棄。
+const MAX_MISSES: u32 = 4;
 /// 聖者的「不能動」旗標。
 const DONT_MOVE: u32 = 16;
 /// 開場劇情演過了的全域旗標。
@@ -430,6 +433,8 @@ pub struct GameView {
     moves: Vec<(Option<usize>, (i64, i64, i64))>,
     /// usecode 要求立刻照日程行動的 NPC。
     runs: Vec<usize>,
+    /// 劇情要求走到定點再執行的 usecode。
+    walks: Vec<walks::Walk>,
     /// usecode 要求重新開始。
     restart: bool,
     /// 剛開始遊戲時的狀態（重新開始用）。
@@ -609,6 +614,7 @@ impl GameView {
             from_script: false,
             moves: Vec::new(),
             runs: Vec::new(),
+            walks: Vec::new(),
             restart: false,
             opening: None,
             dying: None,
@@ -786,7 +792,8 @@ impl GameView {
             let az = l.map.npcs[0].tz;
             let col = l.col.clone();
             let busy = &self.party_busy;
-            for (_, n) in l.map.npcs.iter_mut().enumerate().skip(1).filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i)) {
+            let walks = &self.walks;
+            for (_, n) in l.map.npcs.iter_mut().enumerate().skip(1).filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i)) {
                 let d = (n.cur.0 as i32 - ax as i32).abs().max((n.cur.1 as i32 - ay as i32).abs());
                 n.action = None;
                 if d > 24 {
@@ -979,7 +986,7 @@ impl GameView {
         if self.avatar_down() {
             return false;
         }
-        if self.frozen(cx) {
+        if self.frozen(cx) && !self.led() {
             self.path.clear();
             return false;
         }
@@ -2098,8 +2105,12 @@ impl GameView {
             self.labels.clear();
         }
         let Ok(l) = &self.data else { return };
-        // 與 Exult 相同：固定又沒有互動的景物只顯示名稱。
+        // 固定又沒有互動的景物：顯示名稱，並走向游標底下的地面。山洞口整個被岩壁蓋住
+        // （Exult 用右鍵走路不管點到什麼），只顯示名稱的話就進不去也出不來。
         if o.kind != ObjKind::Loose && !uc && l.infos.get(o.shape).class != 6 {
+            if !self.frozen(cx) {
+                self.walk_to_pixel(wx, wy);
+            }
             self.status = name.into();
             return;
         }
@@ -3245,7 +3256,7 @@ impl GameView {
 
     fn save_game(&mut self, cx: &mut Context<Self>) {
         // 劇情播到一半的狀態（排著的 script、替身）不在存檔裡。
-        if self.frozen(cx) {
+        if self.frozen(cx) || !self.walks.is_empty() {
             self.status = "劇情進行中，不能存檔".into();
             cx.notify();
             return;
@@ -3319,6 +3330,7 @@ impl GameView {
         self.slept.clear();
         self.moves.clear();
         self.runs.clear();
+        self.walks.clear();
         self.restart = false;
         // 讀得到存檔才丟掉正在播的 script；NPC 解除控制。
         self.scripts.clear();
@@ -3485,12 +3497,25 @@ impl GameView {
     fn walk_to_near(&mut self, tx: i32, ty: i32, r: i32) {
         self.pending_talk = None;
         let mut cands: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).collect();
-        cands.sort_by_key(|&(dx, dy)| dx * dx + dy * dy);
+        // 同樣近的先試靠聖者這一側的（牆的另一邊多半走不到）。
+        let (ax, ay) = self.avatar().map_or((tx, ty), |(x, y)| (x as i32, y as i32));
+        cands.sort_by_key(|&(dx, dy)| (dx * dx + dy * dy, (tx + dx - ax).pow(2) + (ty + dy - ay).pow(2)));
+        // 走不到的尋路每次要十幾毫秒，連試幾十格會卡住畫面。
+        let mut misses = 0;
         for (dx, dy) in cands {
             let (x, y) = (tx + dx, ty + dy);
-            if (0..3072).contains(&x) && (0..3072).contains(&y) && self.walk_to((x as u16, y as u16)) {
+            // 站不上去的格子直接略過，不必白跑一次尋路。
+            let standable = self.data.as_ref().is_ok_and(|l| l.col.lift_at(x, y, l.map.npcs.first().map_or(0, |a| a.tz as i32), 3).is_some());
+            if !(0..3072).contains(&x) || !(0..3072).contains(&y) || !standable {
+                continue;
+            }
+            if self.walk_to((x as u16, y as u16)) {
                 self.status = format!("走向 ({x},{y})").into();
                 return;
+            }
+            misses += 1;
+            if misses >= MAX_MISSES {
+                break;
             }
         }
         self.path.clear();
@@ -3504,13 +3529,8 @@ impl GameView {
         if !(0..3072).contains(&tx) || !(0..3072).contains(&ty) {
             return;
         }
-        self.pending_talk = None;
-        if self.walk_to((tx as u16, ty as u16)) {
-            self.status = format!("走向 ({tx},{ty})").into();
-        } else {
-            self.path.clear();
-            self.status = "走不到那裡".into();
-        }
+        // 指到牆裡或岩壁裡時，走到最近能到的地方。
+        self.walk_to_near(tx, ty, 3);
     }
 
     fn in_talk_range(&self, n: usize) -> bool {

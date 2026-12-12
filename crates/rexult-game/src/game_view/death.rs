@@ -245,6 +245,7 @@ impl GameView {
                 self.hatch_eggs(at, from, cx);
             }
         }
+        self.start_walks();
         for npc in std::mem::take(&mut self.runs) {
             let slot = self.slot;
             if let Ok(l) = &mut self.data {

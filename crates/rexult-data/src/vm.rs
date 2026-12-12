@@ -260,6 +260,10 @@ pub enum Stop {
 /// 供 UI 呈現的事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// NPC（0 是主角）走到 `to`，到了就對 `run` 的對象呼叫函式；`always` 表示走不到也呼叫。
+    PathRun { npc: usize, to: (i64, i64, i64), run: Option<(u16, ScriptTarget, i64)>, always: bool },
+    /// 上一個 `PathRun` 走不到時改呼叫這個。
+    PathFail { run: (u16, ScriptTarget, i64) },
     /// NPC 從世界上拿掉（`remove_npc`）。
     Remove { npc: usize },
     /// 換掉 NPC 的日程表（`set_new_schedules`）：`(時段, 活動, x, y)`。
@@ -1684,6 +1688,18 @@ impl Vm {
         Event::Script { target, ops: vec![Cell::Int(0x23), Cell::Int(0x52), Cell::Str(text)], delay: 1 }
     }
 
+    fn path_run(&mut self, npc: usize, to: (i64, i64, i64), func: i64, item: &Value, event: i64, always: bool) -> Value {
+        // Exult 的權宜：蛇島鐵娘子（0x60a）就在旁邊時不必走，否則會一直重來。
+        let at = self.npcs.get(npc).map_or((0, 0, 0), |n| n.pos);
+        if self.game == GameKind::SerpentIsle && func == 0x60a && (at.0 - to.0).abs().max((at.1 - to.1).abs()) <= 1 {
+            return Value::Int(1);
+        }
+        let run = self.script_target(item).map(|t| (func.clamp(0, 0xffff) as u16, t, event));
+        self.events.push(Event::PathRun { npc, to, run, always });
+        // 走不走得到要到遊戲端尋路才知道：先回成功，走不到時呼叫失敗函式。
+        Value::Int(1)
+    }
+
     fn script_target(&self, v: &Value) -> Option<ScriptTarget> {
         self.obj_of(v).map(ScriptTarget::Obj).or_else(|| self.npc_of(v).map(ScriptTarget::Npc))
     }
@@ -1942,6 +1958,23 @@ impl Vm {
                     }
                 }
                 Value::Int(1)
+            }
+            "path_run_usecode" => {
+                // (座標, 函式, 對象, 事件)：主角走過去。
+                let Some(to) = self.pos_of(&p(0)) else { return Value::Int(0) };
+                self.path_run(0, to, p(1).elem0().int(), &p(2), p(3).int(), false)
+            }
+            "si_path_run_usecode" => {
+                // (NPC, 座標, 事件, 對象, 函式, 走不到也呼叫)。
+                let (Some(npc), Some(to)) = (self.npc_of(&p(0)), self.pos_of(&p(1))) else { return Value::Undef };
+                self.path_run(npc, to, p(4).elem0().int(), &p(3), p(2).int(), parms.len() > 5 && p(5).int() != 0);
+                Value::Undef
+            }
+            "set_path_failure" => {
+                if let Some(target) = self.script_target(&p(1)) {
+                    self.events.push(Event::PathFail { run: (p(0).int().clamp(0, 0xffff) as u16, target, p(2).int()) });
+                }
+                Value::Undef
             }
             "remove_npc" => {
                 // Exult：改成等待、從地圖上拿掉（之後 `move_object` 可以放回來）。
@@ -2221,7 +2254,7 @@ impl Vm {
             "clear_item_say" | "set_conversation_slot"
             | "play_sound_effect" | "play_sound_effect2" | "sprite_effect" | "obj_sprite_effect"
             | "revert_schedule" | "approach_avatar" | "set_opponent" | "set_oppressor"
-            | "set_path_failure" | "si_path_run_usecode" | "path_run_usecode" | "set_polymorph"
+            | "set_polymorph"
             | "set_time_palette" | "set_light" | "stop_time"
             | "book_mode" | "call_guards" | "display_area" | "display_map" | "display_runes" | "set_to_attack" | "sit_down" | "view_tile"
             | "wizard_eye" | "set_camera" | "si_display_map" 
