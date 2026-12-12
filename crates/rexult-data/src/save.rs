@@ -53,6 +53,43 @@ pub struct SaveData {
     pub marks: Option<Vec<Mark>>,
     /// 船的位置與狀態；舊存檔沒有。接在 `marks` 後面。
     pub barges: Option<Vec<crate::barge::Barge>>,
+    /// 還沒播完的 script 與排隊中的 usecode 呼叫；舊存檔沒有。接在 `barges` 後面。
+    pub tasks: Option<Tasks>,
+}
+
+/// 進行中的事。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tasks {
+    pub scripts: Vec<SavedScript>,
+    pub calls: Vec<SavedCall>,
+}
+
+/// script 作用的對象。怪物的編號是讀檔後的編號。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedTarget {
+    Npc(u32),
+    Obj { pos: (u16, u16, u8), shape: u16 },
+    Virtual { pos: (u16, u16, u8), shape: u16, frame: u8 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedScript {
+    pub target: SavedTarget,
+    pub wait: u32,
+    pub ip: u32,
+    pub no_halt: bool,
+    pub must_finish: bool,
+    pub ops: Vec<crate::script::Cell>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedCall {
+    pub function: u16,
+    pub at: (u16, u16, u8),
+    pub shape: u16,
+    pub frame: u8,
+    pub event: u8,
+    pub npc: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +147,96 @@ impl R<'_> {
     fn u64(&mut self) -> Option<u64> {
         self.take(8).and_then(|b| b.first_chunk().map(|a| u64::from_le_bytes(*a)))
     }
+}
+
+fn write_pos(w: &mut W, (x, y, z): (u16, u16, u8)) {
+    w.u16(x);
+    w.u16(y);
+    w.u8(z);
+}
+
+fn read_pos(r: &mut R) -> Option<(u16, u16, u8)> {
+    Some((r.u16()?, r.u16()?, r.u8()?))
+}
+
+fn write_tasks(w: &mut W, tasks: &Tasks) {
+    use crate::script::Cell;
+    w.u32(tasks.scripts.len() as u32);
+    for s in &tasks.scripts {
+        match s.target {
+            SavedTarget::Npc(n) => {
+                w.u8(0);
+                w.u32(n);
+            }
+            SavedTarget::Obj { pos, shape } => {
+                w.u8(1);
+                write_pos(w, pos);
+                w.u16(shape);
+            }
+            SavedTarget::Virtual { pos, shape, frame } => {
+                w.u8(2);
+                write_pos(w, pos);
+                w.u16(shape);
+                w.u8(frame);
+            }
+        }
+        w.u32(s.wait);
+        w.u32(s.ip);
+        w.u8(u8::from(s.no_halt) | u8::from(s.must_finish) << 1);
+        w.u32(s.ops.len() as u32);
+        for c in &s.ops {
+            match c {
+                Cell::Int(v) => {
+                    w.u8(0);
+                    w.u64(*v as u64);
+                }
+                Cell::Str(t) => {
+                    w.u8(1);
+                    w.u32(t.len() as u32);
+                    w.0.extend(t.as_bytes());
+                }
+            }
+        }
+    }
+    w.u32(tasks.calls.len() as u32);
+    for c in &tasks.calls {
+        w.u16(c.function);
+        write_pos(w, c.at);
+        w.u16(c.shape);
+        w.u8(c.frame);
+        w.u8(c.event);
+        w.u32(c.npc.unwrap_or(u32::MAX));
+    }
+}
+
+fn read_tasks(r: &mut R) -> Option<Tasks> {
+    use crate::script::Cell;
+    let mut tasks = Tasks::default();
+    for _ in 0..r.u32()? {
+        let target = match r.u8()? {
+            0 => SavedTarget::Npc(r.u32()?),
+            1 => SavedTarget::Obj { pos: read_pos(r)?, shape: r.u16()? },
+            2 => SavedTarget::Virtual { pos: read_pos(r)?, shape: r.u16()?, frame: r.u8()? },
+            _ => return None,
+        };
+        let (wait, ip, flags) = (r.u32()?, r.u32()?, r.u8()?);
+        let mut ops = Vec::new();
+        for _ in 0..r.u32()? {
+            ops.push(match r.u8()? {
+                0 => Cell::Int(r.u64()? as i64),
+                _ => {
+                    let n = r.u32()? as usize;
+                    Cell::Str(String::from_utf8_lossy(r.take(n)?).into_owned())
+                }
+            });
+        }
+        tasks.scripts.push(SavedScript { target, wait, ip, no_halt: flags & 1 != 0, must_finish: flags & 2 != 0, ops });
+    }
+    for _ in 0..r.u32()? {
+        let (function, at, shape, frame, event, npc) = (r.u16()?, read_pos(r)?, r.u16()?, r.u8()?, r.u8()?, r.u32()?);
+        tasks.calls.push(SavedCall { function, at, shape, frame, event, npc: (npc != u32::MAX).then_some(npc) });
+    }
+    Some(tasks)
 }
 
 fn write_items(w: &mut W, items: &[Item]) {
@@ -333,6 +460,9 @@ impl SaveData {
                                                                     w.u8(b.dir);
                                                                     w.u8(u8::from(b.moving));
                                                                 }
+                                                                if let Some(tasks) = &self.tasks {
+                                                                    write_tasks(&mut w, tasks);
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -476,6 +606,7 @@ impl SaveData {
                                                                             barges.push(crate::barge::Barge { pos, xtiles: r.u8()?, ytiles: r.u8()?, dir: r.u8()?, moving: r.u8()? != 0 });
                                                                         }
                                                                         s.barges = Some(barges);
+                                                                        s.tasks = read_tasks(r);
                                                                     }
                                                                 }
                                                             }
@@ -527,6 +658,18 @@ mod schedule_tests {
         assert_eq!(back.map(|b| (b.polymorphs, b.saved_pos)), Some((more.polymorphs.clone(), more.saved_pos)));
         let marked = SaveData { saved_pos: None, marks: Some(vec![(3, (10, 20, 0))]), ..more };
         let back = SaveData::from_bytes(&marked.to_bytes()).ok();
-        assert_eq!(back.map(|b| (b.saved_pos, b.marks)), Some((None, marked.marks)));
+        assert_eq!(back.map(|b| (b.saved_pos, b.marks)), Some((None, marked.marks.clone())));
+        let script = SavedScript {
+            target: SavedTarget::Obj { pos: (1, 2, 3), shape: 675 },
+            wait: 4,
+            ip: 1,
+            no_halt: true,
+            must_finish: false,
+            ops: vec![crate::script::Cell::Int(-2), crate::script::Cell::Str("喂".into())],
+        };
+        let call = SavedCall { function: 0x634, at: (5, 6, 0), shape: 721, frame: 1, event: 1, npc: Some(0) };
+        let busy = SaveData { barges: Some(Vec::new()), tasks: Some(Tasks { scripts: vec![script], calls: vec![call] }), ..marked.clone() };
+        let back = SaveData::from_bytes(&busy.to_bytes()).ok();
+        assert_eq!(back.and_then(|b| b.tasks), busy.tasks);
     }
 }

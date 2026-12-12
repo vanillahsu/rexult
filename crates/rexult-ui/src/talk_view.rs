@@ -275,19 +275,10 @@ impl TalkView {
         self.vm.as_ref().map_or(Vec::new(), |vm| vm.party_list())
     }
 
-    /// 執行前：把遊戲裡各 NPC 的屬性交給 VM（法術會讀寫生命、法力）。
-    /// 讓 usecode 認得蛋孵出的怪物（不在 `npc.dat` 裡），例如牠要施法時。
-    pub fn register_monster(&mut self, num: usize, shape: u16, alignment: u8, schedule: u8, pos: (i64, i64, i64)) {
+    /// 執行前：蛋孵出的怪物（編號 `base` 以後）也要讓 usecode 看得到、打得到。
+    pub fn sync_monsters(&mut self, base: usize, monsters: &[rexult_data::vm::MonsterState]) {
         if let Ok(vm) = &mut self.vm {
-            if vm.npcs.len() <= num {
-                vm.npcs.resize_with(num + 1, Default::default);
-            }
-            if let Some(info) = vm.npcs.get_mut(num) {
-                info.shape = shape as i64;
-                info.alignment = alignment as i64;
-                info.schedule = schedule as i64;
-                info.pos = pos;
-            }
+            vm.sync_monsters(base, monsters);
         }
     }
 

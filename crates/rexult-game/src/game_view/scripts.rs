@@ -6,6 +6,7 @@ use super::walks::{Run, Walk};
 use super::{GameView, LabelAt, Loaded, Root};
 use gpui_kit::Context;
 use rexult_data::map::{FixedObject, ObjKind};
+use rexult_data::save::{SavedCall, SavedScript, SavedTarget, Tasks};
 use rexult_data::script::{Cell, Script, ScriptWorld};
 use rexult_data::vm::{Aim, Event, ScriptTarget, WorldObj};
 
@@ -672,36 +673,78 @@ impl GameView {
         if self.scripts.is_empty() {
             return;
         }
-        self.advance_scripts(false, cx);
+        self.advance_scripts(cx);
     }
 
-    /// 存檔前：把還沒播完的跑完（無限迴圈的就丟掉），script 本身不存。
-    pub(crate) fn finish_all_scripts(&mut self, cx: &mut Context<Self>) {
-        self.scripts.retain(|r| !r.script.endless());
-        self.advance_scripts(true, cx);
+    /// 存檔內容：播到一半的 script 與排隊中的呼叫。怪物讀檔後會重新編號，這裡先換好。
+    pub(crate) fn saved_tasks(&self) -> Tasks {
+        let Ok(l) = &self.data else { return Tasks::default() };
+        let renumber = |n: usize| -> Option<u32> {
+            if n < l.base_npcs {
+                return Some(n as u32);
+            }
+            l.map.npcs.get(n).filter(|m| !m.unused)?;
+            let rank = l.map.npcs.iter().take(n).skip(l.base_npcs).filter(|m| !m.unused).count();
+            Some((l.base_npcs + rank) as u32)
+        };
+        let scripts = self
+            .scripts
+            .iter()
+            .filter_map(|r| {
+                let target = match r.target {
+                    Target::Npc(n) => SavedTarget::Npc(renumber(n)?),
+                    Target::Obj { x, y, z, shape } => SavedTarget::Obj { pos: (x, y, z), shape },
+                    Target::Virtual { x, y, z, shape, frame } => SavedTarget::Virtual { pos: (x, y, z), shape, frame },
+                };
+                let (ops, ip, no_halt, must_finish) = r.script.save();
+                Some(SavedScript { target, wait: r.wait.min(u32::MAX as u64) as u32, ip: ip as u32, no_halt, must_finish, ops: ops.to_vec() })
+            })
+            .collect();
+        let calls = self
+            .calls
+            .iter()
+            .filter_map(|c| {
+                let npc = match c.npc {
+                    Some(n) => Some(renumber(n)?),
+                    None => None,
+                };
+                Some(SavedCall { function: c.function, at: c.at, shape: c.shape, frame: c.frame, event: c.event.clamp(0, 255) as u8, npc })
+            })
+            .collect();
+        Tasks { scripts, calls }
+    }
+
+    /// 讀檔：換上存檔裡進行中的事。
+    pub(crate) fn restore_tasks(&mut self, tasks: Option<&Tasks>) {
         self.scripts.clear();
         self.calls.clear();
+        for s in tasks.iter().flat_map(|t| &t.scripts) {
+            let target = match s.target {
+                SavedTarget::Npc(n) => Target::Npc(n as usize),
+                SavedTarget::Obj { pos: (x, y, z), shape } => Target::Obj { x, y, z, shape },
+                SavedTarget::Virtual { pos: (x, y, z), shape, frame } => Target::Virtual { x, y, z, shape, frame },
+            };
+            let script = Script::restore(s.ops.clone(), s.ip as usize, s.no_halt, s.must_finish);
+            self.scripts.push(Running { target, script, wait: u64::from(s.wait) });
+        }
+        for c in tasks.iter().flat_map(|t| &t.calls) {
+            self.calls.push(Call { function: c.function, at: c.at, shape: c.shape, frame: c.frame, event: i64::from(c.event), npc: c.npc.map(|n| n as usize) });
+        }
         self.mark_scripted();
     }
 
-    fn advance_scripts(&mut self, finish: bool, cx: &mut Context<Self>) {
+    fn advance_scripts(&mut self, cx: &mut Context<Self>) {
         let mut fx = Effects::default();
         let weather_now = self.weather.0 as i64;
         let Ok(l) = &mut self.data else { return };
         for r in &mut self.scripts {
-            if !finish {
-                r.wait = r.wait.saturating_sub(1);
-                if r.wait > 0 {
-                    continue;
-                }
+            r.wait = r.wait.saturating_sub(1);
+            if r.wait > 0 {
+                continue;
             }
             let Running { target, script, wait } = r;
             let mut w = World { l, target, fx: &mut fx, weather_now };
-            if finish {
-                script.finish(&mut w);
-            } else {
-                *wait = script.step(&mut w, false);
-            }
+            *wait = script.step(&mut w, false);
         }
         self.scripts.retain(|r| !r.script.done());
         if fx.doors || fx.collision {

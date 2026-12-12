@@ -700,6 +700,18 @@ pub struct Scene {
     pub barges: Vec<crate::barge::Barge>,
 }
 
+/// 一隻怪物目前的狀態（遊戲端同步過來）。
+#[derive(Debug, Clone, Copy)]
+pub struct MonsterState {
+    pub shape: u16,
+    pub alignment: u8,
+    pub schedule: u8,
+    pub pos: (i64, i64, i64),
+    pub props: [i64; 10],
+    /// 死掉或移除了。
+    pub gone: bool,
+}
+
 /// 蓋住畫面、點一下才收的圖。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Picture {
@@ -736,6 +748,8 @@ pub struct Vm {
     initializing_loop: bool,
     events: Vec<Event>,
     pub npcs: Vec<NpcInfo>,
+    /// 怪物從這個編號開始。
+    monster_base: Option<usize>,
     pub hour: i64,
     pub minute: i64,
     rng: u64,
@@ -817,6 +831,7 @@ impl Vm {
             initializing_loop: false,
             events: Vec::new(),
             npcs: Vec::new(),
+            monster_base: None,
             hour: 9,
             minute: 0,
             rng: 0x2545_f491_4f6c_dd1d,
@@ -1249,6 +1264,28 @@ impl Vm {
             barge.moving = on;
             let pos = barge.pos;
             self.events.push(Event::BargeMove { pos, moving: on });
+        }
+    }
+
+    /// 蛋孵出的怪物（編號 `base` 以後，和遊戲端的序號相同）：讓 usecode 看得到、打得到。
+    pub fn sync_monsters(&mut self, base: usize, monsters: &[MonsterState]) {
+        if self.npcs.len() < base {
+            return;
+        }
+        self.monster_base = Some(base);
+        self.npcs.resize_with(base + monsters.len(), Default::default);
+        for (info, m) in self.npcs.iter_mut().skip(base).zip(monsters) {
+            // 同一個編號換了怪物（讀檔後重編）：舊的旗標不留。
+            if info.shape != m.shape as i64 && info.shape != 0 {
+                *info = Default::default();
+            }
+            // 死掉或移除的：shape 0 讓搜尋略過。
+            info.shape = if m.gone { 0 } else { m.shape as i64 };
+            info.alignment = m.alignment as i64;
+            info.schedule = m.schedule as i64;
+            info.pos = m.pos;
+            info.props = m.props;
+            info.flags = info.flags & !(1 << FLAG_DEAD) | u64::from(m.gone) << FLAG_DEAD;
         }
     }
 
@@ -2219,7 +2256,8 @@ impl Vm {
             Value::Ptr(n) => Some(n as usize).filter(|&n| n < self.npcs.len()),
             Value::Int(0) | Value::Undef => None,
             Value::Int(-356) => (!self.npcs.is_empty()).then_some(0),
-            Value::Int(x) if x < 0 && (-x) < self.npcs.len() as i64 => Some((-x) as usize),
+            // 負數是真正的 NPC 或代號（-356 聖者、-357 隊伍……），不能指到排在後面的怪物。
+            Value::Int(x) if x < 0 && -x < self.monster_base.map_or(self.npcs.len(), |b| b.min(self.npcs.len())) as i64 => Some((-x) as usize),
             Value::Int(x) if (0..0x400).contains(&x) && !matches!(v, Value::Array(_)) => {
                 // 特例：值等於呼叫者外形時，指呼叫者本身。
                 match self.frames.last().map(|f| &f.caller) {
@@ -3483,6 +3521,23 @@ mod tests {
             vm.drain_events(),
             vec![Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 }, Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 }, Event::Bolt { from: (0, 0), to: (0, 0) },]
         );
+    }
+
+    #[test]
+    fn monsters_can_be_found_and_hurt() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo { shape: 721, pos: (10, 10, 0), ..Default::default() });
+        let rat = |gone| MonsterState { shape: 523, alignment: 2, schedule: 0, pos: (12, 10, 0), props: [8, 0, 0, 8, 0, 0, 0, 0, 0, 0], gone };
+        vm.sync_monsters(1, &[rat(false)]);
+        assert_eq!(vm.find_near((10, 10, 0), 523, 5, true), vec![Value::Ptr(1)]);
+        vm.damage(1, 0, 3, 0);
+        assert!(vm.npcs[1].props[3] < 8);
+        // 怪物很多時，代號仍不能指到怪物。
+        assert_eq!(vm.npc_of(&Value::Int(-1)), None);
+        // 死掉之後搜尋不到。
+        vm.sync_monsters(1, &[rat(true)]);
+        assert!(vm.find_near((10, 10, 0), 523, 5, true).is_empty() && vm.dead(1));
     }
 
     #[test]

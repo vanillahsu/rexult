@@ -818,7 +818,8 @@ impl GameView {
             return; // 對話與選擇性別時世界暫停。
         }
         if self.opening.is_none() {
-            self.opening = self.capture_state(cx);
+            // 重新開始時不重播當下正在跑的 script。
+            self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
         }
         let story = self.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless()) || self.session.is_some();
         if self.fade.watch(story) {
@@ -2761,13 +2762,6 @@ impl GameView {
                 return;
             }
         }
-        // 蛋孵出的怪物不在 VM 的 NPC 清單裡，先登記。
-        if let (Some(n), Ok(l)) = (c.npc, &self.data) {
-            if let Some(npc) = l.map.npcs.get(n).filter(|_| n >= l.base_npcs) {
-                let (shape, alignment, schedule, pos) = (npc.shape, npc.alignment, npc.schedule_type, (npc.cur.0 as i64, npc.cur.1 as i64, npc.tz as i64));
-                self.talk.update(cx, |t, _| t.register_monster(n, shape, alignment, schedule, pos));
-            }
-        }
         self.run_function(c.function, c.at, c.shape, c.frame, c.event, who, cx);
     }
 
@@ -2975,8 +2969,24 @@ impl GameView {
             busy_at: self.scripts.iter().filter_map(|r| r.object_at()).collect(),
             barges: self.data.as_ref().map_or_else(|_| Vec::new(), |l| l.map.barges.clone()),
         };
+        let base = l.base_npcs;
+        let monsters: Vec<rexult_data::vm::MonsterState> = l
+            .map
+            .npcs
+            .iter()
+            .skip(base)
+            .map(|n| rexult_data::vm::MonsterState {
+                shape: n.shape,
+                alignment: n.alignment,
+                schedule: n.action.unwrap_or(n.schedule_type),
+                pos: (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64),
+                props: n.props,
+                gone: n.unused,
+            })
+            .collect();
         let shapes: Vec<(usize, u16, bool)> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.shape, l.map.polymorphed.contains_key(&n.num))).collect();
         self.talk.update(cx, |t, _| {
+            t.sync_monsters(base, &monsters);
             t.set_shapes(&shapes);
             t.set_scene(scene);
             t.set_props(&props);
@@ -2990,7 +3000,7 @@ impl GameView {
         let vp = self.talk.read(cx).props();
         let Ok(l) = &mut self.data else { return };
         let mut died = Vec::new();
-        for n in l.map.npcs.iter_mut().take(l.base_npcs) {
+        for n in l.map.npcs.iter_mut() {
             let Some(&p) = vp.get(n.num) else { continue };
             if p != n.props {
                 n.props = p;
@@ -3646,7 +3656,6 @@ impl GameView {
             cx.notify();
             return;
         }
-        self.finish_all_scripts(cx);
         let Some(sd) = self.capture_state(cx) else {
             self.status = "存檔失敗：usecode 沒載入".into();
             cx.notify();
@@ -3686,6 +3695,7 @@ impl GameView {
             saved_pos: self.talk.read(cx).saved_pos(),
             marks: Some(self.talk.read(cx).marks()),
             barges: self.data.as_ref().ok().map(|l| l.map.barges.clone()),
+            tasks: Some(self.saved_tasks()),
             weather: Some(self.weather),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
@@ -3866,6 +3876,7 @@ impl GameView {
         self.deaths.clear();
         self.revivals.clear();
         self.pushed = None;
+        self.restore_tasks(sd.tasks.as_ref());
         self.drag = None;
         self.labels.clear();
         self.choosing = false;

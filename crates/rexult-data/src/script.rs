@@ -97,6 +97,17 @@ impl Script {
         false
     }
 
+    /// 存檔用：指令（迴圈計數也在裡面）、目前位置、兩個旗標。
+    pub fn save(&self) -> (&[Cell], usize, bool, bool) {
+        (&self.ops, self.ip, self.no_halt, self.must_finish)
+    }
+
+    /// 從 [`Self::save`] 的內容接著跑。
+    pub fn restore(ops: Vec<Cell>, ip: usize, no_halt: bool, must_finish: bool) -> Self {
+        let ip = ip.min(ops.len());
+        Script { ops, ip, no_halt, must_finish }
+    }
+
     pub fn done(&self) -> bool {
         self.ip >= self.ops.len()
     }
