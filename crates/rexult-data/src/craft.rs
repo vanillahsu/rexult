@@ -50,7 +50,12 @@ pub(crate) fn step(
         };
     }
     let steps: &[u8] = if bake { &[0, 1, 2, 3] } else { &[1, 2, 4] };
-    let found = |step: u8, objects: &[Vec<FixedObject>]| nearby(objects, center, |o| wanted(kind, step, o)).first().copied();
+    let found = |step: u8, objects: &[Vec<FixedObject>]| {
+        // 只翻擺在實驗桌上（旁邊）的書，不跑去翻書架。
+        let tables = if !bake && matches!(step, 2 | 3) { nearby(objects, center, |o| TABLES.contains(&o.shape)) } else { Vec::new() };
+        let on_table = |o: &FixedObject| bake || !matches!(step, 2 | 3) || tables.iter().any(|t| o.tx.abs_diff(t.0).max(o.ty.abs_diff(t.1)) <= 4);
+        nearby(objects, center, |o| wanted(kind, step, o) && on_table(o)).first().copied()
+    };
     let Some(target) = found(progress.step, objects) else {
         // 缺這一樣就換下一步；全部都缺才算做不了。
         let any = steps.iter().any(|&s| found(s, objects).is_some());

@@ -4,7 +4,7 @@
 //! 隊友生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
 
 use crate::monsters::{power, Explosive, MonsterInfo};
-use crate::monsters::{ranged_attack, WeaponShot};
+use crate::monsters::{ranged_attack, readied, WeaponShot};
 use crate::state::Npc;
 use crate::walk::Collision;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,8 @@ pub struct Field<'a> {
     pub shots: &'a HashMap<u16, WeaponShot>,
     pub weapons: &'a HashMap<u16, u8>,
     pub armor: &'a HashMap<u16, u8>,
+    /// 各外形穿在哪個欄位（`READY.DAT`）。
+    pub ready: &'a HashMap<u16, u8>,
     pub ammo_family: &'a HashMap<u16, u16>,
     /// 彈藥追加的傷害。
     pub ammo_damage: &'a HashMap<u16, u8>,
@@ -458,7 +460,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let prot = match t {
             0 => avatar_armor,
             _ if victim.monster => victim.props[6],
-            _ => armor_of(field.armor, victim.items.iter().filter(|i| !i.stowed).map(|i| i.shape)),
+            // 隊友只算穿著的；其他人身上的都算。
+            _ if victim.follow => armor_of(field.armor, readied(&victim.items, field.ready).iter().filter(|i| !i.stowed).map(|i| i.shape)),
+            _ => armor_of(field.armor, victim.items.iter().map(|i| i.shape)),
         };
         let defence = defence_of(victim);
         let d = distance(pos, tpos);
@@ -467,8 +471,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let (skill, dexterity) = (effective(n, 4), effective(n, 1));
         n.swing = n.swing.saturating_sub(1);
         // 身上傷害最高的武器；沒有就看這個外形本身是不是武器（怪物的爪牙）。
-        let weapon_shape = n
-            .items
+        // 隊友只用穿著的武器；其他人身上的都能用。
+        let gear = if n.follow { std::borrow::Cow::Owned(readied(&n.items, field.ready)) } else { std::borrow::Cow::Borrowed(n.items.as_slice()) };
+        let weapon_shape = gear
             .iter()
             .filter(|it| !it.stowed)
             .filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape)))
@@ -476,7 +481,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             .map(|w| w.1)
             .or_else(|| field.weapons.contains_key(&n.shape).then_some(n.shape));
         // 射得到（射程內、中間沒有牆）就站定了射。
-        let shot = (d > 1).then(|| ranged_attack(n.monster.then_some(n.shape), &n.items, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
+        let shot = (d > 1).then(|| ranged_attack(n.monster.then_some(n.shape), &gear, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
             d <= (s.range as i32).min(RANGE) && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
         });
         let mut damage = 0;
@@ -674,6 +679,7 @@ mod affliction_tests {
             shots: &shots,
             weapons: &weapons,
             armor: &armor,
+            ready: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
@@ -709,6 +715,7 @@ mod affliction_tests {
             shots: &shots,
             weapons: &weapons,
             armor: &armor,
+            ready: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
@@ -744,6 +751,7 @@ mod affliction_tests {
             shots: &shots,
             weapons: &weapons,
             armor: &armor,
+            ready: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
@@ -780,6 +788,7 @@ mod affliction_tests {
             shots: &shots,
             weapons: &weapons,
             armor: &armor,
+            ready: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
@@ -844,6 +853,7 @@ mod mode_tests {
             shots: &shots,
             weapons: &weapons,
             armor: &armor,
+            ready: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
             monsters: &Default::default(),

@@ -1845,7 +1845,19 @@ impl GameView {
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64
             + if d > 1 { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
-        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, t.items.iter().filter(|i| !i.stowed).map(|i| i.shape)) };
+        let prot = if t.monster {
+            t.props[6]
+        } else {
+            armor_of(
+                &l.armor,
+                if t.follow {
+                    rexult_data::monsters::worn_slots(&t.items, &l.ready).iter().filter_map(|&(_, n)| t.items.get(n).map(|i| i.shape)).collect::<Vec<_>>()
+                } else {
+                    t.items.iter().map(|i| i.shape).collect()
+                }
+                .into_iter(),
+            )
+        };
         let bonus = if d > 1 { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
         let mut rolls = dice.into_iter();
         let Some(dealt) = combat::strike(skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| rolls.next().unwrap_or(0) % n.max(1)) else {
@@ -1908,6 +1920,7 @@ impl GameView {
             shots: &l.shots,
             weapons: &l.weapons,
             armor: &l.armor,
+            ready: &l.ready,
             ammo_family: &l.ammo_family,
             ammo_damage: &l.ammo_damage,
             powers: &l.powers,
@@ -3977,19 +3990,7 @@ impl GameView {
 
     /// 隊友的物品裡哪些「穿著」：玩家沒收起來的東西裡，每個欄位取第一件符合 `READY.DAT` 的。
     fn npc_worn(&self, items: &[Item]) -> Vec<(u8, usize)> {
-        use rexult_data::monsters::slot::{clashes, NONE};
-        let Ok(l) = &self.data else { return Vec::new() };
-        let mut used: Vec<(u8, usize)> = Vec::new();
-        for (n, it) in items.iter().enumerate() {
-            let sl = l.ready.get(&it.shape).copied().unwrap_or(NONE);
-            if sl == NONE || it.stowed {
-                continue;
-            }
-            if !used.iter().any(|&(u, _)| clashes(sl, u)) {
-                used.push((sl, n));
-            }
-        }
-        used
+        self.data.as_ref().map(|l| rexult_data::monsters::worn_slots(items, &l.ready)).unwrap_or_default()
     }
 
     /// 讓隊友穿上清單中第 `at` 件：同欄位的其他東西收起來。不能穿的就留在包裡。

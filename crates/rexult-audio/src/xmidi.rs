@@ -37,8 +37,12 @@ fn find(data: &[u8], tag: &[u8; 4], from: usize) -> Option<usize> {
 }
 
 impl Xmidi {
-    /// 多曲的 XMIDI 檔（`ENDSCORE.XMI`）裡的第 `n` 首。
+    /// 多曲的 XMIDI 檔（`ENDSCORE.XMI`）裡的第 `n` 首。單一首的標準 MIDI 檔（`INTRORDM.DAT`
+    /// 的項目）只有第 0 首。
     pub fn parse_nth(data: &[u8], n: usize) -> Option<Xmidi> {
+        if data.starts_with(b"MThd") {
+            return if n == 0 { Self::parse(data) } else { None };
+        }
         let song = (0..data.len().saturating_sub(12)).filter(|&i| &data[i..i + 4] == b"FORM" && &data[i + 8..i + 12] == b"XMID").nth(n)?;
         Self::parse(&data[song..])
     }

@@ -111,6 +111,24 @@ pub struct RangedAttack {
 
 /// 敵人能不能遠程攻擊：先找身上有彈藥（或不需彈藥）且傷害最高的遠程或投擲武器，
 /// 沒有就看 `natural`（怪物自己的 shape；一般 NPC 傳 `None`，同 Exult 只有 `Monster_actor` 有天生武器）。
+/// 隊友的物品裡哪些「穿著」`(欄位, 位置)`：沒被收起來的東西裡，每個欄位取第一件符合 `READY.DAT` 的。
+pub fn worn_slots(items: &[Item], ready: &HashMap<u16, u8>) -> Vec<(u8, usize)> {
+    let mut used: Vec<(u8, usize)> = Vec::new();
+    for (n, it) in items.iter().enumerate() {
+        let sl = ready.get(&it.shape).copied().unwrap_or(slot::NONE);
+        if sl != slot::NONE && !it.stowed && !used.iter().any(|&(u, _)| slot::clashes(sl, u)) {
+            used.push((sl, n));
+        }
+    }
+    used
+}
+
+/// 同一份清單，沒穿著的都標成收起來：戰鬥只看穿著的（位置不變，彈藥照樣找得到）。
+pub fn readied(items: &[Item], ready: &HashMap<u16, u8>) -> Vec<Item> {
+    let worn = worn_slots(items, ready);
+    items.iter().enumerate().map(|(n, it)| Item { stowed: !worn.iter().any(|w| w.1 == n), ..it.clone() }).collect()
+}
+
 pub fn ranged_attack(natural: Option<u16>, items: &[Item], shots: &HashMap<u16, WeaponShot>, damage: &HashMap<u16, u8>, families: &HashMap<u16, u16>) -> Option<RangedAttack> {
     let carried = items.iter().filter(|i| !i.stowed).filter_map(|i| {
         // 投擲武器（長矛、飛刀）要射程夠遠才算；不消耗。
@@ -443,4 +461,19 @@ fn read_table(game: &GameDir, file: &str, size: usize, at: usize) -> Result<Hash
         out.insert(u16::from_le_bytes([e[0], e[1]]) & 0x3ff, e[at]);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod worn_tests {
+    use super::{readied, slot, worn_slots, HashMap, Item};
+
+    #[test]
+    fn one_thing_per_slot_and_stowed_ones_are_skipped() {
+        let ready = HashMap::from([(1, slot::HEAD), (2, slot::HEAD), (3, slot::BOTH), (4, slot::LHAND)]);
+        let mut items = vec![Item::new(1, 0, 1), Item::new(2, 0, 1), Item::new(3, 0, 1), Item::new(4, 0, 1), Item::new(9, 0, 1)];
+        assert_eq!(worn_slots(&items, &ready), [(slot::HEAD, 0), (slot::BOTH, 2)]);
+        items[2].stowed = true;
+        assert_eq!(worn_slots(&items, &ready), [(slot::HEAD, 0), (slot::LHAND, 3)]);
+        assert_eq!(readied(&items, &ready).iter().map(|i| i.stowed).collect::<Vec<_>>(), [false, true, true, false, true]);
+    }
 }

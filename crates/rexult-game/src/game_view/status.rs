@@ -203,12 +203,12 @@ impl GameView {
         if !walked || n.tz != 0 || !l.map.swamp(&l.infos, at) {
             return;
         }
-        // 聖者看穿戴欄；隊友身上最上層的靴子都算穿著。
+        // 聖者看穿戴欄，隊友看腳上那一格。
         let booted = if i == 0 {
             // 穿戴記錄指的是該外形的第一件（蛇島的靴子靠影格分種類）。
             self.worn.iter().filter_map(|w| self.inventory.iter().find(|it| it.shape == w.1)).any(|it| swamp_boots(self.is_si, it.shape, it.frame))
         } else {
-            n.items.iter().any(|it| !it.stowed && swamp_boots(self.is_si, it.shape, it.frame))
+            self.npc_worn(&n.items).iter().filter_map(|&(_, k)| n.items.get(k)).any(|it| swamp_boots(self.is_si, it.shape, it.frame))
         };
         if !booted && self.afflict(i, POISONED, cx) && i == 0 {
             self.status = "你踩進沼澤，中毒了".into();

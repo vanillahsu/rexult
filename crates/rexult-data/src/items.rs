@@ -266,4 +266,12 @@ mod tests {
         assert_eq!(path_after_remove(&[1, 0], &[1], 0), None);
         assert_eq!(path_after_remove(&[0], &[], 1), Some(vec![0]));
     }
+
+    #[test]
+    fn usecode_changes_keep_what_the_player_put_away() {
+        let mut items = vec![Item { stowed: true, ..Item::new(604, 0, 1) }];
+        let (flat, paths) = flatten(&items);
+        reconcile(&mut items, &flat, &paths);
+        assert!(items[0].stowed);
+    }
 }
