@@ -11,7 +11,7 @@
 use crate::flex::Flex;
 use crate::forge::{self, Forge};
 use crate::game::GameDir;
-use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE};
+use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE, PATH_MARK_SHAPE};
 use crate::patrol::{self, PathMark, Patrol};
 use crate::{fmt_err, Result};
 use std::collections::HashMap;
@@ -573,7 +573,7 @@ fn read_ireg(
         };
         let class = infos.get(shape).class;
         // 607 = 巡邏路徑標記：Exult 也只在編輯模式才畫，遊戲中看不見也不擋路。
-        if shape == 607 && !in_container {
+        if shape == PATH_MARK_SHAPE && !in_container {
             if let Some(marks) = marks.as_deref_mut() {
                 let (x, y) = (((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16);
                 let (z, quality) = if testlen == 12 || testlen == 13 {

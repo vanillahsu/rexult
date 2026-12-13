@@ -2649,3 +2649,19 @@ fn ships_sail_and_turn_with_their_parts() {
         assert!(now == was, "船 {i} 右轉再左轉");
     }
 }
+
+#[test]
+fn path_marks_stay_invisible_even_when_created_at_runtime() {
+    use rexult_data::{flex::Flex, map::*, palette::Palette, render::*};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let mut map = WorldMap::load(&g).unwrap();
+    let pal = Palette::from_flex(&Flex::open(g.file("PALETTES.FLX").unwrap()).unwrap(), 0).unwrap();
+    let r = MapRenderer::new(&Flex::open(g.file("SHAPES.VGA").unwrap()).unwrap(), ShapeInfos::load(&g).unwrap(), pal);
+    let view = View { tx: 560, ty: 2560, w: 40, h: 25, lift_cutoff: 255, layers: ALL_LAYERS };
+    let before = r.render(&map, view).rgba;
+    // 劇情 usecode 當場生出的標記（SI 的火環）。
+    let mark = FixedObject { kind: ObjKind::Loose, tx: 580, ty: 2572, tz: 0, shape: PATH_MARK_SHAPE, frame: 0, quality: 0 };
+    map.objects[mark.ty as usize / 16 * CHUNKS_PER_SIDE + mark.tx as usize / 16].push(mark);
+    assert!(r.render(&map, view).rgba == before);
+    assert!((0..16).all(|dy| (0..16).all(|dx| !r.object_hit(&mark, mark.tx as i32 * 8 + dx - 8, mark.ty as i32 * 8 + dy - 8))));
+}

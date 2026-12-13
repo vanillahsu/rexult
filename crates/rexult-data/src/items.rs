@@ -179,7 +179,7 @@ pub fn can_put(container: u16, content: &[Item], item: u16, volumes: &[u8]) -> b
 /// 遊戲內部用、畫面上不顯示的東西：usecode 的隱藏容器（486）與巡邏標記（607）。
 /// 資料照樣保留（usecode 可能會查），只是不列在視窗裡、不算重量。
 pub fn is_hidden(shape: u16) -> bool {
-    shape == 486 || shape == 607
+    shape == 486 || shape == crate::map::PATH_MARK_SHAPE
 }
 
 /// 開局整理：背包（801）裡的東西提到最上層（我們的「背包」視窗顯示的就是這一層），

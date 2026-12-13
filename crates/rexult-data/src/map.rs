@@ -152,6 +152,9 @@ pub fn pick_key(o: &FixedObject, has_usecode: bool) -> (u8, bool, bool, u16, u16
     (o.tz, o.kind == ObjKind::Loose, has_usecode, o.ty, o.tx)
 }
 
+/// 巡邏路徑標記。劇情 usecode 也會當場生出它來當特效的定位點；和 Exult 一樣，遊戲中一律看不見。
+pub const PATH_MARK_SHAPE: u16 = 607;
+
 pub struct WorldMap {
     /// `chunk_ids[cy * 192 + cx]` → 地形編號。
     pub chunk_ids: Vec<u16>,

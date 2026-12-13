@@ -3,7 +3,7 @@
 //! 螢幕座標：物件錨點 = `(tx*8 + 7 - 4*lift, ty*8 + 7 - 4*lift)`，影格以錨點為基準貼上，
 //! 因此高度（lift）會讓物件往左上偏移，形成原作的斜 45° 視覺。
 
-use crate::map::{FixedObject, ShapeInfos, WorldMap, TILES_PER_SIDE};
+use crate::map::{FixedObject, ShapeInfos, WorldMap, PATH_MARK_SHAPE, TILES_PER_SIDE};
 use crate::palette::Palette;
 use crate::shape::{parse_shape, Frame, TRANSPARENT};
 use crate::{flex::Flex, font::Canvas};
@@ -192,6 +192,9 @@ impl MapRenderer {
 
     /// 世界像素 `(wx, wy)` 是否落在物件的不透明像素上（滑鼠點選用）。
     pub fn object_hit(&self, o: &FixedObject, wx: i32, wy: i32) -> bool {
+        if o.shape == PATH_MARK_SHAPE {
+            return false;
+        }
         let Some(f) = self.frame(o.shape, o.frame) else { return false };
         let lft = 4 * o.tz as i32;
         let (x, y) = (wx - (o.tx as i32 * 8 + 7 - lft - f.xleft), wy - (o.ty as i32 * 8 + 7 - lft - f.yabove));
@@ -248,7 +251,7 @@ impl MapRenderer {
 
     fn place(&self, o: FixedObject) -> Option<Placed> {
         // 船本體只是記範圍用的，看不到的是它的零件。
-        if self.infos.get(o.shape).class == crate::barge::CLASS {
+        if self.infos.get(o.shape).class == crate::barge::CLASS || o.shape == PATH_MARK_SHAPE {
             return None;
         }
         let f = self.frame(o.shape, o.frame)?;
