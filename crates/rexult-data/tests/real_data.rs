@@ -2674,3 +2674,17 @@ fn path_marks_stay_invisible_even_when_created_at_runtime() {
     assert!(r.render(&map, view).rgba == before);
     assert!((0..16).all(|dy| (0..16).all(|dx| !r.object_hit(&mark, mark.tx as i32 * 8 + dx - 8, mark.ty as i32 * 8 + dy - 8))));
 }
+
+#[test]
+fn using_a_powder_keg_sets_it_off() {
+    use rexult_data::vm::{Event, Vm, WorldObj};
+    for name in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{name}"), None) else { continue };
+        let mut vm = Vm::for_game(&g, None).unwrap();
+        vm.load_objects(vec![WorldObj { shape: 704, frame: 0, quality: 0, pos: (100, 200, 0), removed: false, created: false, placed: true, temporary: false }]);
+        vm.start(0x2c0, Vm::obj_ref(0), 1, &[]).unwrap();
+        vm.run();
+        let events = vm.drain_events();
+        assert!(events.iter().any(|e| matches!(e, Event::Explode { at: (100, 200, 0) })), "{name}: {events:?}");
+    }
+}

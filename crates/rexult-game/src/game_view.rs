@@ -181,6 +181,7 @@ mod death;
 mod doors;
 mod effects;
 mod ending;
+mod explosion;
 mod fade;
 mod guards;
 mod monsters;
@@ -482,6 +483,8 @@ pub struct GameView {
     missiles: Vec<rexult_data::trap::Missile>,
     /// 上一個 tick 站在力場上的 NPC。
     scorched: std::collections::HashSet<usize>,
+    /// 等著爆炸的火藥桶。
+    blasts: Vec<explosion::Blast>,
     /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
     ailments: std::collections::HashMap<usize, status::Ailment>,
     /// 照明術剩下的遊戲分鐘。
@@ -748,6 +751,7 @@ impl GameView {
             ending: None,
             static_dir: game.static_dir.clone(),
             scorched: Default::default(),
+            blasts: Vec::new(),
             ailments: Default::default(),
             light: 0,
             ambient: false,
@@ -1017,6 +1021,7 @@ impl GameView {
         if self.dying.is_none() {
             self.foes_tick(cx);
             self.traps_tick();
+            self.blast_tick(cx);
             self.fields_tick(cx);
             self.status_tick(cx);
             self.check_avatar_death();
@@ -4122,6 +4127,7 @@ impl GameView {
         self.traps.clear();
         self.missiles.clear();
         self.scorched.clear();
+        self.blasts.clear();
         self.ailments.clear();
         self.ending = None;
         self.close_all();

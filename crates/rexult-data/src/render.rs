@@ -169,6 +169,11 @@ impl MapRenderer {
         self.sprites.get(num as usize).and_then(|f| f.first()).map(|f| (f.xleft, f.yabove))
     }
 
+    /// 特效放到四分之一時那一格的寬度（像素）；Exult 用它決定爆炸範圍。
+    pub fn sprite_width(&self, num: u16) -> i32 {
+        self.sprites.get(num as usize).and_then(|f| f.get(f.len() / 4)).map_or(0, |f| f.width as i32)
+    }
+
     /// 某個特效有幾格。
     pub fn sprite_frames(&self, num: u16) -> i64 {
         self.sprites.get(num as usize).map_or(0, |f| f.len() as i64)

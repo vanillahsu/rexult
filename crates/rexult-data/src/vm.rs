@@ -407,6 +407,10 @@ pub enum Event {
     Speech(usize),
     /// 通關（`true`）或失敗的結局。
     Endgame(bool),
+    /// 地上 `at` 的火藥桶被引爆。
+    Explode {
+        at: (i64, i64, i64),
+    },
     /// 叫衛兵來抓聖者。
     CallGuards,
     /// 盤問中的衛兵收手。
@@ -675,8 +679,10 @@ fn add_items(list: &mut Vec<ItemEntry>, qty: i64, shape: i64, frame: i64, qualit
     }
 }
 
+/// 火藥桶。
+const KEG_SHAPE: u16 = 704;
 /// 世界物件（非 NPC）在 usecode 裡以 `Value::Ptr(OBJ_BASE + 索引)` 表示。
-pub const OBJ_BASE: i32 = 1 << 20;
+const OBJ_BASE: i32 = 1 << 20;
 
 /// usecode 可以讀寫的世界物件（由遊戲端在執行前提供快照，執行後比對差異套回世界）。
 #[derive(Debug, Clone, PartialEq)]
@@ -1249,7 +1255,15 @@ impl Vm {
             self.damage(t, strength, points, 0);
         }
         self.events.push(Event::Bolt { from: (a.0, a.1), to: (b.0, b.1) });
+        self.detonate(to);
         true
+    }
+
+    /// 目標是火藥桶就引爆。
+    fn detonate(&mut self, target: &Value) {
+        if let Some(o) = self.obj_of(target).and_then(|i| self.objs.get(i)).filter(|o| o.shape == KEG_SHAPE && !o.removed) {
+            self.events.push(Event::Explode { at: o.pos });
+        }
     }
 
     /// `can_avatar_reach_pos([x, y, z])`。
@@ -2875,6 +2889,10 @@ impl Vm {
                     self.damage(n, p(0).int(), p(1).int(), p(2).int());
                     Value::Int(1)
                 } else {
+                    // 閃電與靈體傷害打不壞物件（Exult）。
+                    if p(1).int() > 0 && !matches!(p(2).int(), 3 | 5) {
+                        self.detonate(&target);
+                    }
                     Value::Int(self.obj_of(&target).is_some() as i64)
                 }
             }

@@ -812,7 +812,8 @@ impl TalkView {
                 | Event::PathFail { .. }
                 | Event::Sprite { .. }
                 | Event::Lightning
-                | Event::Quake { .. }) => self.scripts.push(e),
+                | Event::Quake { .. }
+                | Event::Explode { .. }) => self.scripts.push(e),
                 // 語音和字幕一起出來，由遊戲立刻播。
                 Event::Speech(track) => self.speech = Some(track),
                 Event::Endgame(won) => self.endgame = Some(won),

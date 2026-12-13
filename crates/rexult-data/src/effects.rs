@@ -24,6 +24,11 @@ pub struct Sprite {
 }
 
 impl Sprite {
+    /// 在 `at` 原地播一次的特效。
+    pub fn once(num: u16, at: (i32, i32, i32)) -> Self {
+        Sprite { num, at, follow: None, off: (0, 0), delta: (0, 0), frame: 0, reps: ONCE, age: 0 }
+    }
+
     /// 換下一格；回傳還要不要繼續畫。`frames` 是這個 shape 的影格數。
     pub fn advance(&mut self, frames: i64) -> bool {
         self.age += 1;

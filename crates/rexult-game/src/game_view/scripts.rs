@@ -610,6 +610,11 @@ impl GameView {
                     self.add_effect(sprite);
                     continue;
                 }
+                Event::Explode { at } => {
+                    let at = (at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16, at.2.clamp(0, 255) as u8);
+                    self.blasts.push(super::explosion::Blast { at, wait: 2 });
+                    continue;
+                }
                 Event::Lightning => {
                     self.lightning = LIGHTNING_TICKS;
                     continue;
