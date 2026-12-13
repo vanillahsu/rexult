@@ -1,5 +1,5 @@
 //! 中毒、睡著與麻痺（Exult `Npc_poison_timer`／`Npc_sleep_timer`／`Npc_flag_timer`）。旗標以 usecode 虛擬機的為準，
-//! 這裡只管隊伍成員的持續時間與傷害。
+//! 這裡管隊伍與怪物的持續時間與傷害。
 
 use super::*;
 
@@ -8,6 +8,15 @@ pub(super) use combat::{ASLEEP, PARALYZED, POISONED};
 /// 物件旗標：防護（武器能力無效）。
 const PROTECTION: u32 = 9;
 
+/// 狀態有期限的人：聖者、隊友和怪物。居民不算。
+fn timed(i: usize, n: &rexult_data::state::Npc, base: usize) -> bool {
+    if i < base {
+        i == 0 || n.follow
+    } else {
+        n.monster
+    }
+}
+
 /// 一位隊員身上還剩多久（單位是 250ms 的 tick）。
 #[derive(Default)]
 pub(super) struct Ailment {
@@ -15,12 +24,14 @@ pub(super) struct Ailment {
     poison_left: u32,
     poison_wait: u32,
     paralysis_left: u32,
+    /// 因睡著或麻痺而躺下了。
+    down: bool,
 }
 
 impl GameView {
     pub(super) fn status_tick(&mut self, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
-        let members: Vec<(usize, usize)> = l.map.npcs.iter().enumerate().take(l.base_npcs).filter(|(i, n)| (*i == 0 || n.follow) && !n.unused).map(|(i, n)| (i, n.num)).collect();
+        let members: Vec<(usize, usize)> = l.map.npcs.iter().enumerate().filter(|&(i, n)| !n.unused && timed(i, n, l.base_npcs)).map(|(i, n)| (i, n.num)).collect();
         for (i, num) in members {
             let talk = self.talk.read(cx);
             let (asleep, poisoned) = (talk.npc_flag(num, ASLEEP), talk.npc_flag(num, POISONED));
@@ -35,11 +46,21 @@ impl GameView {
             // 狀態視窗讀的是 NPC 身上的旗標。
             let bits = (asleep as u64) << ASLEEP | (poisoned as u64) << POISONED | (paralyzed as u64) << PARALYZED;
             n.flags = n.flags & !(1 << ASLEEP | 1 << POISONED | 1 << PARALYZED) | bits;
+            // 中過招的怪物好了就站起來。
+            let rise = !asleep && !paralyzed && self.ailments.get_mut(&num).is_some_and(|a| std::mem::take(&mut a.down));
+            if rise && i >= l.base_npcs {
+                let r = &l.renderer;
+                n.stand(&|s, f| r.has_frame(s, f));
+                l.map.sync_npc_objects();
+                self.dirty = true;
+            }
+            let Some(n) = l.map.npcs.get_mut(i) else { continue };
             if !asleep && !poisoned && !paralyzed {
                 self.ailments.remove(&num);
                 continue;
             }
             let a = self.ailments.entry(num).or_default();
+            a.down |= asleep || paralyzed;
             let (mut woke, mut cured, mut died) = (false, false, false);
             if asleep {
                 if a.sleep_left == 0 {
@@ -127,12 +148,25 @@ impl GameView {
     /// 力場讓 NPC `i` 中毒或睡著；回傳有沒有生效（生效的力場會消失）。
     pub(super) fn afflict(&mut self, i: usize, flag: u32, cx: &mut Context<Self>) -> bool {
         let Ok(l) = &self.data else { return false };
-        // 只有隊伍成員有持續時間；怪物中了也不會好，所以不對它們生效。
-        let Some(num) = l.map.npcs.get(i).filter(|n| (i == 0 || n.follow) && i < l.base_npcs).map(|n| n.num) else { return false };
+        let Some(n) = l.map.npcs.get(i).filter(|n| !n.unused && timed(i, n, l.base_npcs)) else { return false };
+        // 有些怪物天生不怕（`MONSTERS.DAT`）。
+        if l.monsters.get(&n.shape).is_some_and(|m| m.immune_flags >> flag & 1 != 0) {
+            return false;
+        }
+        let (num, monster) = (n.num, i >= l.base_npcs);
+        // 旗標存在 usecode 虛擬機裡，剛孵出的怪物要先登記。
+        if monster {
+            self.sync_monsters(cx);
+        }
         if self.talk.read(cx).npc_flag(num, flag) {
             return false;
         }
         self.talk.update(cx, |t, _| t.set_npc_flag(num, flag));
-        self.talk.read(cx).npc_flag(num, flag)
+        let done = self.talk.read(cx).npc_flag(num, flag);
+        // 戰鬥在下一次 `status_tick` 之前就要看得到。
+        if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)).filter(|_| done) {
+            n.flags |= 1 << flag;
+        }
+        done
     }
 }

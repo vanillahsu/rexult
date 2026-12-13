@@ -2729,3 +2729,14 @@ fn weapon_and_ammo_powers() {
         assert_eq!(read_powers(&game).unwrap().get(&shape), Some(&bit), "{dir} {shape}");
     }
 }
+
+#[test]
+fn monster_immunities() {
+    use rexult_data::combat::{ASLEEP, PARALYZED, POISONED};
+    let Ok(bg) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let monsters = rexult_data::monsters::read_monsters(&bg).unwrap();
+    let safe = |s: u16| monsters.get(&s).map(|m| [ASLEEP, PARALYZED, POISONED].map(|f| m.immune_flags >> f & 1 != 0));
+    // 骷髏三樣都不怕；毒蛇不怕睡眠與毒。
+    assert_eq!(safe(528), Some([true, true, true]));
+    assert_eq!(safe(529), Some([true, false, true]));
+}

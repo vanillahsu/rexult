@@ -20,6 +20,8 @@ pub struct MonsterInfo {
     pub equip: u8,
     /// 攻擊時的音效（目前這款遊戲的編號）。
     pub sfx: Option<u16>,
+    /// 免疫的物件旗標（睡著 1、麻痺 7、中毒 8 的位元）。
+    pub immune_flags: u32,
 }
 
 /// 怪物的特殊能力。原版寫死在程式裡，Exult 放在 `shape_info.txt` 的 `actor_flags`。
@@ -137,6 +139,10 @@ pub fn read_monsters(game: &GameDir) -> Result<HashMap<u16, MonsterInfo>> {
                 flags: b[7],
                 equip: b[12],
                 sfx: effect_number(game.kind, i16::from(b[15] as i8)),
+                // power_safe（第 4 byte 的 bit 2）擋睡眠與麻痺，不擋毒。
+                immune_flags: u32::from(b[0] & 1 != 0 || b[4] & 4 != 0) << crate::combat::ASLEEP
+                    | u32::from(b[1] & 2 != 0 || b[4] & 4 != 0) << crate::combat::PARALYZED
+                    | u32::from(b[2] & 1 != 0) << crate::combat::POISONED,
             },
         );
     }

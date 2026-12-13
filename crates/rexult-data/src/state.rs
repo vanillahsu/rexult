@@ -164,6 +164,11 @@ impl Npc {
         self.knocked_out() || self.can_faint() && self.flags & (1 << 1 | 1 << 7) != 0
     }
 
+    /// 隊伍或怪物昏迷、睡著、麻痺：躺著不動。居民睡覺由日程管，不算。
+    pub fn immobile(&self) -> bool {
+        self.knocked_out() || (self.follow || self.monster) && self.flags & (1 << 1 | 1 << 7) != 0
+    }
+
     /// 傷重到會死：聖者與隊友要低於 −力量/3（Exult `is_dying`），其他人歸零就死。
     pub fn is_dying(&self) -> bool {
         if self.can_faint() {
@@ -1312,9 +1317,10 @@ impl WorldMap {
             if n.roam.is_some() && n.path_goal.is_some_and(|g| g != n.cur) && !matches!(n.action, Some(3 | 9 | 20 | 25 | 29)) && !n.follow && !tick.is_multiple_of(2) {
                 continue;
             }
-            if n.follow {
-                // 昏迷的隊友躺著（Exult `Actor::sleep_frame`）；醒來就站起來。
-                if n.knocked_out() {
+            if n.follow || n.monster {
+                // 昏迷的隊友和中招的怪物躺著（Exult `Actor::sleep_frame`）。隊友好了在這裡站起來；怪物
+                // 有些本來就躺著，由 `status_tick` 叫中過招的那些起來。
+                if n.immobile() {
                     n.path.clear();
                     n.path_goal = None;
                     let lying = n.facing + SLEEP_FRAME;
@@ -1322,7 +1328,7 @@ impl WorldMap {
                         n.frame = lying;
                     }
                     continue;
-                } else if n.frame & 15 == SLEEP_FRAME {
+                } else if n.follow && n.frame & 15 == SLEEP_FRAME {
                     n.stand(has_frame);
                 }
             }
@@ -1410,7 +1416,7 @@ impl WorldMap {
         // 玩遊戲的孩子彼此追逐。
         let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
         for (i, n) in self.npcs.iter_mut().enumerate() {
-            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() {
+            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() || n.immobile() {
                 continue;
             }
             if except == Some(i) {

@@ -47,7 +47,7 @@ pub struct Outcome {
     pub downed: Vec<usize>,
     /// 這一輪出手的：（NPC, 用的武器 shape）；沒中也算。
     pub swings: Vec<(usize, Option<u16>)>,
-    /// 這一輪被打到中毒、睡著或麻痺的隊伍成員：（NPC, 物件旗標）。
+    /// 這一輪被打到中毒、睡著或麻痺的 NPC：（NPC, 物件旗標）。
     pub afflictions: Vec<(usize, u32)>,
 }
 
@@ -72,6 +72,17 @@ fn distance(a: (u16, u16), b: (u16, u16)) -> i32 {
 
 fn alive(n: &Npc) -> bool {
     !n.unused && n.shape != 0 && n.flags & DEAD == 0 && !n.scripted
+}
+
+/// 帶能力的一擊打在 `victim` 身上：回傳擲贏而生效的物件旗標。`attacker_int` 只有不傷人的武器才看。
+pub fn on_hit(powers: u8, attacker_int: i64, victim: &Npc, roll: &mut dyn FnMut(u32) -> u32) -> Vec<u32> {
+    // 一般武器的攻方智力固定算 16。
+    let attack = if powers & power::NO_DAMAGE != 0 { attacker_int } else { 16 };
+    [(power::POISON, POISONED, victim.props[0]), (power::SLEEP, ASLEEP, victim.props[2]), (power::PARALYZE, PARALYZED, victim.props[0])]
+        .into_iter()
+        .filter(|&(bit, _, defence)| powers & bit != 0 && roll_to_win(attack, defence, roll))
+        .map(|(_, flag, _)| flag)
+        .collect()
 }
 
 /// 敵方：邪惡或混亂陣營，或劇情叫它來打聖者的路人。
@@ -119,7 +130,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let foe = hostile(n);
         // 劇情指定的對手：不論陣營都打它，直到它倒下。
         let forced = n.opponent.filter(|&t| t != i && alive(n) && npcs.get(t).is_some_and(|v| alive(v) && !v.knocked_out()));
-        if n.follow && n.out_cold() {
+        if n.immobile() {
             continue;
         }
         if forced.is_none() && !foe && (!friendly(n) || (n.follow && !field.party_fights)) {
@@ -255,14 +266,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if powers & power::NO_DAMAGE != 0 {
             damage = 0;
         }
-        if let Some(v) = npcs.get(t).filter(|v| t == 0 || v.follow) {
-            // 一般武器的攻方智力固定算 16；不傷人的才看出手者自己的。
-            let attack = if powers & power::NO_DAMAGE != 0 { npcs.get(i).map_or(16, |a| a.props[2]) } else { 16 };
-            for (bit, flag, defence) in [(power::POISON, POISONED, v.props[0]), (power::SLEEP, ASLEEP, v.props[2]), (power::PARALYZE, PARALYZED, v.props[0])] {
-                if powers & bit != 0 && roll_to_win(attack, defence, roll) {
-                    out.afflictions.push((t, flag));
-                }
-            }
+        if let Some(v) = npcs.get(t) {
+            let intelligence = npcs.get(i).map_or(16, |a| a.props[2]);
+            out.afflictions.extend(on_hit(powers, intelligence, v, roll).into_iter().map(|flag| (t, flag)));
         }
         if damage == 0 {
             continue;
@@ -358,5 +364,27 @@ mod affliction_tests {
         assert!(!map.npcs[0].out_cold());
         map.npcs[0].flags |= 1 << PARALYZED;
         assert!(map.npcs[0].out_cold());
+    }
+
+    /// 中招的怪物不出手、躺著；旗標清掉後站起來。居民不受影響。
+    #[test]
+    fn afflicted_monsters_hold_still() {
+        let mut map = WorldMap::default();
+        let info = MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &info);
+        let m = map.spawn_monster(String::new(), 529, 0, (101, 100, 0), 3, &info);
+        for n in &mut map.npcs {
+            n.props[0] = 10;
+            n.props[3] = 10;
+        }
+        map.npcs[m].flags |= 1 << ASLEEP;
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family, weapons, powers) = Default::default();
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, party_fights: false };
+        let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        assert_eq!((out.hurt, out.swings.len(), out.casters.len()), (0, 0, 0));
+        assert!(map.npcs[m].immobile());
+        map.npcs[m].monster = false;
+        assert!(!map.npcs[m].immobile(), "居民睡覺由日程管");
     }
 }

@@ -1554,9 +1554,12 @@ impl GameView {
             .and_then(|l| self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max())
             .map(|w| w.1);
         let sound = self.swing_sound(0, wielded);
+        // 箭和彈藥的能力：消耗掉之前先記下外形。
+        let ammo = arm.as_ref().and_then(|r| r.ammo).and_then(|k| self.inventory.get(k)).map(|i| i.shape);
+        let power_dice: [u32; 6] = [(); 6].map(|_| self.rand(30));
         let Ok(l) = &mut self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
-        let (apos, az, str_, dex) = (a.cur, a.tz, a.props[0], a.props[1]);
+        let (apos, az, str_, dex, intelligence) = (a.cur, a.tz, a.props[0], a.props[1], a.props[2]);
         let Some(Reach { range: reach, ammo: spend, thrown }) = arm else { return };
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let d = (t.cur.0 as i32 - apos.0 as i32).abs().max((t.cur.1 as i32 - apos.1 as i32).abs());
@@ -1619,12 +1622,26 @@ impl GameView {
         }
         let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64;
         let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, t.items.iter().map(|i| i.shape)) };
-        let dmg = (1 + (r2 as i64 % (str_ / 3).max(2)) + weapon / 2 - prot / 2).max(1);
+        let powers = [wielded, ammo].into_iter().flatten().filter_map(|s| l.powers.get(&s)).fold(0, |a, &b| a | b);
+        let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
+        let dmg = if harmless { 0 } else { (1 + (r2 as i64 % (str_ / 3).max(2)) + weapon / 2 - prot / 2).max(1) };
         t.props[3] -= dmg;
+        let mut dice = power_dice.into_iter();
+        let flags = combat::on_hit(powers, intelligence, t, &mut |_| dice.next().unwrap_or(0));
+        let index = t.num;
         let name = t.name.clone();
         self.status = format!("打中{name}，傷害 {dmg}（剩 {}）", t.props[3].max(0)).into();
         if t.props[3] <= 0 {
             self.bury(num, cx);
+        } else {
+            for flag in flags {
+                // 傷害訊息留著，接在後面。
+                let so_far = self.status.clone();
+                self.hit_affliction(index, flag, cx);
+                if self.status != so_far {
+                    self.status = format!("{so_far}；{}", self.status).into();
+                }
+            }
         }
         self.dirty = true;
         cx.notify();
@@ -3215,6 +3232,31 @@ impl GameView {
         pool
     }
 
+    /// 讓 usecode 看得到、打得到蛋孵出的怪物。
+    pub(super) fn sync_monsters(&mut self, cx: &mut Context<Self>) {
+        let Ok(l) = &self.data else { return };
+        let base = l.base_npcs;
+        let monsters: Vec<rexult_data::vm::MonsterState> = l
+            .map
+            .npcs
+            .iter()
+            .skip(base)
+            .map(|n| rexult_data::vm::MonsterState {
+                shape: n.shape,
+                alignment: n.alignment,
+                // Exult 對 usecode 回報盤問中的衛兵在戰鬥行程。
+                schedule: match n.action.unwrap_or(n.schedule_type) {
+                    guards::ARREST => 0,
+                    k => k,
+                },
+                pos: (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64),
+                props: n.props,
+                gone: n.unused,
+            })
+            .collect();
+        self.talk.update(cx, |t, _| t.sync_monsters(base, &monsters));
+    }
+
     fn push_props(&mut self, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
         let props: Vec<(usize, [i64; 10])> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.props)).collect();
@@ -3249,28 +3291,10 @@ impl GameView {
             busy_at: self.scripts.iter().filter_map(|r| r.object_at()).collect(),
             barges: self.data.as_ref().map_or_else(|_| Vec::new(), |l| l.map.barges.clone()),
         };
-        let base = l.base_npcs;
-        let monsters: Vec<rexult_data::vm::MonsterState> = l
-            .map
-            .npcs
-            .iter()
-            .skip(base)
-            .map(|n| rexult_data::vm::MonsterState {
-                shape: n.shape,
-                alignment: n.alignment,
-                // Exult 對 usecode 回報盤問中的衛兵在戰鬥行程。
-                schedule: match n.action.unwrap_or(n.schedule_type) {
-                    guards::ARREST => 0,
-                    k => k,
-                },
-                pos: (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64),
-                props: n.props,
-                gone: n.unused,
-            })
-            .collect();
+        self.sync_monsters(cx);
+        let Ok(l) = &self.data else { return };
         let shapes: Vec<(usize, u16, bool)> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.shape, l.map.polymorphed.contains_key(&n.num))).collect();
         self.talk.update(cx, |t, _| {
-            t.sync_monsters(base, &monsters);
             t.set_shapes(&shapes);
             t.set_scene(scene);
             t.set_props(&props);
