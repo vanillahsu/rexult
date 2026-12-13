@@ -1,9 +1,9 @@
-//! 中毒與睡著（Exult `Npc_poison_timer`／`Npc_sleep_timer`）。旗標以 usecode 虛擬機的為準，
+//! 中毒、睡著與麻痺（Exult `Npc_poison_timer`／`Npc_sleep_timer`／`Npc_flag_timer`）。旗標以 usecode 虛擬機的為準，
 //! 這裡只管隊伍成員的持續時間與傷害。
 
 use super::*;
 
-pub(super) use combat::{ASLEEP, POISONED};
+pub(super) use combat::{ASLEEP, PARALYZED, POISONED};
 
 /// 物件旗標：防護（武器能力無效）。
 const PROTECTION: u32 = 9;
@@ -14,6 +14,7 @@ pub(super) struct Ailment {
     sleep_left: u32,
     poison_left: u32,
     poison_wait: u32,
+    paralysis_left: u32,
 }
 
 impl GameView {
@@ -23,15 +24,18 @@ impl GameView {
         for (i, num) in members {
             let talk = self.talk.read(cx);
             let (asleep, poisoned) = (talk.npc_flag(num, ASLEEP), talk.npc_flag(num, POISONED));
+            let paralyzed = talk.npc_flag(num, PARALYZED);
             let mut roll = |n: u32| self.rand(n);
+            // Exult：60–120 秒。
+            let paralysis = 240 + roll(240);
             let (sleep, first_hurt, poison) = (20 + roll(20), 40 + roll(40), 240 + roll(480));
             let (next_hurt, bite) = (40 + roll(40), roll(3) as i64);
             let Ok(l) = &mut self.data else { return };
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             // 狀態視窗讀的是 NPC 身上的旗標。
-            let bits = (asleep as u64) << ASLEEP | (poisoned as u64) << POISONED;
-            n.flags = n.flags & !(1 << ASLEEP | 1 << POISONED) | bits;
-            if !asleep && !poisoned {
+            let bits = (asleep as u64) << ASLEEP | (poisoned as u64) << POISONED | (paralyzed as u64) << PARALYZED;
+            n.flags = n.flags & !(1 << ASLEEP | 1 << POISONED | 1 << PARALYZED) | bits;
+            if !asleep && !poisoned && !paralyzed {
                 self.ailments.remove(&num);
                 continue;
             }
@@ -72,6 +76,19 @@ impl GameView {
             } else {
                 a.poison_left = 0;
             }
+            let mut freed = false;
+            if !paralyzed {
+                a.paralysis_left = 0;
+            } else if a.paralysis_left == 0 {
+                a.paralysis_left = paralysis;
+            } else {
+                a.paralysis_left -= 1;
+                freed = a.paralysis_left == 0;
+            }
+            if freed {
+                n.flags &= !(1 << PARALYZED);
+                self.talk.update(cx, |t, _| t.clear_npc_flag(num, PARALYZED));
+            }
             if woke {
                 n.flags &= !(1 << ASLEEP);
                 self.talk.update(cx, |t, _| t.clear_npc_flag(num, ASLEEP));
@@ -98,7 +115,11 @@ impl GameView {
         if self.talk.read(cx).npc_flag(num, PROTECTION) || !self.afflict(i, flag, cx) {
             return;
         }
-        let what = if flag == POISONED { "中毒了" } else { "睡著了" };
+        let what = match flag {
+            POISONED => "中毒了",
+            PARALYZED => "麻痺了",
+            _ => "睡著了",
+        };
         self.status = format!("{name}{what}").into();
         cx.notify();
     }

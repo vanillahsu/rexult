@@ -159,9 +159,9 @@ impl Npc {
         self.can_faint() && self.props[3] <= 0
     }
 
-    /// 聖者與隊友昏迷或睡著（物件旗標 1）：不能行動。
+    /// 聖者與隊友昏迷、睡著（物件旗標 1）或麻痺（旗標 7）：不能行動。
     pub fn out_cold(&self) -> bool {
-        self.knocked_out() || self.can_faint() && self.flags >> 1 & 1 != 0
+        self.knocked_out() || self.can_faint() && self.flags & (1 << 1 | 1 << 7) != 0
     }
 
     /// 傷重到會死：聖者與隊友要低於 −力量/3（Exult `is_dying`），其他人歸零就死。

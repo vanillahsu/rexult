@@ -47,12 +47,13 @@ pub struct Outcome {
     pub downed: Vec<usize>,
     /// 這一輪出手的：（NPC, 用的武器 shape）；沒中也算。
     pub swings: Vec<(usize, Option<u16>)>,
-    /// 這一輪被打到中毒或睡著的隊伍成員：（NPC, 物件旗標）。
+    /// 這一輪被打到中毒、睡著或麻痺的隊伍成員：（NPC, 物件旗標）。
     pub afflictions: Vec<(usize, u32)>,
 }
 
-/// 物件旗標：睡著、中毒。
+/// 物件旗標：睡著、麻痺、中毒。
 pub const ASLEEP: u32 = 1;
+pub const PARALYZED: u32 = 7;
 pub const POISONED: u32 = 8;
 
 /// Exult `Actor::roll_to_win`：30 面骰，1 必輸、30 必贏。
@@ -257,7 +258,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if let Some(v) = npcs.get(t).filter(|v| t == 0 || v.follow) {
             // 一般武器的攻方智力固定算 16；不傷人的才看出手者自己的。
             let attack = if powers & power::NO_DAMAGE != 0 { npcs.get(i).map_or(16, |a| a.props[2]) } else { 16 };
-            for (bit, flag, defence) in [(power::POISON, POISONED, v.props[0]), (power::SLEEP, ASLEEP, v.props[2])] {
+            for (bit, flag, defence) in [(power::POISON, POISONED, v.props[0]), (power::SLEEP, ASLEEP, v.props[2]), (power::PARALYZE, PARALYZED, v.props[0])] {
                 if powers & bit != 0 && roll_to_win(attack, defence, roll) {
                     out.afflictions.push((t, flag));
                 }
@@ -334,5 +335,28 @@ mod affliction_tests {
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
         assert!(out.hurt > 0);
         assert_eq!(out.afflictions, vec![(0, POISONED)]);
+    }
+
+    /// 麻痺對力量擲骰；麻痺的隊友和睡著的一樣不能行動。
+    #[test]
+    fn paralysing_hits_are_reported() {
+        let mut map = WorldMap::default();
+        let info = MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &info);
+        map.spawn_monster(String::new(), 499, 0, (101, 100, 0), 3, &info);
+        for n in &mut map.npcs {
+            n.props[0] = 10;
+            n.props[3] = 10;
+        }
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family) = Default::default();
+        let weapons = HashMap::from([(499, 3)]);
+        let powers = HashMap::from([(499, power::PARALYZE)]);
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, party_fights: false };
+        let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
+        assert_eq!(out.afflictions, vec![(0, PARALYZED)]);
+        assert!(!map.npcs[0].out_cold());
+        map.npcs[0].flags |= 1 << PARALYZED;
+        assert!(map.npcs[0].out_cold());
     }
 }

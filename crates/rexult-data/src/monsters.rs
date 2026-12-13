@@ -174,6 +174,7 @@ pub fn read_weapon_sfx(game: &GameDir) -> Result<HashMap<u16, u16>> {
 pub mod power {
     pub const SLEEP: u8 = 1;
     pub const POISON: u8 = 8;
+    pub const PARALYZE: u8 = 16;
     pub const NO_DAMAGE: u8 = 128;
 }
 
