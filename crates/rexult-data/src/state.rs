@@ -1397,6 +1397,13 @@ impl WorldMap {
         const TALK: i32 = 5;
         let near_z = self.npcs.first().map(|a| a.tz);
         let mut wants = None;
+        // 打完架的怪物：聖者走遠（超出戰鬥範圍）就回去做原本的事。
+        for n in self.npcs.iter_mut().filter(|n| n.monster && n.action.is_none() && moves_about(n.schedule_type)) {
+            if n.cur.0.abs_diff(near.0).max(n.cur.1.abs_diff(near.1)) > crate::combat::RANGE as u16 {
+                n.action = Some(n.schedule_type);
+                n.roam = None;
+            }
+        }
         // 只有聖者看得到的範圍才觸發。
         const EARSHOT: i32 = 10;
         self.barkers.clear();
@@ -2038,6 +2045,12 @@ pub enum EggEvent {
     Voice { track: u8, x: u16, y: u16, z: u8 },
 }
 
+/// 怪物蛋指定的行程裡會讓怪物自己走動的（來回踱步、跳舞、耕作、顧店、採礦、跟隨、閒逛、漫遊、
+/// 吃草、怕生、玩耍、巡邏）。
+pub fn moves_about(schedule: u8) -> bool {
+    matches!(schedule, 1 | 2 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 17 | 20 | 25 | 29)
+}
+
 impl WorldMap {
     /// 在 `(x, y, z)` 放一隻怪物（新增一個 NPC）；回傳它的編號。
     pub fn spawn_monster(&mut self, name: String, shape: u16, frame: u8, (x, y, z): (u16, u16, u8), alignment: u8, info: &crate::monsters::MonsterInfo) -> usize {
@@ -2192,6 +2205,23 @@ mod egg_tests {
     fn egg(tx: u16, kind: u8, criteria: u8, data1: u16, data2: u16) -> Egg {
         let area = if criteria == 7 { (0, 0, -1, -1) } else { (tx as i32, 100, tx as i32, 100) };
         Egg { tx, ty: 100, tz: 0, shape: 275, frame: 0, kind, criteria, distance: 0, prob: 100, nocturnal: false, once: true, hatched: false, auto_reset: false, data1, data2, data3: 0, area }
+    }
+
+    #[test]
+    fn egg_monsters_go_back_to_wandering_after_a_fight() {
+        let mut map = WorldMap::default();
+        let info = crate::monsters::MonsterInfo::default();
+        map.spawn_monster(String::new(), 500, 0, (10, 10, 0), 0, &info);
+        let m = map.spawn_monster(String::new(), 500, 0, (100, 100, 0), 2, &info);
+        map.npcs[m].set_activity(12, &|_, _| true);
+        // 戰鬥接手時清掉行程。
+        map.npcs[m].action = None;
+        let col = crate::walk::Collision::open();
+        let none = Default::default();
+        map.roam_npcs(&col, &none, (105, 100), None, &mut |_| 0);
+        assert_eq!(map.npcs[m].action, None, "聖者還在旁邊");
+        map.roam_npcs(&col, &none, (130, 100), None, &mut |_| 0);
+        assert_eq!(map.npcs[m].action, Some(12));
     }
 
     #[test]

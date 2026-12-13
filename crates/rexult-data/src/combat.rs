@@ -12,7 +12,7 @@ const DEAD: u64 = 1 << 4;
 const INVISIBLE: u64 = 1;
 const GOOD: u8 = 1;
 /// 只模擬聖者附近的戰鬥。
-const RANGE: i32 = 10;
+pub(crate) const RANGE: i32 = 10;
 
 /// 戰鬥要用到的地形與武器資料。
 pub struct Field<'a> {

@@ -1279,9 +1279,8 @@ impl GameView {
                             }
                         }
                     }
-                    // 蛇島開場的劇本替身（shape 811，巡邏行程）要照蛋上寫的走到路徑標記。
-                    // 其他蛋怪的行程還沒照做：敵人走動和追打怎麼並存沒有驗證過。
-                    if self.is_si && shape == 811 && sched == 29 {
+                    // 照蛋上寫的行程活動（蛇島開場的劇本替身靠這個走到路徑標記）。敵人追打時戰鬥會接手。
+                    if rexult_data::state::moves_about(sched as u8) {
                         let r = &l.renderer;
                         for n in l.map.npcs.iter_mut().skip(first) {
                             n.set_activity(sched as u8, &|s, f| r.has_frame(s, f));
