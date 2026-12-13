@@ -98,6 +98,44 @@ pub fn on_hit(powers: u8, attacker_int: i64, victim: &Npc, roll: &mut dyn FnMut(
         .collect()
 }
 
+/// 攻擊方式（Exult `Actor::Attack_mode`，順序也是按鈕影格）。
+pub mod mode {
+    pub const NEAREST: u8 = 0;
+    pub const WEAKEST: u8 = 1;
+    pub const STRONGEST: u8 = 2;
+    pub const BERSERK: u8 = 3;
+    pub const DEFEND: u8 = 5;
+    pub const FLEE: u8 = 7;
+    pub const RANDOM: u8 = 8;
+    /// 只有聖者能選：不自己找對手。
+    pub const MANUAL: u8 = 9;
+}
+
+/// 依 `me` 的攻擊方式從 `foes`（距離, 編號）裡挑一個。保護與側擊需要的資訊這裡沒有，照最近的挑。
+fn choose(npcs: &[Npc], me: &Npc, foes: &[(i32, usize)], roll: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
+    let nearest = || foes.iter().min().map(|f| f.1);
+    let strength = |j: usize| npcs.get(j).map_or(0, |n| n.props[0]);
+    let weakest = || foes.iter().min_by_key(|&&(d, j)| (strength(j), d)).map(|f| f.1);
+    // 亂挑的挑定了就打到底。
+    let kept = me.picked.filter(|p| foes.iter().any(|f| f.1 == *p));
+    let any = |roll: &mut dyn FnMut(u32) -> u32| kept.or_else(|| foes.get(roll(foes.len().max(1) as u32) as usize).map(|f| f.1));
+    match me.attack_mode {
+        mode::WEAKEST => weakest(),
+        mode::STRONGEST => foes.iter().min_by_key(|&&(d, j)| (-strength(j), d)).map(|f| f.1),
+        // 生命過半打最近的，否則挑軟的。
+        mode::DEFEND if me.props[3] * 2 < me.props[0] => weakest(),
+        mode::RANDOM => any(roll),
+        mode::BERSERK => {
+            if kept.is_some() || roll(2) == 0 {
+                any(roll)
+            } else {
+                nearest()
+            }
+        }
+        _ => nearest(),
+    }
+}
+
 /// 敵方：邪惡或混亂陣營，或劇情叫它來打聖者的路人。
 fn hostile(n: &Npc) -> bool {
     alive(n) && !n.follow && (n.alignment >= 2 || n.opponent == Some(0))
@@ -109,12 +147,18 @@ fn friendly(n: &Npc) -> bool {
 }
 
 /// 戰鬥模式下聖者要打誰：原本指定的對象還在就繼續（可以是任何人），
-/// 否則挑附近看得見的最近敵人。
-pub fn avatar_target(npcs: &[Npc], current: Option<usize>) -> Option<usize> {
+/// 否則照他的攻擊方式挑附近看得見的敵人；手動和逃跑不自己找。
+pub fn avatar_target(npcs: &[Npc], current: Option<usize>, roll: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
     let a = npcs.first()?;
     let near = |n: &Npc| distance(n.cur, a.cur) <= RANGE && (n.tz as i32 - a.tz as i32).abs() <= 3;
     let chosen = current.filter(|&i| i != 0 && npcs.get(i).is_some_and(|n| alive(n) && !n.follow && n.flags & INVISIBLE == 0 && near(n)));
-    chosen.or_else(|| npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n) && n.flags & INVISIBLE == 0 && near(n)).min_by_key(|(_, n)| distance(n.cur, a.cur)).map(|(i, _)| i))
+    chosen.or_else(|| {
+        if matches!(a.attack_mode, mode::MANUAL | mode::FLEE) {
+            return None;
+        }
+        let foes: Vec<(i32, usize)> = npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n) && n.flags & INVISIBLE == 0 && near(n)).map(|(i, n)| (distance(n.cur, a.cur), i)).collect();
+        choose(npcs, a, &foes, roll)
+    })
 }
 
 /// usecode 的 `apply_damage` 傷害（Exult `Actor::apply_damage`）。`kind` 3 以上（閃電、毒、靈體、音波）無視護甲。
@@ -154,14 +198,18 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if d_avatar > RANGE || (z as i32 - az as i32).abs() > 3 {
             continue;
         }
-        // 挑最近的對手：敵方打聖者或友方生物，友方生物打看得見的敵方。
-        let nearest = npcs
+        // 挑對手：敵方打最近的聖者或友方生物；友方生物打看得見的敵方，隊友照各自的攻擊方式挑。
+        let foes: Vec<(i32, usize)> = npcs
             .iter()
             .enumerate()
             .skip(1)
             .filter(|&(j, t)| j != i && (t.tz as i32 - z as i32).abs() <= 3 && if foe { friendly(t) } else { hostile(t) && t.flags & INVISIBLE == 0 && distance(t.cur, apos) <= RANGE })
             .map(|(j, t)| (distance(pos, t.cur), j))
-            .min();
+            .collect();
+        let nearest = match npcs.get(i).filter(|n| n.follow) {
+            Some(me) => choose(npcs, me, &foes, roll).and_then(|c| foes.iter().find(|f| f.1 == c).copied()),
+            None => foes.iter().min().copied(),
+        };
         let avatar_up = npcs.first().is_some_and(|a| !a.knocked_out());
         let target = match nearest {
             _ if forced.is_some() => forced,
@@ -190,9 +238,18 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             continue;
         };
         n.action = None;
+        n.picked = Some(t);
         out.engaged |= foe || forced.is_some();
-        // 重傷的怪物逃跑：挑一個離聖者最遠的相鄰可走格。
-        if foe && n.monster && n.props[3] * 4 < n.props[0] && n.props[0] > 4 {
+        // 重傷的怪物逃跑：挑一個離聖者最遠的相鄰可走格。隊友選了逃跑、或只剩一口氣（死戰除外）就躲開對手。
+        let wounded = foe && n.monster && n.props[3] * 4 < n.props[0] && n.props[0] > 4;
+        let timid = n.follow && (n.attack_mode == mode::FLEE || n.attack_mode != mode::BERSERK && n.props[3] < 3);
+        if timid {
+            out.busy.push(i);
+        }
+        if wounded || timid {
+            let threat = if timid { npcs.get(t).map_or(apos, |v| v.cur) } else { apos };
+            let Some(n) = npcs.get_mut(i) else { continue };
+            let gap = distance(pos, threat);
             let mut best: Option<(i32, (u16, u16))> = None;
             for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
                 let (x, y) = (pos.0 as i32 + dx, pos.1 as i32 + dy);
@@ -200,8 +257,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                     continue;
                 }
                 let to = (x as u16, y as u16);
-                let away = distance(to, apos);
-                if away > d_avatar && best.is_none_or(|b| away > b.0) {
+                let away = distance(to, threat);
+                if away > gap && best.is_none_or(|b| away > b.0) {
                     best = Some((away, to));
                 }
             }
@@ -429,5 +486,58 @@ mod affliction_tests {
         let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
         assert_eq!(out.hurt, 0);
         assert_eq!(out.blasts, vec![Detonation { at: (100, 100, 0), weapon: 500, ammo: None, strength: 10 }]);
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    use crate::map::WorldMap;
+    use crate::monsters::MonsterInfo;
+
+    /// 聖者、近的壯敵人、遠的弱敵人。
+    fn scene() -> WorldMap {
+        let mut map = WorldMap::default();
+        let info = MonsterInfo::default();
+        for (x, alignment, strength) in [(100, 0, 20), (102, 3, 30), (105, 3, 5)] {
+            map.spawn_monster(String::new(), 529, 0, (x, 100, 0), alignment, &info);
+            if let Some(n) = map.npcs.last_mut() {
+                n.props[0] = strength;
+                n.props[3] = strength;
+            }
+        }
+        map
+    }
+
+    #[test]
+    fn the_avatar_picks_by_attack_mode() {
+        let mut map = scene();
+        let mut pick = |m: u8, current: Option<usize>| {
+            map.npcs[0].attack_mode = m;
+            avatar_target(&map.npcs, current, &mut |_| 0)
+        };
+        assert_eq!(pick(mode::NEAREST, None), Some(1));
+        assert_eq!(pick(mode::WEAKEST, None), Some(2));
+        assert_eq!(pick(mode::STRONGEST, None), Some(1));
+        assert_eq!(pick(mode::MANUAL, None), None, "手動不自己找");
+        assert_eq!(pick(mode::MANUAL, Some(2)), Some(2), "指定的照打");
+    }
+
+    #[test]
+    fn a_fleeing_companion_backs_away_instead_of_fighting() {
+        let mut map = scene();
+        let n = &mut map.npcs[0];
+        (n.follow, n.monster) = (false, false);
+        let mut friend = map.npcs[0].clone();
+        (friend.follow, friend.attack_mode, friend.cur) = (true, mode::FLEE, (101, 100));
+        map.npcs.push(friend);
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family, weapons, powers) = Default::default();
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: true };
+        let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        assert!(out.busy.contains(&3), "不會被拉回去跟隨");
+        let friend = &map.npcs[3];
+        assert!(friend.path.first().is_some_and(|&to| distance(to, (102, 100)) > 1), "離對手更遠");
+        assert_eq!(map.npcs[1].props[3], 30, "沒有動手");
     }
 }

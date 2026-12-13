@@ -50,6 +50,7 @@ impl GameView {
             let talk = self.talk.read(cx);
             let (asleep, poisoned) = (talk.npc_flag(num, ASLEEP), talk.npc_flag(num, POISONED));
             let paralyzed = talk.npc_flag(num, PARALYZED);
+            let mode = talk.attack_mode(num);
             let mut roll = |n: u32| self.rand(n);
             // Exult：60–120 秒。
             let paralysis = 240 + roll(240);
@@ -57,6 +58,7 @@ impl GameView {
             let (next_hurt, bite) = (40 + roll(40), roll(3) as i64);
             let Ok(l) = &mut self.data else { return };
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
+            n.attack_mode = mode;
             // 狀態視窗讀的是 NPC 身上的旗標。
             let bits = (asleep as u64) << ASLEEP | (poisoned as u64) << POISONED | (paralyzed as u64) << PARALYZED;
             n.flags = n.flags & !(1 << ASLEEP | 1 << POISONED | 1 << PARALYZED) | bits;

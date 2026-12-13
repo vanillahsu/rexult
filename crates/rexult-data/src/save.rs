@@ -29,6 +29,8 @@ pub struct SaveData {
     pub monsters: Option<Vec<SavedMonster>>,
     /// 天氣（種類, 剩餘分鐘）；舊存檔沒有。
     pub weather: Option<(u8, u32)>,
+    /// 選過攻擊方式的 NPC：`(編號, 方式)`。舊存檔沒有。
+    pub attack_modes: Option<Vec<(u16, u8)>>,
     /// 各 NPC 的隨身物品（NPC 編號, 物品）；舊存檔沒有。
     pub npc_items: Option<Vec<(u16, Vec<Item>)>>,
     /// 世界裡的法術書內容（舊存檔沒有，沿用資料檔的）。這段和 `female` 接在 `inventory_tree`
@@ -471,6 +473,13 @@ impl SaveData {
                                                                     for m in ms {
                                                                         w.u8(m.activity);
                                                                     }
+                                                                    if let Some(modes) = &self.attack_modes {
+                                                                        w.u32(modes.len() as u32);
+                                                                        for &(num, mode) in modes {
+                                                                            w.u16(num);
+                                                                            w.u8(mode);
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -621,6 +630,13 @@ impl SaveData {
                                                                             for m in s.monsters.iter_mut().flatten() {
                                                                                 m.activity = r.u8()?;
                                                                             }
+                                                                            if let Some(n) = r.u32() {
+                                                                                let mut modes = Vec::new();
+                                                                                for _ in 0..n {
+                                                                                    modes.push((r.u16()?, r.u8()?));
+                                                                                }
+                                                                                s.attack_modes = Some(modes);
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -666,6 +682,7 @@ mod schedule_tests {
             monsters: Some(Vec::new()),
             worn: Some(Vec::new()),
             weather: Some((0, 0)),
+            attack_modes: Some(vec![(3, 7)]),
             npc_props: Some(Vec::new()),
             npc_places: Some(Vec::new()),
             npc_schedules: Some(vec![(2, vec![ScheduleEntry { slot: 0, kind: 10, tx: 607, ty: 2611 }])]),
@@ -696,7 +713,10 @@ mod schedule_tests {
         assert_eq!(back.and_then(|b| b.tasks), busy.tasks);
         // 怪物行程接在最後；沒有那一段的舊存檔當成 0。
         let wolf = SavedMonster { shape: 537, frame: 2, pos: (3, 4, 0), alignment: 2, hp: 9, items: Vec::new(), activity: 12 };
-        let bytes = SaveData { monsters: Some(vec![wolf.clone()]), ..busy }.to_bytes();
+        let armed = SaveData { monsters: Some(vec![wolf.clone()]), ..busy };
+        let back = SaveData::from_bytes(&armed.to_bytes()).ok();
+        assert_eq!(back.and_then(|b| b.attack_modes), Some(vec![(3, 7)]));
+        let bytes = SaveData { attack_modes: None, ..armed }.to_bytes();
         let back = SaveData::from_bytes(&bytes).ok();
         assert_eq!(back.and_then(|b| b.monsters), Some(vec![wolf.clone()]));
         let old = SaveData::from_bytes(&bytes[..bytes.len() - 5]).ok();

@@ -646,6 +646,18 @@ impl TalkView {
         }
     }
 
+    pub fn attack_mode(&self, npc: usize) -> u8 {
+        self.vm.as_ref().ok().and_then(|vm| vm.npcs.get(npc)).map_or(0, |n| u8::try_from(n.attack_mode).unwrap_or(0))
+    }
+
+    pub fn set_attack_mode(&mut self, npc: usize, mode: u8) {
+        if self.vm.is_ok() || self.ensure_vm() {
+            if let Some(n) = self.vm.as_mut().ok().and_then(|vm| vm.npcs.get_mut(npc)) {
+                n.attack_mode = i64::from(mode);
+            }
+        }
+    }
+
     pub fn set_npc_flag(&mut self, npc: usize, flag: u32) {
         if let Ok(vm) = &mut self.vm {
             if let Some(n) = vm.npcs.get_mut(npc) {

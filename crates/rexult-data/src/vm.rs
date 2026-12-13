@@ -626,7 +626,7 @@ enum SayItem {
 pub struct NpcInfo {
     /// 最後打它的 NPC（`get_oppressor`；0 = 聖者或沒有）。
     pub oppressor: i64,
-    /// `set_attack_mode` 的值（目前只記著，戰鬥行為不分模式）。
+    /// `set_attack_mode` 的值（[`crate::combat::mode`]；遊戲端抄到 NPC 身上給戰鬥用）。
     pub attack_mode: i64,
     /// 蛇島的體溫（`set_temperature`）。
     pub temperature: i64,

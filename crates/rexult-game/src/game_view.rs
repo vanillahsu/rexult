@@ -310,6 +310,9 @@ pub(crate) enum LabelAt {
 
 const LABEL_TICKS: u8 = 8;
 
+/// 戰鬥模式按鈕的各個影格。
+const MODE_NAMES: [&str; 10] = ["打最近的", "打最弱的", "打最強的", "死戰不退", "保護", "防守", "側擊", "逃跑", "隨機", "手動"];
+
 /// 畫面上的一個 gump 視窗（用來記位置與上下順序）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Win {
@@ -1626,6 +1629,32 @@ impl GameView {
         (self.rng % n.max(1) as u64) as u32
     }
 
+    /// 換編號 `num` 的攻擊方式。usecode 虛擬機的那份為準，NPC 身上的給戰鬥和按鈕看。
+    fn set_mode(&mut self, num: usize, mode: u8, cx: &mut Context<Self>) {
+        self.talk.update(cx, |t, _| t.set_attack_mode(num, mode));
+        if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.iter_mut().find(|n| n.num == num)) {
+            n.attack_mode = mode;
+        }
+    }
+
+    /// 人物視窗上的戰鬥模式按鈕（`GUMPS.VGA` 12，影格就是模式）。按一下換下一個；手動只有聖者能選。
+    fn mode_button(&mut self, num: usize, (ox, oy): (f32, f32), cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let k = self.scale as f32;
+        let mode = self.data.as_ref().ok()?.map.npcs.iter().find(|n| n.num == num)?.attack_mode;
+        let (ax, ay) = if self.is_si { (75.0, 140.0) } else { (48.0, 132.0) };
+        let (im, w, h, xl, ya) = self.gump_art.get(true, 12, mode)?;
+        let count = if num == 0 { 10 } else { 9 };
+        let button = div().id(("combat-mode", num)).absolute().left(px(ox + ax * k - xl)).top(px(oy + ay * k - ya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h))).on_click(
+            cx.listener(move |t, _, _, cx| {
+                let next = (mode + 1) % count;
+                t.set_mode(num, next, cx);
+                t.status = format!("攻擊方式：{}", MODE_NAMES.get(usize::from(next)).copied().unwrap_or("")).into();
+                cx.notify();
+            }),
+        );
+        Some(button.into_any_element())
+    }
+
     /// 手上最強的武器能打多遠；遠程武器要有彈藥。
     fn weapon_reach(&self) -> Option<Reach> {
         let l = self.data.as_ref().ok()?;
@@ -2212,6 +2241,7 @@ impl GameView {
                 kids.push(
                     div().absolute().left(px(origin.0 + 28.0 * k)).top(px(origin.1 + 118.0 * k)).w(px(102.0 * k)).flex().justify_center().text_sm().text_color(muted).child(nname).into_any_element(),
                 );
+                kids.extend(self.mode_button(num, origin, cx));
                 out.push((Win::Npc, root.children(kids).into_any_element()));
             }
             let rest: Vec<usize> = (0..items.len()).filter(|n| !shown.contains(n) && !is_hidden(items[*n].shape)).collect();
@@ -2461,6 +2491,7 @@ impl GameView {
                     .child(format!("{load}/{cap}"))
                     .into_any_element(),
             );
+            kids.extend(self.mode_button(0, origin, cx));
             out.push((Win::Actor, root.children(kids).into_any_element()));
         }
         // 背包 gump（主角 gump 左邊）：其餘的物品。
@@ -4201,6 +4232,7 @@ impl GameView {
             barges: self.data.as_ref().ok().map(|l| l.map.barges.clone()),
             tasks: Some(self.saved_tasks()),
             weather: Some(self.weather),
+            attack_modes: Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, self.talk.read(cx).attack_mode(n.num))).filter(|m| m.1 != 0).collect()),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
             npc_items: Some(l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0).map(|n| (n.num as u16, n.items.clone())).collect()),
@@ -4354,6 +4386,15 @@ impl GameView {
             None => self.auto_equip(),
         }
         self.weather = sd.weather.unwrap_or((0, 0));
+        let modes = sd.attack_modes.clone().unwrap_or_default();
+        let count = match &self.data {
+            Ok(l) => l.base_npcs,
+            Err(_) => 0,
+        };
+        for num in 0..count {
+            let mode = modes.iter().find(|m| usize::from(m.0) == num).map_or(0, |m| m.1);
+            self.set_mode(num, mode, cx);
+        }
         // 要在 `push_props` 之前寫回，usecode 虛擬機才拿得到。
         if let (Some(props), Ok(l)) = (&sd.npc_props, &mut self.data) {
             for &(num, p) in props {

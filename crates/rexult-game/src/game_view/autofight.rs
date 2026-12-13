@@ -29,8 +29,10 @@ impl GameView {
             return;
         }
         let Some(range) = self.weapon_reach().map(|r| r.range) else { return };
+        // 挑對手最多擲兩次（死戰：先決定要不要亂挑，再挑誰）。
+        let mut dice = vec![self.rand(1 << 16), self.rand(1 << 16)];
         let Ok(l) = &self.data else { return };
-        self.auto.target = avatar_target(&l.map.npcs, self.auto.target);
+        self.auto.target = avatar_target(&l.map.npcs, self.auto.target, &mut |n| dice.pop().unwrap_or(0) % n.max(1));
         let Some(i) = self.auto.target else { return };
         let (Some(a), Some(t)) = (l.map.npcs.first(), l.map.npcs.get(i)) else { return };
         let (from, to, z, to_z, num) = (a.cur, t.cur, a.tz as i32, t.tz as i32, t.num);

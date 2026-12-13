@@ -129,6 +129,10 @@ pub struct Npc {
     pub action: Option<u8>,
     /// 顯示位置覆寫（睡在床上時對齊床）：tile x、y、lift。
     pub draw: Option<(u16, u16, u8)>,
+    /// 玩家（或劇情）選的攻擊方式（[`crate::combat::mode`]）。
+    pub attack_mode: u8,
+    /// 亂挑對手的攻擊方式目前盯上的那一個。
+    pub picked: Option<usize>,
 }
 
 impl Npc {
@@ -801,6 +805,8 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             roam: None,
             monster: false,
             opponent: None,
+            attack_mode: 0,
+            picked: None,
             items: Vec::new(),
             action: None,
             draw: None,
@@ -2110,6 +2116,8 @@ impl WorldMap {
             roam: None,
             monster: true,
             opponent: None,
+            attack_mode: 0,
+            picked: None,
             items: Vec::new(),
             action: None,
             draw: None,
