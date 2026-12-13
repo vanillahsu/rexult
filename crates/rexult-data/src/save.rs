@@ -108,8 +108,10 @@ pub struct SavedMonster {
     pub pos: (u16, u16, u8),
     pub alignment: u8,
     pub hp: i32,
-    /// 身上的東西（寫在存檔最後面；舊存檔沒有）。
+    /// 身上的東西（寫在存檔後段；舊存檔沒有）。
     pub items: Vec<Item>,
+    /// 行程編號（寫在存檔最後面；舊存檔沒有，當成 0）。
+    pub activity: u8,
 }
 
 struct W(Vec<u8>);
@@ -465,6 +467,10 @@ impl SaveData {
                                                                 }
                                                                 if let Some(tasks) = &self.tasks {
                                                                     write_tasks(&mut w, tasks);
+                                                                    w.u32(ms.len() as u32);
+                                                                    for m in ms {
+                                                                        w.u8(m.activity);
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -529,7 +535,7 @@ impl SaveData {
                 if let Some(n) = r.u32() {
                     let mut ms = Vec::new();
                     for _ in 0..n {
-                        ms.push(SavedMonster { shape: r.u16()?, frame: r.u8()?, pos: (r.u16()?, r.u16()?, r.u8()?), alignment: r.u8()?, hp: r.u32()? as i32, items: Vec::new() });
+                        ms.push(SavedMonster { shape: r.u16()?, frame: r.u8()?, pos: (r.u16()?, r.u16()?, r.u8()?), alignment: r.u8()?, hp: r.u32()? as i32, items: Vec::new(), activity: 0 });
                     }
                     s.monsters = Some(ms);
                     if let Some(k) = r.u8() {
@@ -611,6 +617,11 @@ impl SaveData {
                                                                         }
                                                                         s.barges = Some(barges);
                                                                         s.tasks = read_tasks(r);
+                                                                        if s.tasks.is_some() && r.u32().is_some() {
+                                                                            for m in s.monsters.iter_mut().flatten() {
+                                                                                m.activity = r.u8()?;
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -683,5 +694,12 @@ mod schedule_tests {
         let busy = SaveData { barges: Some(Vec::new()), tasks: Some(Tasks { scripts: vec![script], calls: vec![call] }), ..marked.clone() };
         let back = SaveData::from_bytes(&busy.to_bytes()).ok();
         assert_eq!(back.and_then(|b| b.tasks), busy.tasks);
+        // 怪物行程接在最後；沒有那一段的舊存檔當成 0。
+        let wolf = SavedMonster { shape: 537, frame: 2, pos: (3, 4, 0), alignment: 2, hp: 9, items: Vec::new(), activity: 12 };
+        let bytes = SaveData { monsters: Some(vec![wolf.clone()]), ..busy }.to_bytes();
+        let back = SaveData::from_bytes(&bytes).ok();
+        assert_eq!(back.and_then(|b| b.monsters), Some(vec![wolf.clone()]));
+        let old = SaveData::from_bytes(&bytes[..bytes.len() - 5]).ok();
+        assert_eq!(old.and_then(|b| b.monsters), Some(vec![SavedMonster { activity: 0, ..wolf }]));
     }
 }

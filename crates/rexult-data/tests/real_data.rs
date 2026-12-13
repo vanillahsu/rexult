@@ -820,7 +820,7 @@ fn save_roundtrip_restores_world() {
         worn: Some(vec![(7, 5)]),
         weather: Some((2, 9)),
         npc_items: Some(vec![(3, vec![rexult_data::state::Item { shape: 5, frame: 1, quantity: 2, children: Vec::new(), circles: None, quality: 3, owned: true }]), (4, Vec::new())]),
-        monsters: Some(vec![rexult_data::save::SavedMonster { shape: 9, frame: 1, pos: (3, 4, 0), alignment: 2, hp: 7, items: Vec::new() }]),
+        monsters: Some(vec![rexult_data::save::SavedMonster { shape: 9, frame: 1, pos: (3, 4, 0), alignment: 2, hp: 7, items: Vec::new(), activity: 0 }]),
         ..Default::default()
     };
     sd.capture_world(&m);
@@ -1288,7 +1288,7 @@ fn save_keeps_spellbooks_and_gender() {
         female: true,
         name: Some("阿凡達".into()),
         worn: Some(Vec::new()),
-        monsters: Some(vec![rexult_data::save::SavedMonster { shape: 533, frame: 0, pos: (1, 2, 0), alignment: 2, hp: 9, items: vec![book.clone()] }]),
+        monsters: Some(vec![rexult_data::save::SavedMonster { shape: 533, frame: 0, pos: (1, 2, 0), alignment: 2, hp: 9, items: vec![book.clone()], activity: 0 }]),
         weather: Some((0, 0)),
         npc_items: Some(vec![(1, vec![book])]),
         ..Default::default()

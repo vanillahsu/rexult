@@ -3980,7 +3980,15 @@ impl GameView {
                     .skip(l.base_npcs)
                     // 盤問中的衛兵是臨時的（Exult 同樣不存）。
                     .filter(|n| !n.unused && n.action != Some(guards::ARREST))
-                    .map(|n| rexult_data::save::SavedMonster { shape: n.shape, frame: n.frame, pos: (n.cur.0, n.cur.1, n.tz), alignment: n.alignment, hp: n.props[3] as i32, items: n.items.clone() })
+                    .map(|n| rexult_data::save::SavedMonster {
+                        shape: n.shape,
+                        frame: n.frame,
+                        pos: (n.cur.0, n.cur.1, n.tz),
+                        alignment: n.alignment,
+                        hp: n.props[3] as i32,
+                        items: n.items.clone(),
+                        activity: n.schedule_type,
+                    })
                     .collect(),
             ),
             ..Default::default()
@@ -4064,16 +4072,27 @@ impl GameView {
         for (num, list) in sd.npc_schedules.iter().flatten() {
             l.map.reschedule(*num as usize, list.clone());
         }
+        let mut roamers = Vec::new();
         for m in sd.monsters.iter().flatten() {
             let info = l.monsters.get(&m.shape).copied().unwrap_or_default();
             let name = l.names.get(m.shape as usize).map(|n| display_name(n, 1)).unwrap_or_default();
             let n = l.map.spawn_monster(name, m.shape, m.frame, m.pos, m.alignment, &info);
             l.map.npcs[n].props[3] = m.hp as i64;
             l.map.npcs[n].items = m.items.clone();
+            roamers.push((n, m.activity));
         }
         self.clock = sd.clock % 1440;
         self.slot = (self.clock / 180) as u8;
         l.map.place_npcs(Some(self.slot));
+        // 要放在 `place_npcs` 之後：它會清掉沒有日程表的 NPC 的行程。
+        for (n, activity) in roamers {
+            if rexult_data::state::moves_about(activity) {
+                let r = &l.renderer;
+                if let Some(n) = l.map.npcs.get_mut(n) {
+                    n.set_activity(activity, &|s, f| r.has_frame(s, f));
+                }
+            }
+        }
         if let Some(a) = l.map.npcs.first_mut() {
             a.cur = (sd.avatar.0, sd.avatar.1);
             a.tz = sd.avatar.2;
