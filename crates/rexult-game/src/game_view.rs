@@ -469,6 +469,8 @@ pub struct GameView {
     time_stop: u32,
     /// usecode 移開的鏡頭：（跟著的 NPC, 地點, 設定時聖者的位置）。聖者一走動就回來。
     camera: Option<Camera>,
+    /// `wizard_eye` 剩下的 tick 數：這段時間方向鍵與右鍵移動的是視線。
+    wizard_eye: u32,
     /// 念力法術指定的函式：下次被呼叫時算雙擊。
     telekinesis: Option<u16>,
     /// 水晶球影像的快取：（中心, 倍率）→ 圖。
@@ -704,6 +706,7 @@ impl GameView {
             ambient: false,
             time_stop: 0,
             camera: None,
+            wizard_eye: 0,
             telekinesis: None,
             area_art: None,
             pending_attacks: Default::default(),
@@ -826,6 +829,12 @@ impl GameView {
             cx.notify();
         }
         self.clock = (self.clock + MINUTES_PER_TICK) % 1440;
+        if self.wizard_eye > 0 {
+            self.wizard_eye -= 1;
+            if self.wizard_eye == 0 {
+                self.end_wizard_eye(cx);
+            }
+        }
         self.light = self.light.saturating_sub(MINUTES_PER_TICK);
         if self.weather.0 != 0 {
             self.weather.1 = self.weather.1.saturating_sub(MINUTES_PER_TICK);
@@ -2179,7 +2188,8 @@ impl GameView {
     }
 
     fn on_click(&mut self, pos: Point<Pixels>, clicks: usize, cx: &mut Context<Self>) {
-        if self.avatar_down() {
+        // 視線離體時不能走動或操作。
+        if self.avatar_down() || self.wizard_eye > 0 {
             return;
         }
         self.mouse_pos = pos;
@@ -3790,6 +3800,7 @@ impl GameView {
             None => l.map.barges.iter_mut().for_each(|b| b.moving = false),
         }
         (self.light, self.ambient, self.time_stop, self.camera) = (0, false, 0, None);
+        self.wizard_eye = 0;
         self.telekinesis = None;
         l.map.npcs.iter_mut().for_each(|n| n.opponent = None);
         l.map.restore_shapes();
@@ -4087,6 +4098,17 @@ impl GameView {
         if self.sail(now, cx) {
             return;
         }
+        if self.wizard_eye > 0 {
+            if let Some(p) = self.right.hold() {
+                // 往游標相對畫面中心的方向移。
+                let (wx, wy) = self.world_px(p);
+                let (vx, vy) = self.view_origin;
+                let (cx_tile, cy_tile) = (vx + (self.view_w / (16 * self.scale) as f32) as i32, vy + (self.view_h / (16 * self.scale) as f32) as i32);
+                let (dx, dy) = (wx / 8 - cx_tile, wy / 8 - cy_tile);
+                self.move_eye(dx.signum() * i32::from(dx.abs() > 2), dy.signum() * i32::from(dy.abs() > 2), cx);
+            }
+            return;
+        }
         if let Some(p) = self.right.hold() {
             self.path.clear();
             self.pending_talk = None;
@@ -4199,6 +4221,22 @@ impl GameView {
             }
             None => self.status = "附近沒有人可以交談".into(),
         }
+        cx.notify();
+    }
+
+    /// 視線移動 `(dx, dy)` 格。
+    fn move_eye(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
+        let Some(avatar) = self.avatar() else { return };
+        let at = self.camera.map_or(avatar, |c| c.1);
+        let clamp = |v: i32| v.clamp(0, 3071) as u16;
+        self.camera = Some((None, (clamp(at.0 as i32 + dx), clamp(at.1 as i32 + dy)), avatar));
+        self.dirty = true;
+        cx.notify();
+    }
+
+    fn end_wizard_eye(&mut self, cx: &mut Context<Self>) {
+        (self.wizard_eye, self.camera) = (0, None);
+        self.dirty = true;
         cx.notify();
     }
 
@@ -4535,6 +4573,17 @@ impl Render for GameView {
                                 t.talking = false;
                                 t.finish_object(cx);
                                 cx.notify();
+                            }
+                            return;
+                        }
+                        if t.wizard_eye > 0 {
+                            match k {
+                                "left" => t.move_eye(-4, 0, cx),
+                                "right" => t.move_eye(4, 0, cx),
+                                "up" => t.move_eye(0, -4, cx),
+                                "down" => t.move_eye(0, 4, cx),
+                                "escape" => t.end_wizard_eye(cx),
+                                _ => {}
                             }
                             return;
                         }

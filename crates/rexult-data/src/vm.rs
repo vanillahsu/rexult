@@ -403,6 +403,14 @@ pub enum Event {
     },
     /// 附近的人起來打聖者（`attack_avatar`）。
     AttackAvatar,
+    /// `clone`：照 NPC `npc` 複製一個善良、加入戰鬥的分身（排在 NPC 清單最後面）。
+    Clone {
+        npc: usize,
+    },
+    /// `wizard_eye`：聖者不動、讓玩家移動視線 `ticks` 個影格時間。
+    WizardEye {
+        ticks: i64,
+    },
     /// 收起所有視窗（`close_gumps`）。
     CloseGumps,
     /// 清掉範圍內 shape、frame 相符的地上物（`remove_from_area`）。
@@ -1287,6 +1295,18 @@ impl Vm {
             info.props = m.props;
             info.flags = info.flags & !(1 << FLAG_DEAD) | u64::from(m.gone) << FLAG_DEAD;
         }
+    }
+
+    /// `clone`：回傳分身（排在最後，遊戲端收到事件後在同一個編號生出來）。
+    fn clone_npc(&mut self, v: &Value) -> Value {
+        let Some(n) = self.npc_of(v) else { return Value::Int(0) };
+        let mut copy = self.npcs[n].clone();
+        copy.alignment = 1;
+        copy.schedule = 0;
+        copy.flags = 0;
+        self.npcs.push(copy);
+        self.events.push(Event::Clone { npc: n });
+        Value::Ptr(self.npcs.len() as i32 - 1)
     }
 
     /// 蓋上一張圖並等玩家點一下。
@@ -2778,6 +2798,11 @@ impl Vm {
                 self.events.push(Event::AttackAvatar);
                 Value::Undef
             }
+            "clone" => self.clone_npc(&p(0)),
+            "wizard_eye" => {
+                self.events.push(Event::WizardEye { ticks: p(0).int() });
+                Value::Undef
+            }
             "close_gumps" => {
                 self.events.push(Event::CloseGumps);
                 Value::Int(1)
@@ -3234,7 +3259,6 @@ impl Vm {
             | "set_time_palette"
             | "set_light"
             | "book_mode"
-            | "wizard_eye"
             | "start_blocking_speech"
             | "run_endgame"
             | "stop_arresting"
@@ -3521,6 +3545,17 @@ mod tests {
             vm.drain_events(),
             vec![Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 }, Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 }, Event::Bolt { from: (0, 0), to: (0, 0) },]
         );
+    }
+
+    #[test]
+    fn clone_adds_a_friendly_copy() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo { shape: 721, ..Default::default() });
+        vm.npcs.push(NpcInfo { shape: 500, alignment: 2, ..Default::default() });
+        let copy = vm.clone_npc(&Value::Ptr(1));
+        assert_eq!(copy, Value::Ptr(2));
+        assert_eq!((vm.npcs[2].shape, vm.npcs[2].alignment), (500, 1));
     }
 
     #[test]

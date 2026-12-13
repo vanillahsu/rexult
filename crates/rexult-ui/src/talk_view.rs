@@ -720,6 +720,8 @@ impl TalkView {
                 | Event::SetToAttack { .. }
                 | Event::Bolt { .. }
                 | Event::AttackAvatar
+                | Event::Clone { .. }
+                | Event::WizardEye { .. }
                 | Event::CloseGumps
                 | Event::ClearSay { .. }
                 | Event::Light { .. }

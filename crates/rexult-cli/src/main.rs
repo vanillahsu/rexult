@@ -479,6 +479,8 @@ fn run() -> R<()> {
                         | Event::SetToAttack { .. }
                         | Event::Bolt { .. }
                         | Event::AttackAvatar
+                        | Event::Clone { .. }
+                        | Event::WizardEye { .. }
                         | Event::CloseGumps
                         | Event::ResetFace
                         | Event::FaceSlot { .. }

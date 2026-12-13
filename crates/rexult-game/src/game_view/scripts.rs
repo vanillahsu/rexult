@@ -478,6 +478,15 @@ impl GameView {
                     self.attack_avatar();
                     continue;
                 }
+                Event::Clone { npc } => {
+                    self.clone_npc(npc);
+                    continue;
+                }
+                Event::WizardEye { ticks } => {
+                    // 一個 usecode 影格時間約 200ms、Exult 再多給一半；世界一個 tick 250ms。
+                    self.wizard_eye = (ticks.clamp(1, 2000) as u32 * 300 / 250).max(1);
+                    continue;
+                }
                 Event::CloseGumps => {
                     self.close_all();
                     continue;

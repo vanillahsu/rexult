@@ -84,6 +84,25 @@ impl GameView {
         }
     }
 
+    /// usecode 的 `clone`：分身出現在本尊附近，屬性照抄、站在聖者這邊。
+    pub(super) fn clone_npc(&mut self, num: usize) {
+        let Ok(l) = &self.data else { return };
+        let Some(n) = l.map.npcs.get(num) else { return };
+        let (shape, frame, props, z) = (n.shape, n.frame, n.props, n.tz);
+        let at = (n.cur.0 as i32, n.cur.1 as i32);
+        // VM 已經把分身排在清單最後面，沒有空地也要佔住那個編號。
+        let spot = self.free_spot(at, z as i32, 5).unwrap_or((at.0 as u16, at.1 as u16, z));
+        let Ok(l) = &mut self.data else { return };
+        let info = l.monsters.get(&shape).copied().unwrap_or_default();
+        let name = l.names.get(shape as usize).map(|n| display_name(n, 1)).unwrap_or_default();
+        let copy = l.map.spawn_monster(name, shape, frame, spot, 1, &info);
+        if let Some(c) = l.map.npcs.get_mut(copy) {
+            c.props = props;
+        }
+        l.map.sync_npc_objects();
+        self.dirty = true;
+    }
+
     /// 自己施放的隱形會消退（60～80 秒）；瞬移的冷卻時間往下數。
     /// 劇情設定成隱形的 NPC 沒有計時，維持隱形。
     pub(super) fn wear_off(&mut self) {

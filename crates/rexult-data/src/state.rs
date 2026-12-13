@@ -1315,9 +1315,11 @@ impl WorldMap {
                 Self::pose_npc(n, tick, has_frame);
             }
         }
-        // 停下來的隊友不能疊在別人身上：互相堵住時會硬走過去，聖者一停就卡在那裡。
+        // 停下來的隊友和敵人不能疊在別人身上：互相堵住時會硬走過去，之後就卡在那裡。
+        // 劇情替身等其他角色不動，免得走不到指定的路徑標記。
         if let Some(avatar) = self.npcs.first().map(|a| a.cur) {
-            for n in self.npcs.iter_mut().filter(|n| n.follow && n.num > 0 && !n.unused && !n.scripted && !n.knocked_out() && n.path_goal.is_none_or(|g| g == n.cur)) {
+            for n in self.npcs.iter_mut().filter(|n| (n.follow || n.monster && n.alignment >= 2) && n.num > 0 && !n.unused && !n.scripted && !n.knocked_out() && n.path_goal.is_none_or(|g| g == n.cur))
+            {
                 let z = n.tz as i32;
                 let Some((to, nz)) = step_aside(n.cur, avatar, &occupied, |x, y| col.lift_at(x, y, z, 3)) else { continue };
                 let (dx, dy) = (to.0 as i32 - n.cur.0 as i32, to.1 as i32 - n.cur.1 as i32);
