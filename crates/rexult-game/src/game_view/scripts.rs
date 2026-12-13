@@ -112,7 +112,7 @@ struct Effects {
     /// script 要出手的 NPC。
     attacks: Vec<usize>,
     /// 受傷的 NPC 與傷害點數。
-    hits: Vec<(usize, i64)>,
+    hits: Vec<(usize, i64, i64)>,
     /// 要啟動的蛋：位置、外形、影格。
     eggs: Vec<((u16, u16, u8), u16, u8)>,
     /// 要扣生命的物件：位置、外形、點數、傷害種類。
@@ -316,9 +316,8 @@ impl ScriptWorld for World<'_> {
     }
 
     fn hit(&mut self, hps: i64, kind: i64) {
-        // 傷害種類的抗性與免死還沒做。
         match *self.target {
-            Target::Npc(n) => self.fx.hits.push((n, hps)),
+            Target::Npc(n) => self.fx.hits.push((n, hps, kind)),
             Target::Obj { x, y, z, shape } => self.fx.wounds.push(((x, y, z), shape, hps, kind)),
             Target::Virtual { x, y, z, shape, .. } => self.fx.wounds.push(((x, y, z), shape, hps, kind)),
         }
@@ -829,9 +828,10 @@ impl GameView {
     }
 
     /// script 的 `hit`：扣血，撐不住的倒下或死亡（Exult `reduce_health`）。
-    fn script_hit(&mut self, num: usize, hps: i64, cx: &mut Context<Self>) {
+    fn script_hit(&mut self, num: usize, hps: i64, kind: i64, cx: &mut Context<Self>) {
         let Ok(l) = &mut self.data else { return };
         let Some(n) = l.map.npcs.get_mut(num).filter(|n| !n.unused && n.shape != 0 && !n.is_dying()) else { return };
+        let hps = rexult_data::combat::resisted(l.monsters.get(&n.shape), hps, kind.clamp(0, 255) as u8);
         // Exult 把生命值最低壓在 −50。
         n.props[3] = (n.props[3] - hps).max(-50);
         let (left, dying) = (n.props[3], n.is_dying());
@@ -889,8 +889,8 @@ impl GameView {
             }
         }
         self.calls.append(&mut fx.calls);
-        for (n, hps) in fx.hits {
-            self.script_hit(n, hps, cx);
+        for (n, hps, kind) in fx.hits {
+            self.script_hit(n, hps, kind, cx);
         }
         for (at, shape, hps, kind) in fx.wounds {
             self.wound_object(at, shape, hps, kind);

@@ -550,6 +550,8 @@ pub struct GameView {
     ambient_source: u16,
     /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
     ailments: std::collections::HashMap<usize, status::Ailment>,
+    /// 會分裂的怪物上一輪的生命值。
+    slime_hp: std::collections::HashMap<usize, i64>,
     /// 隊伍和怪物上一次在哪一格（走上沼澤才中毒）。
     trod: std::collections::HashMap<usize, (u16, u16)>,
     /// 照明術剩下的遊戲分鐘。
@@ -846,6 +848,7 @@ impl GameView {
             ambient_wait: 0,
             ambient_source: 0,
             ailments: Default::default(),
+            slime_hp: Default::default(),
             trod: Default::default(),
             light: 0,
             ambient: false,
@@ -1142,6 +1145,7 @@ impl GameView {
             self.blast_tick(cx);
             self.fields_tick(cx);
             self.status_tick(cx);
+            self.split_slimes();
             self.check_avatar_death();
         }
         self.mend_party();
@@ -4626,6 +4630,7 @@ impl GameView {
         self.bash = None;
         self.broken.clear();
         self.ailments.clear();
+        self.slime_hp.clear();
         self.trod.clear();
         self.strode.clear();
         self.ending = None;

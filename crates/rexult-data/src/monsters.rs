@@ -28,6 +28,8 @@ pub struct MonsterInfo {
     pub immune: u8,
     pub vulnerable: u8,
     pub cant_die: bool,
+    /// 挨打有一半機會分裂（史萊姆）。
+    pub splits: bool,
     /// 打倒牠的基本經驗值（Exult `Monster_info::get_base_xp_value`）。
     pub base_xp: u8,
 }
@@ -155,6 +157,7 @@ pub fn read_monsters(game: &GameDir) -> Result<HashMap<u16, MonsterInfo>> {
                 immune: b[9],
                 vulnerable: b[8],
                 cant_die: b[4] & 2 != 0,
+                splits: b[4] & 1 != 0,
                 base_xp: base_xp(b),
             },
         );

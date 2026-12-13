@@ -103,6 +103,45 @@ impl GameView {
         self.dirty = true;
     }
 
+    /// 史萊姆掉血時有一半機會分出一隻（Exult `Actor::reduce_health`）。任何傷害來源都算；
+    /// 原版「打中弱點不分裂」沒做。
+    pub(super) fn split_slimes(&mut self) {
+        let Ok(l) = &self.data else { return };
+        let mut hurt = Vec::new();
+        for (i, n) in l.map.npcs.iter().enumerate() {
+            if !n.monster || n.unused || !l.monsters.get(&n.shape).is_some_and(|m| m.splits) {
+                continue;
+            }
+            let hp = n.props[3];
+            if self.slime_hp.insert(i, hp).is_some_and(|old| hp < old) && hp > 0 {
+                hurt.push(i);
+            }
+        }
+        for i in hurt {
+            if self.rand(2) != 0 {
+                continue;
+            }
+            let Ok(l) = &self.data else { return };
+            let Some(n) = l.map.npcs.get(i) else { continue };
+            // 和怪物蛋一樣的上限。
+            if l.map.npcs.iter().filter(|n| n.monster && !n.unused).count() >= 100 {
+                return;
+            }
+            let (shape, frame, props, alignment, schedule) = (n.shape, n.frame, n.props, n.alignment, n.schedule_type);
+            let Some(spot) = self.free_spot((n.cur.0 as i32, n.cur.1 as i32), n.tz as i32, 3) else { continue };
+            let Ok(l) = &mut self.data else { return };
+            let info = l.monsters.get(&shape).copied().unwrap_or_default();
+            let name = l.names.get(shape as usize).map(|n| display_name(n, 1)).unwrap_or_default();
+            let copy = l.map.spawn_monster(name, shape, frame, spot, alignment, &info);
+            if let Some(c) = l.map.npcs.get_mut(copy) {
+                (c.props, c.schedule_type, c.action) = (props, schedule, Some(schedule));
+            }
+            self.slime_hp.insert(copy, props[3]);
+            l.map.sync_npc_objects();
+            self.dirty = true;
+        }
+    }
+
     /// 自己施放的隱形會消退（60～80 秒）；瞬移的冷卻時間往下數。
     /// 劇情設定成隱形的 NPC 沒有計時，維持隱形。
     pub(super) fn wear_off(&mut self) {
