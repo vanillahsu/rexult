@@ -101,7 +101,7 @@ impl GameView {
     }
 
     /// 讓 `npc` 喊 `range` 裡的一句。
-    fn shout(&mut self, npc: usize, (first, last): (usize, usize)) {
+    pub(super) fn shout(&mut self, npc: usize, (first, last): (usize, usize)) {
         let i = first + self.rand((last - first + 1) as u32) as usize;
         let Ok(l) = &self.data else { return };
         let text = self.name_override.get(&(0x400 + i)).or_else(|| l.messages.get(i)).map(|t| t.trim_matches(['@', ' ']).to_string()).unwrap_or_default();

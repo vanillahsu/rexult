@@ -218,6 +218,7 @@ mod ending;
 mod explosion;
 mod fade;
 mod guards;
+mod hunger;
 mod monsters;
 mod picture;
 mod sailing;
@@ -558,6 +559,7 @@ pub struct GameView {
     /// 路徑上開過、還沒關的門。
     opened_doors: Vec<doors::OpenedDoor>,
     theft: guards::Theft,
+    hunger: hunger::Hunger,
     /// 上一次有人呼救的時間。
     last_cry: Option<std::time::Instant>,
     /// 按住右鍵走路中（上一步有走成）。
@@ -834,6 +836,7 @@ impl GameView {
             wizard_eye: 0,
             opened_doors: Vec::new(),
             theft: Default::default(),
+            hunger: Default::default(),
             last_cry: None,
             striding: false,
             telekinesis: None,
@@ -1112,15 +1115,8 @@ impl GameView {
         if !self.avatar_down() {
             self.auto_fight(cx);
         }
-        // 法力每 8 個 tick 回 1 點，上限為「魔力」屬性。
-        if self.clock.is_multiple_of((MINUTES_PER_TICK * 8).max(1)) {
-            if let Ok(l) = &mut self.data {
-                if let Some(a) = l.map.npcs.first_mut() {
-                    if a.props[5] < a.props[6] {
-                        a.props[5] += 1;
-                    }
-                }
-            }
+        if self.dying.is_none() {
+            self.hunger_tick(cx);
         }
         let hidden = !self.is_si && self.frozen(cx);
         let Ok(l) = &mut self.data else { return };
