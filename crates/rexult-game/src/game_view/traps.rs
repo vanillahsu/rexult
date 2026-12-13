@@ -1,6 +1,7 @@
 //! 飛彈蛋（陷阱）：啟動後按間隔發射（Exult `Missile_launcher`）。
 
 use super::*;
+use rexult_data::combat;
 use rexult_data::{field, trap};
 
 /// 一座啟動中的陷阱：蛋的索引，以及離下一發還有幾個 tick。
@@ -75,7 +76,7 @@ impl GameView {
             let armor = match i {
                 0 => combat::armor_of(&l.armor, worn.iter().copied()),
                 _ if n.monster => n.props[6],
-                _ => combat::armor_of(&l.armor, n.items.iter().map(|it| it.shape)),
+                _ => combat::armor_of(&l.armor, combat::gear_shapes(n, &l.ready).into_iter()),
             };
             let lost = trap::strike(n, points, armor, &mut roll);
             if i == 0 && lost > 0 {
@@ -126,6 +127,9 @@ impl GameView {
             let lost = field::damage(kind, n.props[2], &mut roll);
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             n.props[3] -= lost;
+            if kind == field::Field::Fire && lost > 0 && combat::weak_to(n.monster.then(|| l.monsters.get(&n.shape)).flatten(), 1) {
+                self.seared.insert(i);
+            }
             // 火燒得醒睡著的人（Exult）。
             if kind == field::Field::Fire && n.props[3] > 0 && n.flags >> status::ASLEEP & 1 != 0 {
                 let num = n.num;

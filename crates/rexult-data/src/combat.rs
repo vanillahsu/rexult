@@ -142,6 +142,8 @@ pub struct Outcome {
     pub engaged: bool,
     /// 聖者這一輪受到的傷害（由呼叫端扣）。
     pub hurt: i64,
+    /// 這一輪被打中弱點的怪物。
+    pub seared: Vec<usize>,
     /// 射出的彈道（起點 x, y、終點 x, y）。
     pub bolts: Vec<(f32, f32, f32, f32)>,
     /// 這一輪可以使用特殊能力的敵方。
@@ -254,6 +256,20 @@ pub struct HitBonus {
 
 pub fn hit_bonus(flags: &HashMap<u16, u8>, used: impl IntoIterator<Item = Option<u16>>) -> HitBonus {
     used.into_iter().flatten().filter_map(|s| flags.get(&s)).fold(HitBonus::default(), |b, &f| HitBonus { add: b.add + if f & hit::LUCKY != 0 { 3 } else { 0 }, sure: b.sure || f & hit::SURE != 0 })
+}
+
+/// 身上算數的東西：隊友只算穿著的，其他人全算。
+pub fn gear_shapes(n: &Npc, ready: &HashMap<u16, u8>) -> Vec<u16> {
+    if n.follow {
+        readied(&n.items, ready).iter().filter(|i| !i.stowed).map(|i| i.shape).collect()
+    } else {
+        n.items.iter().map(|i| i.shape).collect()
+    }
+}
+
+/// 這種傷害是不是打中弱點（史萊姆打中弱點不分裂）。
+pub fn weak_to(info: Option<&MonsterInfo>, kind: u8) -> bool {
+    1u8.checked_shl(u32::from(kind)).is_some_and(|bit| info.is_some_and(|m| m.vulnerable & bit != 0))
 }
 
 /// 穿著的防具裡有沒有擋掉這種傷害的（Exult `Actor::apply_damage`：整下無效，附帶能力也不生效）。
@@ -486,8 +502,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             0 => avatar_armor,
             _ if victim.monster => victim.props[6],
             // 隊友只算穿著的；其他人身上的都算。
-            _ if victim.follow => armor_of(field.armor, readied(&victim.items, field.ready).iter().filter(|i| !i.stowed).map(|i| i.shape)),
-            _ => armor_of(field.armor, victim.items.iter().map(|i| i.shape)),
+            _ => armor_of(field.armor, gear_shapes(victim, field.ready).into_iter()),
         };
         let defence = defence_of(victim);
         let d = distance(pos, tpos);
@@ -571,8 +586,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let kind = [ammo, weapon].into_iter().flatten().find_map(|s| field.damage_types.get(&s)).copied().unwrap_or(0);
         if npcs.get(t).is_some_and(|v| match t {
             0 => warded(field.immunity, field.avatar_worn.iter().copied(), kind),
-            _ if v.follow => warded(field.immunity, readied(&v.items, field.ready).iter().filter(|i| !i.stowed).map(|i| i.shape), kind),
-            _ => warded(field.immunity, v.items.iter().map(|i| i.shape), kind),
+            _ => warded(field.immunity, gear_shapes(v, field.ready).into_iter(), kind),
         }) {
             continue;
         }
@@ -595,7 +609,11 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if t == 0 {
             out.hurt += damage;
         } else if let Some(v) = npcs.get_mut(t) {
-            let damage = resisted(v.monster.then(|| field.monsters.get(&v.shape)).flatten(), damage, kind);
+            let info = v.monster.then(|| field.monsters.get(&v.shape)).flatten();
+            if weak_to(info, kind) {
+                out.seared.push(t);
+            }
+            let damage = resisted(info, damage, kind);
             let before = v.props[3];
             v.props[3] -= damage;
             if v.is_dying() {
@@ -670,6 +688,19 @@ mod tests {
         assert_eq!(strike(HitBonus::default(), 10, 10, 30, 8, 0, &mut max), Some(18));
         assert_eq!(strike(HitBonus::default(), 10, 10, 3, 1, 40, &mut max), Some(0), "護甲擋掉全部");
         assert_eq!((ranged_bonus(3, 8), ranged_bonus(1, 8), ranged_bonus(2, 8)), (6, -2, 2));
+    }
+
+    #[test]
+    fn lucky_sure_and_warding_follow_exult() {
+        let flags = HashMap::from([(1u16, hit::LUCKY), (2, hit::LUCKY | hit::SURE)]);
+        assert_eq!(hit_bonus(&flags, [Some(1), Some(2)]), HitBonus { add: 6, sure: true });
+        assert_eq!(hit_bonus(&flags, [Some(9), None]), HitBonus::default());
+        // 必中不擲命中：最小的骰也算打到。
+        assert!(strike(HitBonus { add: 0, sure: true }, 1, 30, 10, 8, 0, &mut |_| 0).is_some());
+        let immunity = HashMap::from([(759u16, 1u8 << 4)]);
+        assert!(warded(&immunity, [759u16].into_iter(), 4));
+        assert!(!warded(&immunity, [759u16].into_iter(), 1));
+        assert!(!warded(&immunity, [638u16].into_iter(), 4));
     }
 
     #[test]

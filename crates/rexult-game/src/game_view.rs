@@ -557,6 +557,8 @@ pub struct GameView {
     ailments: std::collections::HashMap<usize, status::Ailment>,
     /// 會分裂的怪物上一輪的生命值。
     slime_hp: std::collections::HashMap<usize, i64>,
+    /// 剛被打中弱點、這次不分裂的怪物。
+    seared: std::collections::HashSet<usize>,
     errands: errands::Errands,
     /// 隊伍和怪物上一次在哪一格（走上沼澤才中毒）。
     trod: std::collections::HashMap<usize, (u16, u16)>,
@@ -859,6 +861,7 @@ impl GameView {
             ambient_source: 0,
             ailments: Default::default(),
             slime_hp: Default::default(),
+            seared: Default::default(),
             errands: Default::default(),
             trod: Default::default(),
             light: 0,
@@ -1851,11 +1854,7 @@ impl GameView {
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64
             + if d > 1 { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
-        let guard: Vec<u16> = if t.follow {
-            rexult_data::monsters::worn_slots(&t.items, &l.ready).iter().filter_map(|&(_, n)| t.items.get(n).map(|i| i.shape)).collect()
-        } else {
-            t.items.iter().map(|i| i.shape).collect()
-        };
+        let guard = combat::gear_shapes(t, &l.ready);
         let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, guard.iter().copied()) };
         let bonus = if d > 1 { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
         let mut rolls = dice.into_iter();
@@ -1874,8 +1873,13 @@ impl GameView {
         let info = t.monster.then(|| l.monsters.get(&t.shape)).flatten();
         let warded = combat::warded(&l.immunity, guard.iter().copied(), kind);
         let dmg = if harmless || warded { 0 } else { combat::resisted(info, dealt, kind) };
+        let weak = dmg > 0 && combat::weak_to(info, kind);
         let alive = t.props[3] > 0;
         t.props[3] -= dmg;
+        if weak {
+            // 怪物的編號就是索引。
+            self.seared.insert(t.num);
+        }
         let arms = combat::Arsenal { monsters: &l.monsters, weapons: &l.weapons, armor: &l.armor, powers: &l.powers, explosive: &l.explosives, shots: &l.shots };
         let earned = if alive && t.props[3] <= 0 { combat::kill_exp(t, &arms) } else { 0 };
         let mut dice = power_dice.into_iter();
@@ -1961,6 +1965,7 @@ impl GameView {
             self.bolts.extend(out.bolts.iter().map(|&(x, y, tx, ty)| (x, y, tx, ty, 0)));
             self.dirty = true;
         }
+        self.seared.extend(out.seared.iter().copied());
         if out.hurt > 0 {
             if let Some(a) = self.data.as_mut().ok().and_then(|l| l.map.npcs.first_mut()) {
                 a.props[3] -= out.hurt;
@@ -3016,7 +3021,8 @@ impl GameView {
             return;
         }
         let Ok(l) = &self.data else { return };
-        if l.infos.get(o.shape).class == 6 && !locked {
+        let scripted = uc && items::forces_usecode(if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate }, o.shape, o.quality);
+        if l.infos.get(o.shape).class == 6 && !locked && !scripted {
             if dist > 4 {
                 self.status = format!("{name}太遠了，走近一點").into();
             } else {
@@ -4087,6 +4093,7 @@ impl GameView {
                         && o.tz < self.lift_cutoff
                         && l.infos.get(o.shape).class == 6
                         && !self.locked(o.shape)
+                        && !items::forces_usecode(if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate }, o.shape, o.quality)
                         && l.renderer.object_hit(o, wx, wy)
                         && best.is_none_or(|b| o.tz >= b.0)
                     {
@@ -4697,6 +4704,7 @@ impl GameView {
         self.broken.clear();
         self.ailments.clear();
         self.slime_hp.clear();
+        self.seared.clear();
         self.errands = Default::default();
         self.trod.clear();
         self.strode.clear();

@@ -81,6 +81,12 @@ pub fn adopt_extras(tree: &mut [Item], flat: &[Flat], paths: &[Vec<usize>], pool
 
 pub const BOOK_SHAPE: u16 = 761;
 
+/// 雙擊要先跑 usecode、不直接開視窗的容器（Exult `shape_info.txt` 的 `frame_powers`：
+/// 蛇島 quality 249–255 的箱子）。
+pub fn forces_usecode(kind: GameKind, shape: u16, quality: u8) -> bool {
+    kind == GameKind::SerpentIsle && shape == 800 && quality >= 249
+}
+
 /// 上鎖的容器打不開、放不進東西（Exult `shape_info.txt` 的 `locked_containers`）：
 /// `locked chest`(522)、黑門的 `sealed box`(798)、蛇島的上鎖骨灰罈(914)。鑰匙的 usecode 會換掉 shape。
 pub fn is_locked(kind: GameKind, shape: u16) -> bool {

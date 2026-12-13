@@ -236,6 +236,10 @@ impl GameView {
     pub(super) fn call_guards(&mut self, witness: Option<usize>, theft: bool, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
         let Some((at, az)) = l.map.npcs.first().map(|a| (a.cur, a.tz)) else { return };
+        // 地城裡沒有人管（Exult `call_guards` 直接返回）。
+        if l.map.in_dungeon(if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate }, &l.infos, (at.0, at.1, az)) {
+            return;
+        }
         let shape = guard_shape(self.is_si, at);
         if let Some(w) = witness.or_else(|| self.find_witness().0) {
             let lines = match shape {

@@ -831,7 +831,11 @@ impl GameView {
     fn script_hit(&mut self, num: usize, hps: i64, kind: i64, cx: &mut Context<Self>) {
         let Ok(l) = &mut self.data else { return };
         let Some(n) = l.map.npcs.get_mut(num).filter(|n| !n.unused && n.shape != 0 && !n.is_dying()) else { return };
-        let hps = rexult_data::combat::resisted(l.monsters.get(&n.shape), hps, kind.clamp(0, 255) as u8);
+        let kind = kind.clamp(0, 255) as u8;
+        if hps > 0 && rexult_data::combat::weak_to(l.monsters.get(&n.shape), kind) {
+            self.seared.insert(num);
+        }
+        let hps = rexult_data::combat::resisted(l.monsters.get(&n.shape), hps, kind);
         // Exult 把生命值最低壓在 −50。
         n.props[3] = (n.props[3] - hps).max(-50);
         let (left, dying) = (n.props[3], n.is_dying());

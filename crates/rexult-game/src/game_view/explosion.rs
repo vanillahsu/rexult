@@ -100,12 +100,12 @@ impl GameView {
             let armor = match i {
                 0 => combat::armor_of(&l.armor, worn.iter().copied()),
                 _ if n.monster => n.props[6],
-                _ => combat::armor_of(&l.armor, n.items.iter().map(|it| it.shape)),
+                _ => combat::armor_of(&l.armor, combat::gear_shapes(n, &l.ready).into_iter()),
             };
             let kind = u8::try_from(damage_type).unwrap_or(0);
             let warded = match i {
                 0 => combat::warded(&l.immunity, worn.iter().copied(), kind),
-                _ => combat::warded(&l.immunity, n.items.iter().map(|it| it.shape), kind),
+                _ => combat::warded(&l.immunity, combat::gear_shapes(n, &l.ready).into_iter(), kind),
             };
             if warded {
                 continue;
@@ -113,7 +113,11 @@ impl GameView {
             let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
             let lost = if harmless { 0 } else { combat::usecode_damage(strength, points, damage_type, armor, &mut roll) };
             afflicted.extend(combat::on_hit(powers, 16, n, &mut roll).into_iter().map(|f| (i, f)));
-            let lost = combat::resisted(n.monster.then(|| l.monsters.get(&n.shape)).flatten(), lost, kind);
+            let info = n.monster.then(|| l.monsters.get(&n.shape)).flatten();
+            if lost > 0 && combat::weak_to(info, kind) {
+                self.seared.insert(i);
+            }
+            let lost = combat::resisted(info, lost, kind);
             n.props[3] -= lost;
             if i == 0 && lost > 0 {
                 hurt = Some((lost, n.props[3]));

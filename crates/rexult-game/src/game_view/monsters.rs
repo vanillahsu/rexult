@@ -103,8 +103,8 @@ impl GameView {
         self.dirty = true;
     }
 
-    /// 史萊姆掉血時有一半機會分出一隻（Exult `Actor::reduce_health`）。任何傷害來源都算；
-    /// 原版「打中弱點不分裂」沒做。
+    /// 史萊姆掉血時有一半機會分出一隻（Exult `Actor::reduce_health`）。打中弱點（黑門與蛇島的史萊姆是火）不分裂。
+    /// 例外：usecode 的 `apply_damage` 看不出傷害種類，仍可能分裂。
     pub(super) fn split_slimes(&mut self) {
         let Ok(l) = &self.data else { return };
         let mut hurt = Vec::new();
@@ -113,10 +113,11 @@ impl GameView {
                 continue;
             }
             let hp = n.props[3];
-            if self.slime_hp.insert(i, hp).is_some_and(|old| hp < old) && hp > 0 {
+            if self.slime_hp.insert(i, hp).is_some_and(|old| hp < old) && hp > 0 && !self.seared.contains(&i) {
                 hurt.push(i);
             }
         }
+        self.seared.clear();
         for i in hurt {
             if self.rand(2) != 0 {
                 continue;
