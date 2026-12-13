@@ -14,7 +14,7 @@ pub struct MonsterInfo {
     /// 0 中立 1 善良 2 邪惡 3 混沌。
     pub alignment: u8,
     pub armor: u8,
-    /// bit：0 飛 1 游泳 2 走 3 幽體 4 開始隱形。
+    /// bit：0 飛 1 游泳 2 走 3 幽體 4 不留屍體 6 開始隱形 7 看得見隱形。
     pub flags: u8,
     /// `EQUIP.DAT` 的第幾筆（1 起算；0 = 不配裝）。
     pub equip: u8,
@@ -22,6 +22,14 @@ pub struct MonsterInfo {
     pub sfx: Option<u16>,
     /// 免疫的物件旗標（睡著 1、麻痺 7、中毒 8 的位元）。
     pub immune_flags: u32,
+    /// 徒手打得到的距離。
+    pub reach: u8,
+    /// 免疫與弱點的傷害種類（位元）。
+    pub immune: u8,
+    pub vulnerable: u8,
+    pub cant_die: bool,
+    /// 打倒牠的基本經驗值（Exult `Monster_info::get_base_xp_value`）。
+    pub base_xp: u8,
 }
 
 /// 怪物的特殊能力。原版寫死在程式裡，Exult 放在 `shape_info.txt` 的 `actor_flags`。
@@ -143,8 +151,40 @@ pub fn read_monsters(game: &GameDir) -> Result<HashMap<u16, MonsterInfo>> {
                 immune_flags: u32::from(b[0] & 1 != 0 || b[4] & 4 != 0) << crate::combat::ASLEEP
                     | u32::from(b[1] & 2 != 0 || b[4] & 4 != 0) << crate::combat::PARALYZED
                     | u32::from(b[2] & 1 != 0) << crate::combat::POISONED,
+                reach: b[6] & 15,
+                immune: b[9],
+                vulnerable: b[8],
+                cant_die: b[4] & 2 != 0,
+                base_xp: base_xp(b),
             },
         );
+    }
+    Ok(out)
+}
+
+/// `b` 是 `MONSTERS.DAT` 一筆扣掉 shape 之後的內容。
+fn base_xp(b: &[u8]) -> u8 {
+    let bit = |byte: usize, mask: u8| u32::from(b.get(byte).is_some_and(|v| v & mask != 0));
+    let get = |byte: usize| b.get(byte).copied().unwrap_or(0);
+    let armor = u32::from(get(4) >> 4);
+    let weapon = u32::from(get(6) >> 4);
+    let reach = get(6) & 15;
+    let flags = get(7);
+    let resists = bit(0, 1) + bit(0, 2) + bit(1, 1) + bit(1, 2) + bit(2, 1) + bit(2, 2) + bit(4, 8) + 8 * bit(4, 4);
+    let moves = u32::from(flags & 1) + u32::from(flags >> 1 & 1) + 2 * u32::from(flags >> 3 & 1) + 2 * u32::from(flags >> 5 & 1) + 8 * u32::from(flags >> 6 & 1) + 2 * u32::from(flags >> 7 & 1);
+    let reaching = u32::from(reach > 3) + u32::from(reach > 5);
+    (armor + weapon + resists + moves + 2 * bit(4, 1) + reaching).min(255) as u8
+}
+
+/// `WEAPONS.DAT` 與 `AMMO.DAT`：shape → 傷害種類（一般的不列）。
+pub fn read_damage_types(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    let mut out = HashMap::new();
+    for (file, size, at) in [("WEAPONS.DAT", 21, 7), ("AMMO.DAT", 13, 9)] {
+        for (shape, kind) in read_table(game, file, size, at)? {
+            if kind >> 4 != 0 {
+                out.insert(shape, kind >> 4);
+            }
+        }
     }
     Ok(out)
 }

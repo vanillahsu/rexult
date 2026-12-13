@@ -2647,9 +2647,18 @@ impl Vm {
             "set_npc_prop" => {
                 if let Some(n) = self.npc_of(&p(0)) {
                     let i = p(1).int() as usize;
-                    if let Some(slot) = self.npcs[n].props.get_mut(i) {
-                        *slot += p(2).int();
+                    let mut delta = p(2).int();
+                    if i == 8 {
+                        // Exult：經驗值給一半；銀種子的獎勵在原始資料裡是溢位的負數。
+                        if delta < 0 {
+                            delta = if delta >= i64::from(i16::MIN) { i64::from(delta as u16) } else { 0 };
+                        }
+                        delta /= 2;
                     }
+                    if let Some(&old) = self.npcs[n].props.get(i) {
+                        crate::combat::set_prop(&mut self.npcs[n].props, i, old + delta);
+                    }
+                    return Value::Int(1);
                 }
                 Value::Undef
             }

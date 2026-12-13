@@ -3,7 +3,7 @@
 //!
 //! 隊友生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
 
-use crate::monsters::{power, Explosive};
+use crate::monsters::{power, Explosive, MonsterInfo};
 use crate::monsters::{ranged_attack, WeaponShot};
 use crate::state::Npc;
 use crate::walk::Collision;
@@ -33,6 +33,97 @@ pub struct Field<'a> {
     pub explosive: &'a HashMap<u16, Explosive>,
     /// 戰鬥模式：隊友會出手。
     pub party_fights: bool,
+    /// 怪物資料（依外形）：免疫、弱點、攻擊距離、經驗值。
+    pub monsters: &'a HashMap<u16, MonsterInfo>,
+    /// 非一般的傷害種類（[`crate::monsters::read_damage_types`]）。
+    pub damage_types: &'a HashMap<u16, u8>,
+}
+
+impl<'a> Field<'a> {
+    pub fn arsenal(&self) -> Arsenal<'a> {
+        Arsenal { monsters: self.monsters, weapons: self.weapons, armor: self.armor, powers: self.powers, explosive: self.explosive, shots: self.shots }
+    }
+}
+
+/// 算經驗值要看的資料。
+#[derive(Clone, Copy)]
+pub struct Arsenal<'a> {
+    pub monsters: &'a HashMap<u16, MonsterInfo>,
+    pub weapons: &'a HashMap<u16, u8>,
+    pub armor: &'a HashMap<u16, u8>,
+    pub powers: &'a HashMap<u16, u8>,
+    pub explosive: &'a HashMap<u16, Explosive>,
+    pub shots: &'a HashMap<u16, WeaponShot>,
+}
+
+/// 經驗等級（Exult `Actor::get_level`）。
+pub fn level_of(exp: i64) -> i64 {
+    1 + i64::from((exp / 50).max(1).ilog2())
+}
+
+/// 改一項屬性，照 Exult `Actor::set_property` 的上下限；經驗值升級時給訓練點。
+pub fn set_prop(props: &mut [i64; 10], prop: usize, value: i64) {
+    let value = match prop {
+        4 | 6 => value.min(30),
+        8 => value.min(999_999),
+        9 => value.clamp(0, 31),
+        _ => value,
+    };
+    let before = level_of(props[8]);
+    let Some(slot) = props.get_mut(prop) else { return };
+    *slot = value;
+    let levels = level_of(props[8]) - before;
+    if prop == 8 && levels > 0 {
+        props[7] = (props[7] + 3 * levels).min(255);
+    }
+}
+
+pub fn gain_exp(n: &mut Npc, amount: i64) {
+    if amount > 0 {
+        let total = n.props[8] + amount;
+        set_prop(&mut n.props, 8, total);
+    }
+}
+
+/// 打倒 `victim` 得到的經驗值（Exult `Actor::reduce_health`）。打死睡著的沒有。
+pub fn kill_exp(victim: &Npc, arms: &Arsenal) -> i64 {
+    if victim.flags >> ASLEEP & 1 != 0 {
+        return 0;
+    }
+    let p = &victim.props;
+    let mut exp = p[0] + p[4] + (p[1] + 1) / 3 + p[2] / 5;
+    let info = victim.monster.then(|| arms.monsters.get(&victim.shape)).flatten();
+    let (immune, vulnerable) = info.map_or((0, 0), |m| (m.immune, m.vulnerable));
+    exp += info.map_or(0, |m| i64::from(m.base_xp));
+    for item in &victim.items {
+        let s = item.shape;
+        exp += arms.armor.get(&s).map_or(0, |&a| i64::from(a));
+        let Some(&damage) = arms.weapons.get(&s) else { continue };
+        exp += i64::from(damage) + 2 * i64::from(arms.powers.get(&s).map_or(0, |p| p.count_ones()));
+        exp += i64::from(arms.explosive.contains_key(&s));
+        exp += arms.shots.get(&s).map_or(0, |w| match w.uses {
+            0 => i64::from(w.range > 3) + i64::from(w.range > 5),
+            1 => p[4] / 5,
+            2 => p[4] / 3,
+            3 => i64::from(w.range) / 2,
+            _ => 0,
+        });
+    }
+    exp += i64::from(immune.count_ones()) - i64::from((vulnerable & !immune).count_ones());
+    (exp / 2).max(0)
+}
+
+/// 怪物的免疫和弱點：回傳實際扣的生命。
+pub fn resisted(info: Option<&MonsterInfo>, damage: i64, kind: u8) -> i64 {
+    let Some(m) = info else { return damage };
+    let bit = 1u8.checked_shl(u32::from(kind)).unwrap_or(0);
+    if m.cant_die || m.immune & bit != 0 {
+        0
+    } else if m.vulnerable & bit != 0 {
+        damage * 2
+    } else {
+        damage
+    }
 }
 
 #[derive(Debug, Default)]
@@ -102,6 +193,15 @@ pub fn ranged_bonus(uses: u8, distance: i32) -> i64 {
 /// 守方的防禦值：戰鬥值，有保護狀態的加 3。
 pub fn defence_of(n: &Npc) -> i64 {
     n.props[4] + if n.flags >> PROTECTION & 1 != 0 { 3 } else { 0 }
+}
+
+/// 睡著或麻痺的人，護甲擋掉了也還是會受傷（Exult `Actor::apply_damage`）。
+pub fn through_guard(dealt: i64, victim: &Npc, strength: i64, roll: &mut dyn FnMut(u32) -> u32) -> i64 {
+    let helpless = victim.flags & (1 << ASLEEP | 1 << PARALYZED) != 0;
+    if dealt > 0 || !helpless || strength / 3 < 1 {
+        return dealt;
+    }
+    1 + i64::from(roll((strength / 3).min(1000) as u32))
 }
 
 /// 出一次手：先擲命中（`try_to_hit`），中了再算傷害（`apply_damage`，可能被護甲全擋掉）。
@@ -212,6 +312,11 @@ pub fn usecode_damage(strength: i64, weapon: i64, kind: i64, armor: i64, roll: &
     damage.max(0)
 }
 
+fn info_reach(field: &Field, n: &Npc, weapon: Option<u16>) -> i32 {
+    let unarmed = n.monster && weapon.is_none();
+    unarmed.then(|| field.monsters.get(&n.shape)).flatten().map_or(1, |m| i32::from(m.reach).max(1))
+}
+
 /// 每 250ms 一輪。`npcs[0]` 是聖者；`avatar_armor` 是聖者穿戴的防禦值；`roll(n)` 回傳 `0..n`。
 pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Outcome {
     let mut out = Outcome::default();
@@ -277,7 +382,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         n.picked = Some(t);
         out.engaged |= foe || forced.is_some();
         // 重傷的怪物逃跑：挑一個離聖者最遠的相鄰可走格。隊友選了逃跑、或只剩一口氣（死戰除外）就躲開對手。
-        let wounded = foe && n.monster && n.props[3] * 4 < n.props[0] && n.props[0] > 4;
+        let info = n.monster.then(|| field.monsters.get(&n.shape)).flatten();
+        let wounded = foe && n.monster && n.props[3] < 3 && n.props[0] > 4 && !info.is_some_and(|m| m.cant_die);
         let timid = n.follow && (n.attack_mode == mode::FLEE || n.attack_mode != mode::BERSERK && n.props[3] < 3);
         if timid {
             out.busy.push(i);
@@ -337,7 +443,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let power_of = |s: Option<u16>| s.and_then(|s| field.powers.get(&s)).copied().unwrap_or(0);
         // 沒有武器的至少算 1 點（Exult）。
         let points = |s: Option<u16>| s.and_then(|s| field.weapons.get(&s)).map_or(1, |&w| i64::from(w));
-        if d <= 1 && (tz as i32 - z as i32).abs() <= 3 {
+        // 徒手的怪物有的手很長。
+        let reach = info_reach(field, n, weapon_shape);
+        if d <= reach && (tz as i32 - z as i32).abs() <= 3 {
             n.path.clear();
             n.path_goal = None;
             if n.swing == 0 {
@@ -386,6 +494,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             continue;
         }
         let Some(powers) = hit else { continue };
+        if let Some(v) = npcs.get(t) {
+            damage = through_guard(damage, v, strength, roll);
+        }
         if powers & power::NO_DAMAGE != 0 {
             damage = 0;
         } else if damage == 0 {
@@ -402,12 +513,18 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if t == 0 {
             out.hurt += damage;
         } else if let Some(v) = npcs.get_mut(t) {
+            let kind = [ammo, weapon].into_iter().flatten().find_map(|s| field.damage_types.get(&s)).copied().unwrap_or(0);
+            let damage = resisted(v.monster.then(|| field.monsters.get(&v.shape)).flatten(), damage, kind);
             let before = v.props[3];
             v.props[3] -= damage;
             if v.is_dying() {
                 v.flags |= DEAD;
                 v.unused = true;
                 out.fallen.push(t);
+                let earned = kill_exp(v, &field.arsenal());
+                if let Some(a) = npcs.get_mut(i) {
+                    gain_exp(a, earned);
+                }
             } else if v.follow && before > 0 && v.props[3] <= 0 {
                 out.downed.push(t);
             }
@@ -427,6 +544,23 @@ mod tests {
         assert!(roll(29, 0, 100), "最大的骰一定贏");
         assert!(roll(16, 16, 18));
         assert!(!roll(15, 16, 18));
+    }
+
+    #[test]
+    fn experience_grants_training() {
+        let mut p = [0i64; 10];
+        set_prop(&mut p, 8, 99);
+        assert_eq!((level_of(p[8]), p[7]), (1, 0));
+        set_prop(&mut p, 8, 450);
+        assert_eq!((level_of(p[8]), p[7]), (4, 9));
+        set_prop(&mut p, 4, 40);
+        assert_eq!(p[4], 30);
+    }
+
+    #[test]
+    fn monsters_resist_damage() {
+        let m = MonsterInfo { immune: 1 << 1, vulnerable: 1 << 2, ..Default::default() };
+        assert_eq!((resisted(Some(&m), 5, 1), resisted(Some(&m), 5, 2), resisted(Some(&m), 5, 0), resisted(None, 5, 1)), (0, 10, 5, 5));
     }
 
     #[test]
@@ -485,6 +619,8 @@ mod affliction_tests {
             armor: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
@@ -518,6 +654,8 @@ mod affliction_tests {
             armor: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
@@ -551,6 +689,8 @@ mod affliction_tests {
             armor: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
@@ -585,6 +725,8 @@ mod affliction_tests {
             armor: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
             powers: &powers,
             explosive: &explosive,
             party_fights: false,
@@ -647,6 +789,8 @@ mod mode_tests {
             armor: &armor,
             ammo_family: &family,
             ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
             powers: &powers,
             explosive: &Default::default(),
             party_fights: true,

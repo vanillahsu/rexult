@@ -59,11 +59,6 @@ fn fix_open(open: &mut Vec<OpenCont>, r: &ContRef, n: usize) {
     });
 }
 
-/// 經驗值換算的等級（Exult 的 `get_level`）。
-fn level_of(exp: i64) -> i64 {
-    1 + ((exp.max(1) / 50).max(1) as f64).log2().floor() as i64
-}
-
 /// usecode 看得到的周圍物件：世界位置與交給 VM 的快照（兩者索引相同）。
 type SnapshotMap = Vec<(usize, usize, rexult_data::map::ObjKind)>;
 
@@ -259,6 +254,7 @@ pub(crate) struct Loaded {
     weapon_sfx: std::collections::HashMap<u16, u16>,
     ammo_family: std::collections::HashMap<u16, u16>,
     ammo_damage: std::collections::HashMap<u16, u8>,
+    damage_types: std::collections::HashMap<u16, u8>,
     powers: std::collections::HashMap<u16, u8>,
     explosives: std::collections::HashMap<u16, rexult_data::monsters::Explosive>,
     equip: Vec<Vec<rexult_data::monsters::Gear>>,
@@ -699,6 +695,7 @@ impl GameView {
             let explosives = rexult_data::monsters::read_explosives(game).unwrap_or_default();
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
             let ammo_damage = rexult_data::monsters::read_ammo_damage(game).unwrap_or_default();
+            let damage_types = rexult_data::monsters::read_damage_types(game).unwrap_or_default();
             let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
             let shared_infos = Arc::new(infos.clone());
@@ -727,6 +724,7 @@ impl GameView {
                 weapon_sfx,
                 ammo_family,
                 ammo_damage,
+                damage_types,
                 powers,
                 explosives,
                 equip,
@@ -1815,16 +1813,30 @@ impl GameView {
         };
         let powers = [wielded, ammo].into_iter().flatten().filter_map(|s| l.powers.get(&s)).fold(0, |a, &b| a | b);
         let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
-        let dmg = if harmless { 0 } else { dealt };
+        let mut spare = power_dice[5];
+        let dealt = combat::through_guard(dealt, t, str_, &mut |n| std::mem::take(&mut spare) % n.max(1));
+        let kind = [ammo.filter(|_| d > 1), wielded].into_iter().flatten().find_map(|s| l.damage_types.get(&s)).copied().unwrap_or(0);
+        let info = t.monster.then(|| l.monsters.get(&t.shape)).flatten();
+        let dmg = if harmless { 0 } else { combat::resisted(info, dealt, kind) };
+        let alive = t.props[3] > 0;
         t.props[3] -= dmg;
+        let arms = combat::Arsenal { monsters: &l.monsters, weapons: &l.weapons, armor: &l.armor, powers: &l.powers, explosive: &l.explosives, shots: &l.shots };
+        let earned = if alive && t.props[3] <= 0 { combat::kill_exp(t, &arms) } else { 0 };
         let mut dice = power_dice.into_iter();
         // 護甲全擋掉的那一下，武器的附帶能力也不生效。
         let flags = if dmg > 0 || harmless { combat::on_hit(powers, intelligence, t, &mut |_| dice.next().unwrap_or(0)) } else { Vec::new() };
         let index = t.num;
         let name = t.name.clone();
         self.status = format!("打中{name}，傷害 {dmg}（剩 {}）", t.props[3].max(0)).into();
+        let left = t.props[3];
+        if earned > 0 {
+            if let Some(a) = l.map.npcs.first_mut() {
+                combat::gain_exp(a, earned);
+                self.status = format!("打倒{name}，得到 {earned} 經驗值").into();
+            }
+        }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
-        if t.props[3] <= 0 {
+        if left <= 0 {
             self.provoke(num, cx);
             self.bury(num, cx);
         } else {
@@ -1859,6 +1871,8 @@ impl GameView {
             powers: &l.powers,
             explosive: &l.explosives,
             party_fights: self.combat,
+            monsters: &l.monsters,
+            damage_types: &l.damage_types,
         };
         let prot = combat::armor_of(&l.armor, worn.into_iter());
         let out = combat::tick(&mut l.map.npcs, &field, prot, &mut |n| {
@@ -2325,7 +2339,7 @@ impl GameView {
                         let l = self.data.as_ref().ok();
                         let a = l.and_then(|l| l.map.npcs.first());
                         let p = a.map_or([0i64; 10], |a| a.props);
-                        let lvl = level_of(p[8]);
+                        let lvl = combat::level_of(p[8]);
                         (a.map_or(String::new(), |a| a.name.clone()), p, lvl)
                     };
                     let vals = [p[0], p[1], p[2], p[4], p[6], p[3], p[5], p[8], lvl, p[7]];
@@ -3242,7 +3256,7 @@ impl GameView {
         let need = if spells::reagent_ring(kind, ring) { Vec::new() } else { spells::reagents(kind, spell) };
         let Ok(l) = &self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
-        let (mana, level) = (a.props[5], level_of(a.props[8]));
+        let (mana, level) = (a.props[5], combat::level_of(a.props[8]));
         let (x, y, z) = (a.cur.0, a.cur.1, a.tz);
         let missing = spells::missing(&self.inventory, &need);
         let problem = if !contains_shape(&self.inventory, 761) {

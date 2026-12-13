@@ -105,6 +105,8 @@ impl GameView {
             let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
             let lost = if harmless { 0 } else { combat::usecode_damage(strength, points, damage_type, armor, &mut roll) };
             afflicted.extend(combat::on_hit(powers, 16, n, &mut roll).into_iter().map(|f| (i, f)));
+            let kind = u8::try_from(damage_type).unwrap_or(0);
+            let lost = combat::resisted(n.monster.then(|| l.monsters.get(&n.shape)).flatten(), lost, kind);
             n.props[3] -= lost;
             if i == 0 && lost > 0 {
                 hurt = Some((lost, n.props[3]));
