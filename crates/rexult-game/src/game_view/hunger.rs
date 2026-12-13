@@ -1,7 +1,6 @@
 //! 飢餓與自然恢復（Exult `Game_clock::handle_event`、`Actor::use_food`、`mend_wounds`）。
 //!
-//! Exult 的一分鐘遊戲時間是 5 秒；這裡的時鐘走得快得多，所以照實際秒數算，
-//! 免得隊伍每分半就喊餓。
+//! Exult 的一分鐘遊戲時間是 5 秒，一小時就是 300 秒。
 
 use super::GameView;
 use gpui_kit::Context;

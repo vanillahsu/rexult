@@ -39,8 +39,8 @@ fn follow_reshaped(worn: &mut [(u8, u16)], old: &[Item], new: &[Item]) {
     }
 }
 
-/// 每個計時點（250ms）前進的遊戲分鐘數：一個 3 小時時段約 45 秒。
-const MINUTES_PER_TICK: u32 = 1;
+/// 幾個計時點（250ms）算一個遊戲分鐘：照 Exult 是 5 秒，一天約 2 小時。
+const TICKS_PER_MINUTE: u32 = 20;
 /// 與 NPC 對話的最遠距離（tile）。
 const TALK_RANGE: i32 = 3;
 /// 清單 `r` 的第 `n` 件被拿走後，調整開著的袋子視窗。
@@ -427,6 +427,8 @@ pub struct GameView {
     image: Option<Arc<RenderImage>>,
     /// 遊戲時鐘（分鐘，0..1440）；從早上 9 點開始。
     clock: u32,
+    /// 世界跑了幾個計時點。
+    ticks: u32,
     /// 第幾天（從開始遊戲算）。
     day: u32,
     slot: u8,
@@ -758,6 +760,7 @@ impl GameView {
             focus: cx.focus_handle(),
             image: None,
             clock: 9 * 60,
+            ticks: 0,
             day: 0,
             slot: 3,
             talk,
@@ -1025,16 +1028,18 @@ impl GameView {
         if self.fade.watch(story) {
             cx.notify();
         }
-        self.advance_clock(MINUTES_PER_TICK, cx);
+        self.ticks = self.ticks.wrapping_add(1);
+        let minute = u32::from(self.ticks.is_multiple_of(TICKS_PER_MINUTE));
+        self.advance_clock(minute, cx);
         if self.wizard_eye > 0 {
             self.wizard_eye -= 1;
             if self.wizard_eye == 0 {
                 self.end_wizard_eye(cx);
             }
         }
-        self.light = self.light.saturating_sub(MINUTES_PER_TICK);
+        self.light = self.light.saturating_sub(minute);
         if self.weather.0 != 0 {
-            self.weather.1 = self.weather.1.saturating_sub(MINUTES_PER_TICK);
+            self.weather.1 = self.weather.1.saturating_sub(minute);
             if self.weather.1 == 0 {
                 self.weather.0 = 0;
             }
@@ -1945,7 +1950,7 @@ impl GameView {
 
     /// 昏迷的隊友慢慢恢復（Exult：每 30 秒 1/6 機率回 1 點）。
     fn mend_party(&mut self) {
-        if !self.clock.is_multiple_of(MINUTES_PER_TICK * 120) {
+        if !self.ticks.is_multiple_of(120) {
             return;
         }
         let downed: Vec<usize> = match &self.data {
