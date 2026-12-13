@@ -79,6 +79,8 @@ pub struct ShapeInfo {
     pub door: bool,
     /// 半透明（光暈、玻璃）：高位調色盤值要和底下的顏色混合。
     pub translucent: bool,
+    /// TFA：影格會輪播（目前只用來決定環境音的節奏）。
+    pub animated: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -93,6 +95,7 @@ impl ShapeInfos {
                     xtiles: 1 + (t[2] & 7),
                     ytiles: 1 + ((t[2] >> 3) & 7),
                     height: t[0] >> 5,
+                    animated: t[0] & 4 != 0,
                     occludes: false,
                     class: t[1] & 15,
                     solid: t[0] & 8 != 0,
@@ -101,7 +104,7 @@ impl ShapeInfos {
                     barge_part: t[1] & 64 != 0,
                     translucent: t[2] & 0x80 != 0,
                 },
-                None => ShapeInfo { xtiles: 1, ytiles: 1, height: 0, occludes: false, class: 0, solid: false, water: false, door: false, translucent: false, barge_part: false },
+                None => ShapeInfo { xtiles: 1, ytiles: 1, height: 0, occludes: false, class: 0, solid: false, water: false, door: false, translucent: false, barge_part: false, animated: false },
             })
             .collect();
         if let Ok(p) = game.file("OCCLUDE.DAT") {
@@ -130,6 +133,7 @@ impl ShapeInfos {
             door: false,
             translucent: false,
             barge_part: false,
+            animated: false,
         })
     }
 

@@ -2037,6 +2037,8 @@ pub enum EggEvent {
     Monster { data: (u16, u16, u16), x: u16, y: u16, z: u8 },
     /// 點唱機蛋：播放曲號 `track`。
     Music(u8),
+    /// 音效蛋：播一次第幾號音效（只有蛇島地圖有）。
+    Sfx(u8),
     /// 天氣蛋：種類（1 雪 2 雨 …）與持續分鐘數。
     Weather(u8, u8),
     /// 飛彈蛋（陷阱）開始運作；值是它在 `eggs` 的索引。
@@ -2171,6 +2173,7 @@ impl WorldMap {
         match g.kind {
             1 => events.push(EggEvent::Monster { data: (g.data1, g.data2, g.data3), x: g.tx, y: g.ty, z: g.tz }),
             2 => events.push(EggEvent::Music((g.data1 & 0xff) as u8)),
+            3 => events.push(EggEvent::Sfx((g.data1 & 0xff) as u8)),
             6 => events.push(EggEvent::Missile(i)),
             4 => events.push(EggEvent::Voice { track: (g.data1 & 0xff) as u8, x: g.tx, y: g.ty, z: g.tz }),
             5 if g.data2 != 0 => events.push(EggEvent::Usecode { fun: g.data2, x: g.tx, y: g.ty, z: g.tz, shape: g.shape, frame: g.frame }),
@@ -2205,6 +2208,15 @@ mod egg_tests {
     fn egg(tx: u16, kind: u8, criteria: u8, data1: u16, data2: u16) -> Egg {
         let area = if criteria == 7 { (0, 0, -1, -1) } else { (tx as i32, 100, tx as i32, 100) };
         Egg { tx, ty: 100, tz: 0, shape: 275, frame: 0, kind, criteria, distance: 0, prob: 100, nocturnal: false, once: true, hatched: false, auto_reset: false, data1, data2, data3: 0, area }
+    }
+
+    #[test]
+    fn sound_eggs_report_their_effect() {
+        // 條件 0：靠近就觸發。
+        let mut map = WorldMap { eggs: vec![egg(100, 3, 0, 0x0028, 0)], ..Default::default() };
+        let mut events = Vec::new();
+        map.hatch(0, &mut events, &mut || 0);
+        assert_eq!(events, vec![EggEvent::Sfx(40)]);
     }
 
     #[test]

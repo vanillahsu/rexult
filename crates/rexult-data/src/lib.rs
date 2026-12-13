@@ -12,6 +12,7 @@
 //! - [`patch`]：把譯文寫成 Exult 可載入的 `patch/usecode`、`patch/text.flx`
 //! - [`translation`]：翻譯檔（原文 → 繁體中文）與控制碼驗證
 
+pub mod ambient;
 pub mod barge;
 pub mod bodies;
 pub mod book;

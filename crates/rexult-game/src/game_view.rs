@@ -176,6 +176,7 @@ fn direction(dx: f32, dy: f32) -> usize {
     }
 }
 
+mod ambient;
 mod autofight;
 mod death;
 mod doors;
@@ -487,6 +488,12 @@ pub struct GameView {
     scorched: std::collections::HashSet<usize>,
     /// 等著爆炸的火藥桶。
     blasts: Vec<explosion::Blast>,
+    /// 環境音輪到第幾次（依序播放的用）。
+    ambient_turn: u32,
+    /// 下一次環境音還要等幾個 tick。
+    ambient_wait: u8,
+    /// 目前聲源的音效（同種聲源之間走動不重播）。
+    ambient_source: u16,
     /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
     ailments: std::collections::HashMap<usize, status::Ailment>,
     /// 照明術剩下的遊戲分鐘。
@@ -756,6 +763,9 @@ impl GameView {
             static_dir: game.static_dir.clone(),
             scorched: Default::default(),
             blasts: Vec::new(),
+            ambient_turn: 0,
+            ambient_wait: 0,
+            ambient_source: 0,
             ailments: Default::default(),
             light: 0,
             ambient: false,
@@ -931,6 +941,7 @@ impl GameView {
         // 視窗沒在重畫（被遮住）時也要出聲。
         self.play_speech(cx);
         if self.ending.is_some() {
+            self.music.hush_ambient();
             self.step_ending(cx);
             return;
         }
@@ -1021,6 +1032,7 @@ impl GameView {
             }
         }
         self.wear_off();
+        self.ambient_tick();
         // 死亡流程中敵人不再追打（Exult 不打死者）。
         if self.dying.is_none() {
             self.foes_tick(cx);
@@ -1237,6 +1249,7 @@ impl GameView {
                 }
                 rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
                 rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
+                rexult_data::state::EggEvent::Sfx(n) => self.music.sfx(i64::from(n)),
                 rexult_data::state::EggEvent::Missile(egg) => missiles.push(egg),
                 rexult_data::state::EggEvent::Voice { track, x, y, z } => voices.push((track, (x, y, z))),
                 rexult_data::state::EggEvent::Weather(w, len) => {

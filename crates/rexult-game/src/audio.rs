@@ -7,6 +7,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const SPEECH_GAIN: f32 = 0.6;
+/// 環境音最大聲時的主音量（比其他音效小）。
+const AMBIENT_GAIN: f32 = 0.4;
 
 /// 播放中的語音：取樣與目前位置。
 struct Speaking {
@@ -98,6 +100,8 @@ pub struct Music {
     effects: Option<Effects>,
     /// 音效用另一顆合成器，不打斷音樂。和 Exult 一樣同時只有一個。
     effect_player: Arc<Mutex<synth::Player>>,
+    /// 環境音再用一顆，才不會和其他音效搶。
+    ambient_player: Arc<Mutex<synth::Player>>,
     /// 正在播的是出手聲（可以被下一個出手聲蓋掉）。
     swinging: bool,
     voice: Arc<Mutex<Option<Speaking>>>,
@@ -123,14 +127,32 @@ impl Music {
         let voice = Arc::new(Mutex::new(None));
         let effects = Effects::open(game_dir);
         let effect_player = Arc::new(Mutex::new(Effects::player(effects.as_ref())));
-        let (stream, status) = match Self::open_stream(player.clone(), effect_player.clone(), voice.clone()) {
+        let ambient_player = Arc::new(Mutex::new(Effects::player(effects.as_ref())));
+        let (stream, status) = match Self::open_stream(player.clone(), [effect_player.clone(), ambient_player.clone()], voice.clone()) {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("沒有音訊輸出：{e}")),
         };
-        Music { player, songs, timbres, score_timbres, library, score_library, speech, effects, effect_player, swinging: false, voice, _stream: stream, current: None, muted: false, status }
+        Music {
+            player,
+            songs,
+            timbres,
+            score_timbres,
+            library,
+            score_library,
+            speech,
+            effects,
+            effect_player,
+            ambient_player,
+            swinging: false,
+            voice,
+            _stream: stream,
+            current: None,
+            muted: false,
+            status,
+        }
     }
 
-    fn open_stream(player: Arc<Mutex<synth::Player>>, effects: Arc<Mutex<synth::Player>>, voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
+    fn open_stream(player: Arc<Mutex<synth::Player>>, effects: [Arc<Mutex<synth::Player>>; 2], voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
         let host = cpal::default_host();
         let dev = host.default_output_device().ok_or("找不到輸出裝置")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
@@ -152,9 +174,11 @@ impl Music {
                         } else {
                             chunk.iter_mut().for_each(|s| *s = 0);
                         }
-                        if let Ok(mut p) = effects.lock() {
-                            p.render(&mut over);
-                            chunk.iter_mut().zip(&over).for_each(|(s, &o)| *s = s.saturating_add(o));
+                        for effect in &effects {
+                            if let Ok(mut p) = effect.lock() {
+                                p.render(&mut over);
+                                chunk.iter_mut().zip(&over).for_each(|(s, &o)| *s = s.saturating_add(o));
+                            }
                         }
                         pending.extend(chunk.iter().map(|&s| s as f32 / 32768.0));
                     }
@@ -236,6 +260,32 @@ impl Music {
         self.swinging = false;
         if let Ok(mut p) = self.effect_player.lock() {
             e.play(num, &mut p);
+        }
+    }
+
+    /// 調整環境音的音量（0–1）；回傳現在是不是還在播。
+    pub fn ambient_busy(&mut self, volume: f32) -> bool {
+        self.ambient_player.lock().is_ok_and(|mut p| {
+            p.gain = AMBIENT_GAIN * volume;
+            p.busy()
+        })
+    }
+
+    /// 播一個環境音。
+    pub fn ambient(&mut self, num: i64) {
+        let Some(e) = self.effects.as_ref().filter(|_| !self.muted) else { return };
+        let Ok(num) = usize::try_from(num) else { return };
+        if let Ok(mut p) = self.ambient_player.lock() {
+            e.play(num, &mut p);
+        }
+    }
+
+    /// 附近沒有聲源了。
+    pub fn hush_ambient(&mut self) {
+        if let Ok(mut p) = self.ambient_player.lock() {
+            if p.busy() {
+                p.stop();
+            }
         }
     }
 
@@ -332,6 +382,7 @@ impl Music {
             if let Ok(mut p) = self.effect_player.lock() {
                 p.stop();
             }
+            self.hush_ambient();
         }
         self.muted = m;
         if m {
