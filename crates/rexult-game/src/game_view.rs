@@ -1737,7 +1737,7 @@ impl GameView {
         let power_dice: [u32; 6] = [(); 6].map(|_| self.rand(30));
         let Ok(l) = &mut self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
-        let (apos, az, str_, skill, intelligence) = (a.cur, a.tz, a.props[0], a.props[4], a.props[2]);
+        let (apos, az, str_, skill, intelligence) = (a.cur, a.tz, combat::effective(a, 0), combat::effective(a, 4), combat::effective(a, 2));
         let Some(Reach { range: reach, ammo: spend, thrown }) = arm else { return };
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let d = (t.cur.0 as i32 - apos.0 as i32).abs().max((t.cur.1 as i32 - apos.1 as i32).abs());

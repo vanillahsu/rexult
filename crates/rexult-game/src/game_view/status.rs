@@ -5,8 +5,12 @@ use super::*;
 
 pub(super) use combat::{ASLEEP, PARALYZED, POISONED};
 
-/// 物件旗標：防護（武器能力無效）。
+/// 物件旗標：隱形、防護（武器能力無效）。
+const INVISIBLE: u32 = 0;
 const PROTECTION: u32 = 9;
+
+/// 到期就解除的旗標和持續的 tick 數（最短, 幅度）：隱形與防護 60～80 秒，其餘 60～120 秒（Exult）。
+const SPELLS: [(u32, u32, u32); 5] = [(INVISIBLE, 240, 80), (PROTECTION, 240, 80), (combat::MIGHT, 240, 240), (combat::CURSED, 240, 240), (combat::CHARMED, 240, 240)];
 
 /// 狀態有期限的人：聖者、隊友和怪物。居民不算。
 fn timed(i: usize, n: &rexult_data::state::Npc, base: usize) -> bool {
@@ -33,6 +37,8 @@ pub(super) struct Ailment {
     poison_left: u32,
     poison_wait: u32,
     paralysis_left: u32,
+    /// [`SPELLS`] 各自剩多久。
+    spell_left: [u32; SPELLS.len()],
     /// 因睡著或麻痺而躺下了。
     down: bool,
 }
@@ -50,18 +56,30 @@ impl GameView {
             let talk = self.talk.read(cx);
             let (asleep, poisoned) = (talk.npc_flag(num, ASLEEP), talk.npc_flag(num, POISONED));
             let paralyzed = talk.npc_flag(num, PARALYZED);
+            let spells = SPELLS.map(|s| talk.npc_flag(num, s.0));
+            // 怪物自己施的隱形只記在遊戲這邊。
+            let own_invisible = self.specials.get(&i).is_some_and(|s| s.invisible_left > 0);
             let mode = talk.attack_mode(num);
             let mut roll = |n: u32| self.rand(n);
             // Exult：60–120 秒。
             let paralysis = 240 + roll(240);
             let (sleep, first_hurt, poison) = (20 + roll(20), 40 + roll(40), 240 + roll(480));
             let (next_hurt, bite) = (40 + roll(40), roll(3) as i64);
+            let lasts = SPELLS.map(|s| s.1 + roll(s.2));
             let Ok(l) = &mut self.data else { return };
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             n.attack_mode = mode;
             // 狀態視窗讀的是 NPC 身上的旗標。
             let bits = (asleep as u64) << ASLEEP | (poisoned as u64) << POISONED | (paralyzed as u64) << PARALYZED;
-            n.flags = n.flags & !(1 << ASLEEP | 1 << POISONED | 1 << PARALYZED) | bits;
+            let mut mask = 1u64 << ASLEEP | 1 << POISONED | 1 << PARALYZED;
+            let mut bits = bits;
+            for (&(flag, ..), &on) in SPELLS.iter().zip(&spells) {
+                mask |= 1 << flag;
+                bits |= u64::from(on || flag == INVISIBLE && own_invisible) << flag;
+            }
+            let was_hidden = n.flags >> INVISIBLE & 1 != 0;
+            n.flags = n.flags & !mask | bits;
+            let hidden_changed = was_hidden != (n.flags >> INVISIBLE & 1 != 0);
             // 中過招的怪物好了就站起來。
             let rise = !asleep && !paralyzed && self.ailments.get_mut(&num).is_some_and(|a| std::mem::take(&mut a.down));
             if rise && i >= l.base_npcs {
@@ -70,8 +88,12 @@ impl GameView {
                 l.map.sync_npc_objects();
                 self.dirty = true;
             }
+            if hidden_changed {
+                l.map.sync_npc_objects();
+                self.dirty = true;
+            }
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
-            if !asleep && !poisoned && !paralyzed {
+            if !asleep && !poisoned && !paralyzed && !spells.contains(&true) {
                 self.ailments.remove(&num);
                 continue;
             }
@@ -113,6 +135,19 @@ impl GameView {
             } else {
                 a.poison_left = 0;
             }
+            let mut spent = Vec::new();
+            for (((&(flag, ..), &on), &time), left) in SPELLS.iter().zip(&spells).zip(&lasts).zip(&mut a.spell_left) {
+                if !on {
+                    *left = 0;
+                } else if *left == 0 {
+                    *left = time;
+                } else {
+                    *left -= 1;
+                    if *left == 0 {
+                        spent.push(flag);
+                    }
+                }
+            }
             let mut freed = false;
             if !paralyzed {
                 a.paralysis_left = 0;
@@ -126,8 +161,22 @@ impl GameView {
                 n.flags &= !(1 << PARALYZED);
                 self.talk.update(cx, |t, _| t.clear_npc_flag(num, PARALYZED));
             }
+            for &flag in &spent {
+                n.flags &= !(1 << flag);
+            }
+            for flag in spent {
+                self.talk.update(cx, |t, _| t.clear_npc_flag(num, flag));
+                if flag == INVISIBLE {
+                    if let Ok(l) = &mut self.data {
+                        l.map.sync_npc_objects();
+                    }
+                    self.dirty = true;
+                }
+            }
             if woke {
-                n.flags &= !(1 << ASLEEP);
+                if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)) {
+                    n.flags &= !(1 << ASLEEP);
+                }
                 self.talk.update(cx, |t, _| t.clear_npc_flag(num, ASLEEP));
             }
             if cured {

@@ -15,7 +15,7 @@ const SUMMON_SPELL: u16 = 0x640 + 0x45;
 #[derive(Default, Clone, Copy)]
 pub(super) struct Special {
     teleport_wait: u16,
-    invisible_left: u16,
+    pub(super) invisible_left: u16,
 }
 
 /// 在 `at` 放一隻帶裝備的怪物，回傳它的編號。

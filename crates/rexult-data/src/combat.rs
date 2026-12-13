@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 const DEAD: u64 = 1 << 4;
 const INVISIBLE: u64 = 1;
+/// `MONSTERS.DAT` 旗標：看得見隱形的。
+const SEES_INVISIBLE: u8 = 1 << 7;
 const GOOD: u8 = 1;
 /// 只模擬聖者附近的戰鬥。
 pub(crate) const RANGE: i32 = 10;
@@ -190,9 +192,38 @@ pub fn ranged_bonus(uses: u8, distance: i32) -> i64 {
     })
 }
 
+/// 物件旗標：被魅惑、被詛咒、神力。
+pub const CHARMED: u32 = 2;
+pub const CURSED: u32 = 3;
+pub const MIGHT: u32 = 12;
+
+fn has(n: &Npc, flag: u32) -> bool {
+    n.flags >> flag & 1 != 0
+}
+
+/// 狀態影響下的屬性（Exult `Actor::get_effective_prop`）：`prop` 0 力量、1 敏捷、2 智力、4 戰鬥。
+pub fn effective(n: &Npc, prop: usize) -> i64 {
+    let mut v = n.props.get(prop).copied().unwrap_or(0);
+    if matches!(prop, 1 | 4) && (has(n, ASLEEP) || has(n, PARALYZED) || n.knocked_out()) {
+        return i64::from(prop == 4);
+    }
+    if matches!(prop, 1 | 2 | 4) && (has(n, CHARMED) || has(n, ASLEEP)) {
+        v -= 1;
+    }
+    if matches!(prop, 0 | 1 | 2 | 4) {
+        if has(n, MIGHT) {
+            v += v.min(15);
+        }
+        if has(n, CURSED) {
+            v -= 3;
+        }
+    }
+    v
+}
+
 /// 守方的防禦值：戰鬥值，有保護狀態的加 3。
 pub fn defence_of(n: &Npc) -> i64 {
-    n.props[4] + if n.flags >> PROTECTION & 1 != 0 { 3 } else { 0 }
+    effective(n, 4) + if has(n, PROTECTION) { 3 } else { 0 }
 }
 
 /// 睡著或麻痺的人，護甲擋掉了也還是會受傷（Exult `Actor::apply_damage`）。
@@ -226,7 +257,7 @@ fn alive(n: &Npc) -> bool {
 pub fn on_hit(powers: u8, attacker_int: i64, victim: &Npc, roll: &mut dyn FnMut(u32) -> u32) -> Vec<u32> {
     // 一般武器的攻方智力固定算 16。
     let attack = if powers & power::NO_DAMAGE != 0 { attacker_int } else { 16 };
-    [(power::POISON, POISONED, victim.props[0]), (power::SLEEP, ASLEEP, victim.props[2]), (power::PARALYZE, PARALYZED, victim.props[0])]
+    [(power::POISON, POISONED, effective(victim, 0)), (power::SLEEP, ASLEEP, effective(victim, 2)), (power::PARALYZE, PARALYZED, effective(victim, 0))]
         .into_iter()
         .filter(|&(bit, _, defence)| powers & bit != 0 && roll_to_win(attack, defence, roll))
         .map(|(_, flag, _)| flag)
@@ -271,14 +302,16 @@ fn choose(npcs: &[Npc], me: &Npc, foes: &[(i32, usize)], roll: &mut dyn FnMut(u3
     }
 }
 
-/// 敵方：邪惡或混亂陣營，或劇情叫它來打聖者的路人。
+/// 敵方：邪惡或混亂陣營，或劇情叫它來打聖者的路人。被魅惑的倒戈：敵人幫我方、隊友打自己人。
 fn hostile(n: &Npc) -> bool {
-    alive(n) && !n.follow && (n.alignment >= 2 || n.opponent == Some(0))
+    let evil = n.alignment >= 2 || n.opponent == Some(0);
+    alive(n) && if n.follow { has(n, CHARMED) } else { evil && !has(n, CHARMED) }
 }
 
 /// 敵方會打的對象：善良陣營的怪物與沒昏倒的隊友。其他善良 NPC（居民）不算。
 fn friendly(n: &Npc) -> bool {
-    alive(n) && if n.follow { !n.knocked_out() } else { n.monster && n.alignment == GOOD }
+    let charmed = has(n, CHARMED);
+    alive(n) && if n.follow { !n.knocked_out() && !charmed } else { n.monster && if charmed { n.alignment >= 2 } else { n.alignment == GOOD } }
 }
 
 /// 戰鬥模式下聖者要打誰：原本指定的對象還在就繼續（可以是任何人），
@@ -339,25 +372,29 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if d_avatar > range || (z as i32 - az as i32).abs() > 3 {
             continue;
         }
+        // 隱形的對象看不見，除非怪物天生看得到。
+        let sees = n.monster && field.monsters.get(&n.shape).is_some_and(|m| m.flags & SEES_INVISIBLE != 0);
+        let visible = |t: &Npc| sees || t.flags & INVISIBLE == 0;
         // 挑對手：敵方打最近的聖者或友方生物；友方生物打看得見的敵方，隊友照各自的攻擊方式挑。
         let foes: Vec<(i32, usize)> = npcs
             .iter()
             .enumerate()
             .skip(1)
-            .filter(|&(j, t)| j != i && (t.tz as i32 - z as i32).abs() <= 3 && if foe { friendly(t) } else { hostile(t) && t.flags & INVISIBLE == 0 && distance(t.cur, apos) <= RANGE })
+            .filter(|&(j, t)| j != i && (t.tz as i32 - z as i32).abs() <= 3 && visible(t) && if foe { friendly(t) } else { hostile(t) && distance(t.cur, apos) <= RANGE })
             .map(|(j, t)| (distance(pos, t.cur), j))
             .collect();
         let nearest = match npcs.get(i).filter(|n| n.follow) {
             Some(me) => choose(npcs, me, &foes, roll).and_then(|c| foes.iter().find(|f| f.1 == c).copied()),
             None => foes.iter().min().copied(),
         };
-        let avatar_up = npcs.first().is_some_and(|a| !a.knocked_out());
+        let avatar_seen = npcs.first().is_some_and(visible);
+        let avatar_up = avatar_seen && npcs.first().is_some_and(|a| !a.knocked_out());
         let target = match nearest {
             _ if forced.is_some() => forced,
             Some((d, j)) if !foe || d < d_avatar || !avatar_up => Some(j),
             _ if foe && avatar_up => Some(0),
             // 沒有醒著的對手了，才打昏倒的（Exult 同樣如此），重傷到一定程度就會死。
-            _ if foe => Some(
+            _ if foe && avatar_seen => Some(
                 npcs.iter()
                     .enumerate()
                     .skip(1)
@@ -426,8 +463,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let defence = defence_of(victim);
         let d = distance(pos, tpos);
         let Some(n) = npcs.get_mut(i) else { continue };
-        let strength = n.props[0];
-        let (skill, dexterity) = (n.props[4], n.props[1]);
+        let strength = effective(n, 0);
+        let (skill, dexterity) = (effective(n, 4), effective(n, 1));
         n.swing = n.swing.saturating_sub(1);
         // 身上傷害最高的武器；沒有就看這個外形本身是不是武器（怪物的爪牙）。
         let weapon_shape = n.items.iter().filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape))).max().map(|w| w.1).or_else(|| field.weapons.contains_key(&n.shape).then_some(n.shape));
@@ -504,7 +541,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             continue;
         }
         if let Some(v) = npcs.get(t) {
-            let intelligence = npcs.get(i).map_or(16, |a| a.props[2]);
+            let intelligence = npcs.get(i).map_or(16, |a| effective(a, 2));
             out.afflictions.extend(on_hit(powers, intelligence, v, roll).into_iter().map(|flag| (t, flag)));
         }
         if damage == 0 {
@@ -561,6 +598,19 @@ mod tests {
     fn monsters_resist_damage() {
         let m = MonsterInfo { immune: 1 << 1, vulnerable: 1 << 2, ..Default::default() };
         assert_eq!((resisted(Some(&m), 5, 1), resisted(Some(&m), 5, 2), resisted(Some(&m), 5, 0), resisted(None, 5, 1)), (0, 10, 5, 5));
+    }
+
+    #[test]
+    fn status_flags_change_effective_stats() {
+        let mut map = crate::map::WorldMap::default();
+        let num = map.spawn_monster(String::new(), 1, 0, (1, 1, 0), 2, &Default::default());
+        let Some(n) = map.npcs.get_mut(num) else { return };
+        n.props = [10, 10, 10, 10, 10, 0, 0, 0, 0, 0];
+        n.flags |= 1 << MIGHT;
+        assert_eq!((effective(n, 0), effective(n, 4), effective(n, 3)), (20, 20, 10));
+        n.flags |= 1 << CURSED | 1 << CHARMED;
+        assert_eq!((effective(n, 0), effective(n, 4)), (17, 15));
+        assert!(!hostile(n) && friendly(n), "被魅惑的敵人倒戈");
     }
 
     #[test]

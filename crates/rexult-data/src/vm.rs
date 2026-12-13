@@ -1570,7 +1570,8 @@ impl Vm {
     fn revive(&mut self, n: usize, body: Option<usize>) -> Value {
         let body = body.and_then(|i| self.objs.get(i)).map(|o| (o.pos.0, o.pos.1, o.pos.2, o.shape));
         if let Some(i) = self.npcs.get_mut(n) {
-            i.flags &= !(1 << FLAG_DEAD);
+            // 復活的人身上的狀態一併解除（Exult `Actor::resurrect`）：隱形、睡著、魅惑、詛咒、麻痺、中毒、保護。
+            i.flags &= !(1 << FLAG_DEAD | 1 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 9);
             i.props[3] = i.props[0];
         }
         self.events.push(Event::Resurrect { npc: n, body });
