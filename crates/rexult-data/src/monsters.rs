@@ -267,6 +267,40 @@ pub fn read_powers(game: &GameDir) -> Result<HashMap<u16, u8>> {
     Ok(out)
 }
 
+/// 命中性質的位元（[`read_hit_flags`]）。
+pub mod hit {
+    pub const LUCKY: u8 = 1;
+    pub const SURE: u8 = 2;
+}
+
+/// `WEAPONS.DAT` 與 `AMMO.DAT`：shape → 幸運（命中加成）與必中（Exult `Weapon_info`／`Ammo_info`）。
+pub fn read_hit_flags(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    let mut out = HashMap::new();
+    // （檔案、每筆長度、必中位元所在的 byte 與遮罩）；幸運都在第 8 個 byte 的最低位元。
+    for (file, size, at, mask) in [("WEAPONS.DAT", 21, 8, 1), ("AMMO.DAT", 13, 7, 2)] {
+        let data = std::fs::read(game.file(file)?)?;
+        let Some((&count, rows)) = data.split_first() else { continue };
+        for e in rows.chunks_exact(size).take(count as usize) {
+            let (Some(&[lo, hi]), Some(&flags), Some(&sure), Some(&last)) = (e.get(..2), e.get(7), e.get(at), e.last()) else { continue };
+            if last == 0xff {
+                continue;
+            }
+            let bits = if flags & 1 != 0 { hit::LUCKY } else { 0 } | if sure & mask != 0 { hit::SURE } else { 0 };
+            if bits != 0 {
+                out.insert(u16::from_le_bytes([lo, hi]) & 0x3ff, bits);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `ARMOR.DAT`：防具 shape → 免疫的傷害種類（位元位置同 [`read_damage_types`] 的值）。
+pub fn read_armor_immunity(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    let mut out = read_table(game, "ARMOR.DAT", 10, 4)?;
+    out.retain(|_, immune| *immune != 0);
+    Ok(out)
+}
+
 /// 打中會爆炸的武器或彈藥。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Explosive {

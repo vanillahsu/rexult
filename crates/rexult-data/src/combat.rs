@@ -3,7 +3,7 @@
 //!
 //! 隊友生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
 
-use crate::monsters::{power, Explosive, MonsterInfo};
+use crate::monsters::{hit, power, Explosive, MonsterInfo};
 use crate::monsters::{ranged_attack, readied, WeaponShot};
 use crate::state::Npc;
 use crate::walk::Collision;
@@ -41,6 +41,12 @@ pub struct Field<'a> {
     pub monsters: &'a HashMap<u16, MonsterInfo>,
     /// 非一般的傷害種類（[`crate::monsters::read_damage_types`]）。
     pub damage_types: &'a HashMap<u16, u8>,
+    /// 幸運、必中（[`crate::monsters::read_hit_flags`]）。
+    pub hit_flags: &'a HashMap<u16, u8>,
+    /// 防具擋掉的傷害種類（[`crate::monsters::read_armor_immunity`]）。
+    pub immunity: &'a HashMap<u16, u8>,
+    /// 聖者穿在身上的東西。
+    pub avatar_worn: &'a [u16],
 }
 
 impl<'a> Field<'a> {
@@ -237,10 +243,29 @@ pub fn through_guard(dealt: i64, victim: &Npc, strength: i64, roll: &mut dyn FnM
     1 + i64::from(roll((strength / 3).min(1000) as u32))
 }
 
+/// 這次出手的武器與彈藥帶來的命中修正（Exult `Actor::attack_target`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HitBonus {
+    /// 幸運武器、幸運彈藥各加 3。
+    pub add: i64,
+    /// 必中，不擲命中。
+    pub sure: bool,
+}
+
+pub fn hit_bonus(flags: &HashMap<u16, u8>, used: impl IntoIterator<Item = Option<u16>>) -> HitBonus {
+    used.into_iter().flatten().filter_map(|s| flags.get(&s)).fold(HitBonus::default(), |b, &f| HitBonus { add: b.add + if f & hit::LUCKY != 0 { 3 } else { 0 }, sure: b.sure || f & hit::SURE != 0 })
+}
+
+/// 穿著的防具裡有沒有擋掉這種傷害的（Exult `Actor::apply_damage`：整下無效，附帶能力也不生效）。
+pub fn warded(immunity: &HashMap<u16, u8>, mut worn: impl Iterator<Item = u16>, kind: u8) -> bool {
+    let bit = 1u8.checked_shl(u32::from(kind)).unwrap_or(0);
+    worn.any(|s| immunity.get(&s).is_some_and(|&i| i & bit != 0))
+}
+
 /// 出一次手：先擲命中（`try_to_hit`），中了再算傷害（`apply_damage`，可能被護甲全擋掉）。
 /// 沒中回 `None`。
-pub fn strike(attack: i64, defence: i64, strength: i64, weapon: i64, armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Option<i64> {
-    roll_to_win(attack, defence, roll).then(|| usecode_damage(strength, weapon, 0, armor, roll))
+pub fn strike(bonus: HitBonus, attack: i64, defence: i64, strength: i64, weapon: i64, armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Option<i64> {
+    (bonus.sure || roll_to_win(attack + bonus.add, defence, roll)).then(|| usecode_damage(strength, weapon, 0, armor, roll))
 }
 
 pub fn armor_of(table: &HashMap<u16, u8>, shapes: impl Iterator<Item = u16>) -> i64 {
@@ -501,7 +526,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 n.swing = swing_ticks(dexterity);
                 out.swings.push((i, weapon_shape));
                 used = (weapon_shape, None);
-                if let Some(dealt) = strike(skill, defence, strength, points(weapon_shape), prot, roll) {
+                if let Some(dealt) = strike(hit_bonus(field.hit_flags, [weapon_shape]), skill, defence, strength, points(weapon_shape), prot, roll) {
                     damage = dealt;
                     hit = Some(power_of(weapon_shape));
                 }
@@ -514,7 +539,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 let uses = field.shots.get(&shot.weapon).map_or(0, |w| w.uses);
                 let ammo = shot.ammo.and_then(|k| n.items.get(k)).map(|it| it.shape);
                 let extra = ammo.and_then(|s| field.ammo_damage.get(&s)).map_or(0, |&w| i64::from(w));
-                let dealt = strike(skill + ranged_bonus(uses, d), defence, strength, points(Some(shot.weapon)) + extra, prot, roll);
+                let dealt = strike(hit_bonus(field.hit_flags, [Some(shot.weapon), ammo]), skill + ranged_bonus(uses, d), defence, strength, points(Some(shot.weapon)) + extra, prot, roll);
                 damage = dealt.unwrap_or(0);
                 out.swings.push((i, Some(shot.weapon)));
                 out.bolts.push((pos.0 as f32, pos.1 as f32, tpos.0 as f32, tpos.1 as f32));
@@ -543,6 +568,14 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             continue;
         }
         let Some(powers) = hit else { continue };
+        let kind = [ammo, weapon].into_iter().flatten().find_map(|s| field.damage_types.get(&s)).copied().unwrap_or(0);
+        if npcs.get(t).is_some_and(|v| match t {
+            0 => warded(field.immunity, field.avatar_worn.iter().copied(), kind),
+            _ if v.follow => warded(field.immunity, readied(&v.items, field.ready).iter().filter(|i| !i.stowed).map(|i| i.shape), kind),
+            _ => warded(field.immunity, v.items.iter().map(|i| i.shape), kind),
+        }) {
+            continue;
+        }
         if let Some(v) = npcs.get(t) {
             damage = through_guard(damage, v, strength, roll);
         }
@@ -562,7 +595,6 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if t == 0 {
             out.hurt += damage;
         } else if let Some(v) = npcs.get_mut(t) {
-            let kind = [ammo, weapon].into_iter().flatten().find_map(|s| field.damage_types.get(&s)).copied().unwrap_or(0);
             let damage = resisted(v.monster.then(|| field.monsters.get(&v.shape)).flatten(), damage, kind);
             let before = v.props[3];
             v.props[3] -= damage;
@@ -633,10 +665,10 @@ mod tests {
 
     #[test]
     fn strike_rolls_to_hit_before_damage() {
-        assert_eq!(strike(10, 10, 30, 8, 0, &mut |_| 0), None, "最小的骰一定沒中");
+        assert_eq!(strike(HitBonus::default(), 10, 10, 30, 8, 0, &mut |_| 0), None, "最小的骰一定沒中");
         let mut max = |n: u32| n - 1;
-        assert_eq!(strike(10, 10, 30, 8, 0, &mut max), Some(18));
-        assert_eq!(strike(10, 10, 3, 1, 40, &mut max), Some(0), "護甲擋掉全部");
+        assert_eq!(strike(HitBonus::default(), 10, 10, 30, 8, 0, &mut max), Some(18));
+        assert_eq!(strike(HitBonus::default(), 10, 10, 3, 1, 40, &mut max), Some(0), "護甲擋掉全部");
         assert_eq!((ranged_bonus(3, 8), ranged_bonus(1, 8), ranged_bonus(2, 8)), (6, -2, 2));
     }
 
@@ -684,6 +716,9 @@ mod affliction_tests {
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
             damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
@@ -720,6 +755,9 @@ mod affliction_tests {
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
             damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
@@ -756,6 +794,9 @@ mod affliction_tests {
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
             damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
@@ -793,6 +834,9 @@ mod affliction_tests {
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
             damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
             powers: &powers,
             explosive: &explosive,
             party_fights: false,
@@ -858,6 +902,9 @@ mod mode_tests {
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
             damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
             powers: &powers,
             explosive: &Default::default(),
             party_fights: true,

@@ -260,6 +260,8 @@ pub(crate) struct Loaded {
     ammo_family: std::collections::HashMap<u16, u16>,
     ammo_damage: std::collections::HashMap<u16, u8>,
     damage_types: std::collections::HashMap<u16, u8>,
+    hit_flags: std::collections::HashMap<u16, u8>,
+    immunity: Arc<std::collections::HashMap<u16, u8>>,
     powers: std::collections::HashMap<u16, u8>,
     explosives: std::collections::HashMap<u16, rexult_data::monsters::Explosive>,
     equip: Vec<Vec<rexult_data::monsters::Gear>>,
@@ -715,6 +717,8 @@ impl GameView {
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
             let ammo_damage = rexult_data::monsters::read_ammo_damage(game).unwrap_or_default();
             let damage_types = rexult_data::monsters::read_damage_types(game).unwrap_or_default();
+            let hit_flags = rexult_data::monsters::read_hit_flags(game).unwrap_or_default();
+            let immunity = Arc::new(rexult_data::monsters::read_armor_immunity(game).unwrap_or_default());
             let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
             let shared_infos = Arc::new(infos.clone());
@@ -744,6 +748,8 @@ impl GameView {
                 ammo_family,
                 ammo_damage,
                 damage_types,
+                hit_flags,
+                immunity,
                 powers,
                 explosives,
                 equip,
@@ -1845,22 +1851,17 @@ impl GameView {
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64
             + if d > 1 { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
-        let prot = if t.monster {
-            t.props[6]
+        let guard: Vec<u16> = if t.follow {
+            rexult_data::monsters::worn_slots(&t.items, &l.ready).iter().filter_map(|&(_, n)| t.items.get(n).map(|i| i.shape)).collect()
         } else {
-            armor_of(
-                &l.armor,
-                if t.follow {
-                    rexult_data::monsters::worn_slots(&t.items, &l.ready).iter().filter_map(|&(_, n)| t.items.get(n).map(|i| i.shape)).collect::<Vec<_>>()
-                } else {
-                    t.items.iter().map(|i| i.shape).collect()
-                }
-                .into_iter(),
-            )
+            t.items.iter().map(|i| i.shape).collect()
         };
+        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, guard.iter().copied()) };
         let bonus = if d > 1 { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
         let mut rolls = dice.into_iter();
-        let Some(dealt) = combat::strike(skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| rolls.next().unwrap_or(0) % n.max(1)) else {
+        let Some(dealt) =
+            combat::strike(combat::hit_bonus(&l.hit_flags, [wielded, ammo.filter(|_| d > 1)]), skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| rolls.next().unwrap_or(0) % n.max(1))
+        else {
             self.status = format!("沒打中{}", t.name).into();
             cx.notify();
             return;
@@ -1871,14 +1872,15 @@ impl GameView {
         let dealt = combat::through_guard(dealt, t, str_, &mut |n| std::mem::take(&mut spare) % n.max(1));
         let kind = [ammo.filter(|_| d > 1), wielded].into_iter().flatten().find_map(|s| l.damage_types.get(&s)).copied().unwrap_or(0);
         let info = t.monster.then(|| l.monsters.get(&t.shape)).flatten();
-        let dmg = if harmless { 0 } else { combat::resisted(info, dealt, kind) };
+        let warded = combat::warded(&l.immunity, guard.iter().copied(), kind);
+        let dmg = if harmless || warded { 0 } else { combat::resisted(info, dealt, kind) };
         let alive = t.props[3] > 0;
         t.props[3] -= dmg;
         let arms = combat::Arsenal { monsters: &l.monsters, weapons: &l.weapons, armor: &l.armor, powers: &l.powers, explosive: &l.explosives, shots: &l.shots };
         let earned = if alive && t.props[3] <= 0 { combat::kill_exp(t, &arms) } else { 0 };
         let mut dice = power_dice.into_iter();
         // 護甲全擋掉的那一下，武器的附帶能力也不生效。
-        let flags = if dmg > 0 || harmless { combat::on_hit(powers, intelligence, t, &mut |_| dice.next().unwrap_or(0)) } else { Vec::new() };
+        let flags = if dmg > 0 || harmless && !warded { combat::on_hit(powers, intelligence, t, &mut |_| dice.next().unwrap_or(0)) } else { Vec::new() };
         let index = t.num;
         let name = t.name.clone();
         self.status = format!("打中{name}，傷害 {dmg}（剩 {}）", t.props[3].max(0)).into();
@@ -1928,8 +1930,11 @@ impl GameView {
             party_fights: self.combat,
             monsters: &l.monsters,
             damage_types: &l.damage_types,
+            hit_flags: &l.hit_flags,
+            immunity: &l.immunity,
+            avatar_worn: &worn,
         };
-        let prot = combat::armor_of(&l.armor, worn.into_iter());
+        let prot = combat::armor_of(&l.armor, worn.iter().copied());
         let out = combat::tick(&mut l.map.npcs, &field, prot, &mut |n| {
             *rng ^= *rng << 13;
             *rng ^= *rng >> 7;
@@ -3467,6 +3472,7 @@ impl GameView {
             infos: l.shared_infos.clone(),
             weapons: l.shared_weapons.clone(),
             armor: l.shared_armor.clone(),
+            immunity: l.immunity.clone(),
             weights: l.shared_weights.clone(),
         });
         self.talk.update(cx, |t, _| {

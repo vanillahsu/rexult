@@ -718,6 +718,7 @@ pub struct WorldFacts {
     pub weapons: Arc<HashMap<u16, u8>>,
     /// 護甲 shape → 防禦。
     pub armor: Arc<HashMap<u16, u8>>,
+    pub immunity: Arc<HashMap<u16, u8>>,
     /// 依 shape 的重量（十分之一石）。
     pub weights: Arc<Vec<u8>>,
 }
@@ -1234,6 +1235,10 @@ impl Vm {
 
     fn damage(&mut self, npc: usize, strength: i64, weapon: i64, kind: i64) {
         let armor = self.facts.as_ref().map_or(0, |f| self.worn.get(&npc).map_or(0, |w| w.iter().filter_map(|&(_, s, _)| f.armor.get(&s)).map(|&a| a as i64).sum()));
+        let immune = self.facts.as_ref().is_some_and(|f| self.worn.get(&npc).is_some_and(|w| crate::combat::warded(&f.immunity, w.iter().map(|&(_, s, _)| s), u8::try_from(kind).unwrap_or(0))));
+        if immune {
+            return;
+        }
         let mut seed = self.rng;
         let lost = crate::combat::usecode_damage(strength, weapon, kind, armor, &mut |n| {
             seed ^= seed << 13;
@@ -3732,7 +3737,14 @@ mod tests {
         let mut col = Collision::empty();
         col.add_water(5, 5);
         col.add_solid(10, 10, 0, 2);
-        vm.facts = Some(WorldFacts { col: Arc::new(col), infos: Arc::new(ShapeInfos::default()), weapons: Arc::new([(623, 5)].into()), armor: Arc::default(), weights: Arc::default() });
+        vm.facts = Some(WorldFacts {
+            col: Arc::new(col),
+            infos: Arc::new(ShapeInfos::default()),
+            weapons: Arc::new([(623, 5)].into()),
+            armor: Arc::default(),
+            immunity: Arc::default(),
+            weights: Arc::default(),
+        });
         assert!(vm.is_water(&at(5, 5, 0)));
         assert!(!vm.is_water(&at(6, 5, 0)));
         assert!(vm.is_not_blocked(&at(5, 5, 0), 1, 0), "水面不擋");
@@ -3788,8 +3800,14 @@ mod tests {
         vm.npcs.push(NpcInfo { props: [30, 0, 0, 200, 0, 0, 0, 0, 0, 0], ..Default::default() });
         let (avatar, other) = (Value::Ptr(0), Value::Ptr(1));
         assert!(!vm.set_to_attack(&avatar, &other, 547), "不知道是不是武器就不瞄準");
-        vm.facts =
-            Some(WorldFacts { col: Arc::new(Collision::empty()), infos: Arc::new(ShapeInfos::default()), weapons: Arc::new([(547, 10)].into()), armor: Arc::default(), weights: Arc::default() });
+        vm.facts = Some(WorldFacts {
+            col: Arc::new(Collision::empty()),
+            infos: Arc::new(ShapeInfos::default()),
+            weapons: Arc::new([(547, 10)].into()),
+            armor: Arc::default(),
+            immunity: Arc::default(),
+            weights: Arc::default(),
+        });
         assert!(vm.set_to_attack(&avatar, &other, 547));
         let tile = Value::Array(vec![Value::Int(0), Value::Int(40), Value::Int(50), Value::Int(0)]);
         assert!(vm.set_to_attack(&avatar, &tile, 547));

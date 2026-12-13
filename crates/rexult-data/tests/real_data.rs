@@ -1535,6 +1535,9 @@ fn friendly_summons_fight_foes() {
         ammo_damage: &Default::default(),
         monsters: &Default::default(),
         damage_types: &Default::default(),
+        hit_flags: &Default::default(),
+        immunity: &Default::default(),
+        avatar_worn: &[],
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
@@ -1616,6 +1619,9 @@ fn party_fights_in_combat_mode() {
         ammo_damage: &Default::default(),
         monsters: &Default::default(),
         damage_types: &Default::default(),
+        hit_flags: &Default::default(),
+        immunity: &Default::default(),
+        avatar_worn: &[],
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
@@ -1737,6 +1743,9 @@ fn heavy_blow_kills_a_companion() {
         ammo_damage: &Default::default(),
         monsters: &Default::default(),
         damage_types: &Default::default(),
+        hit_flags: &Default::default(),
+        immunity: &Default::default(),
+        avatar_worn: &[],
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
@@ -1915,6 +1924,9 @@ fn foes_prefer_conscious_targets() {
         ammo_damage: &Default::default(),
         monsters: &Default::default(),
         damage_types: &Default::default(),
+        hit_flags: &Default::default(),
+        immunity: &Default::default(),
+        avatar_worn: &[],
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
@@ -2776,6 +2788,9 @@ fn weapons_and_monsters_have_attack_sounds() {
             ammo_damage: &Default::default(),
             monsters: &Default::default(),
             damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
             powers: &Default::default(),
             explosive: &Default::default(),
             party_fights: false,
@@ -2819,4 +2834,16 @@ fn burst_arrows_and_kegs_explode() {
     assert!(e.contains_key(&554) && e.contains_key(&704));
     assert_eq!(e.get(&704).map(|x| (x.points, x.kind)), Some((40, 1)));
     assert!(!e.contains_key(&529), "毒蛇的牙不會爆炸");
+}
+
+#[test]
+fn weapon_and_armor_flags_load() {
+    use rexult_data::monsters::{read_armor_immunity, read_hit_flags};
+    for dir in ["blackgate", "serpentisle"] {
+        let Ok(game) = GameDir::detect(format!("/Library/Application Support/Exult/{dir}"), None) else { continue };
+        let hits = read_hit_flags(&game).unwrap();
+        let immune = read_armor_immunity(&game).unwrap();
+        println!("{dir} hits {hits:?} immune {immune:?}");
+        assert!(!hits.is_empty(), "{dir}");
+    }
 }

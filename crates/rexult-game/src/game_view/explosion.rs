@@ -102,10 +102,17 @@ impl GameView {
                 _ if n.monster => n.props[6],
                 _ => combat::armor_of(&l.armor, n.items.iter().map(|it| it.shape)),
             };
+            let kind = u8::try_from(damage_type).unwrap_or(0);
+            let warded = match i {
+                0 => combat::warded(&l.immunity, worn.iter().copied(), kind),
+                _ => combat::warded(&l.immunity, n.items.iter().map(|it| it.shape), kind),
+            };
+            if warded {
+                continue;
+            }
             let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
             let lost = if harmless { 0 } else { combat::usecode_damage(strength, points, damage_type, armor, &mut roll) };
             afflicted.extend(combat::on_hit(powers, 16, n, &mut roll).into_iter().map(|f| (i, f)));
-            let kind = u8::try_from(damage_type).unwrap_or(0);
             let lost = combat::resisted(n.monster.then(|| l.monsters.get(&n.shape)).flatten(), lost, kind);
             n.props[3] -= lost;
             if i == 0 && lost > 0 {
