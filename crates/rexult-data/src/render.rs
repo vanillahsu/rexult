@@ -3,7 +3,7 @@
 //! 螢幕座標：物件錨點 = `(tx*8 + 7 - 4*lift, ty*8 + 7 - 4*lift)`，影格以錨點為基準貼上，
 //! 因此高度（lift）會讓物件往左上偏移，形成原作的斜 45° 視覺。
 
-use crate::map::{FixedObject, ShapeInfos, WorldMap, PATH_MARK_SHAPE, TILES_PER_SIDE};
+use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, PATH_MARK_SHAPE, TILES_PER_SIDE};
 use crate::palette::Palette;
 use crate::shape::{parse_shape, Frame, TRANSPARENT};
 use crate::{flex::Flex, font::Canvas};
@@ -134,6 +134,22 @@ fn compare(a: &Placed, b: &Placed) -> i32 {
         return 0;
     }
     0
+}
+
+/// 哪個要後畫：回傳 `(後畫, 先畫)`，無所謂時 `None`。[`compare`] 兩個方向的答案不一定相反，
+/// Exult 固定拿「後加入的物件」去比先加入的：地景先載入，接著可移動物件，最後是角色。
+fn order((i, a): (usize, &Placed), (j, b): (usize, &Placed)) -> Option<(usize, usize)> {
+    let rank = |p: &Placed| match p.obj.kind {
+        ObjKind::Fixed => 0,
+        ObjKind::Loose => 1,
+        ObjKind::Npc => 2,
+    };
+    let ((i, a), (j, b)) = if rank(b) > rank(a) { ((j, b), (i, a)) } else { ((i, a), (j, b)) };
+    match compare(a, b) {
+        1 => Some((i, j)),
+        -1 => Some((j, i)),
+        _ => None,
+    }
 }
 
 impl MapRenderer {
@@ -371,10 +387,8 @@ impl MapRenderer {
                             continue;
                         }
                         seen[j] = i;
-                        match compare(&objs[i], &objs[j]) {
-                            1 => deps[i].push(j),
-                            -1 => deps[j].push(i),
-                            _ => {}
+                        if let Some((after, before)) = order((i, &objs[i]), (j, &objs[j])) {
+                            deps[after].push(before);
                         }
                     }
                 }
@@ -462,4 +476,23 @@ fn transpose(f: &Frame) -> Frame {
         }
     }
     Frame { width: f.height, height: f.width, xleft: f.yabove, yabove: f.xleft, pixels, flat: false }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    fn placed(kind: ObjKind, (x0, x1, y0, y1, z1): (i32, i32, i32, i32, i32)) -> Placed {
+        let obj = FixedObject { kind, tx: x1 as u16, ty: y1 as u16, tz: 0, shape: 1, frame: 0, quality: 0, temporary: false };
+        Placed { obj, x0: 0, y0: 0, x1: 8, y1: 8, xleft: x0, xright: x1, yfar: y0, ynear: y1, zbot: 0, ztop: z1, zs: z1 + 1, occludes: false }
+    }
+
+    #[test]
+    fn a_body_lying_against_a_wall_is_drawn_over_it() {
+        // 特林西克馬廄的石像鬼屍體：3×4×1，北牆 1×1×5，佔地重疊。
+        let wall = placed(ObjKind::Fixed, (10, 10, 20, 20, 4));
+        let body = placed(ObjKind::Loose, (10, 12, 19, 22, 0));
+        assert_eq!(order((0, &wall), (1, &body)), Some((1, 0)));
+        assert_eq!(order((0, &body), (1, &wall)), Some((0, 1)));
+    }
 }
