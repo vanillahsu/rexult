@@ -4515,6 +4515,15 @@ impl GameView {
             timers: talk.timers(),
             ids: talk.npc_ids(l.base_npcs),
             owned: Vec::new(),
+            foes: l
+                .map
+                .npcs
+                .iter()
+                .take(l.base_npcs)
+                .filter(|n| n.num > 0 && !n.unused)
+                // 怪物讀檔後編號會變，只記原版的人（含聖者）。
+                .filter_map(|n| Some((n.num as u16, u16::try_from(n.opponent.filter(|&t| t < l.base_npcs)?).ok()?)))
+                .collect(),
             light: self.light,
             ambient: self.ambient,
             combat: self.combat,
@@ -4639,6 +4648,18 @@ impl GameView {
                 n.schedule_type = p.kind;
                 n.action = Some(p.kind);
                 n.hold();
+            }
+        }
+        // 打到一半的人留在原地接著打，不回日程上的位置。
+        for &(num, foe) in sd.world.iter().flat_map(|w| &w.foes) {
+            let place = sd.npc_places.iter().flatten().find(|p| p.num == num);
+            if let Some(n) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == usize::from(num)) {
+                n.opponent = Some(foe.into());
+                if let Some(p) = place {
+                    (n.cur, n.tz) = ((p.pos.0, p.pos.1), p.pos.2);
+                    n.path.clear();
+                    n.path_goal = None;
+                }
             }
         }
         let r = &l.renderer;

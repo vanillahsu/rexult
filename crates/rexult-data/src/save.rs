@@ -80,6 +80,8 @@ pub struct WorldState {
     pub eggs: Vec<(u32, u8, u8)>,
     /// 隊友收在包裡不穿的東西（NPC 編號, 清單中的位置）。
     pub stowed: Vec<(u16, u16)>,
+    /// 正在跟人打的原版 NPC：`(編號, 對手的索引)`。
+    pub foes: Vec<(u16, u16)>,
 }
 
 /// 進行中的事。
@@ -193,6 +195,11 @@ fn write_world(w: &mut W, s: &WorldState) {
         w.u16(num);
         w.u16(at);
     }
+    w.u32(s.foes.len() as u32);
+    for &(num, foe) in &s.foes {
+        w.u16(num);
+        w.u16(foe);
+    }
 }
 
 fn read_world(r: &mut R) -> Option<WorldState> {
@@ -220,6 +227,11 @@ fn read_world(r: &mut R) -> Option<WorldState> {
     }
     for _ in 0..r.u32().unwrap_or(0) {
         s.stowed.push((r.u16()?, r.u16()?));
+    }
+    // 舊版寫到這裡為止。
+    let Some(n) = r.u32() else { return Some(s) };
+    for _ in 0..n {
+        s.foes.push((r.u16()?, r.u16()?));
     }
     Some(s)
 }
@@ -768,6 +780,35 @@ mod schedule_tests {
     use super::*;
     use crate::state::ScheduleEntry;
 
+    /// 地上和容器裡別人的東西讀檔後還是別人的。
+    #[test]
+    fn keeps_who_owns_what() {
+        let mut map = WorldMap::default();
+        map.owned.insert((10, 20, 1, 377));
+        map.contents.insert((30, 40, 0, 802), vec![Item { owned: true, ..Item::new(377, 0, 1) }]);
+        let mut data = SaveData { worn: Some(Vec::new()), monsters: Some(Vec::new()), world: Some(WorldState::default()), ..Default::default() };
+        data.capture_world(&map);
+        // 世界段接在好幾個可有可無的段落後面，全部要有才寫得出去。
+        data.weather = Some((0, 0));
+        data.npc_items = Some(Vec::new());
+        data.inventory_tree = Some(Vec::new());
+        data.name = Some(String::new());
+        data.npc_props = Some(Vec::new());
+        data.npc_places = Some(Vec::new());
+        data.npc_schedules = Some(Vec::new());
+        data.keyring = Some(Vec::new());
+        data.polymorphs = Some(Vec::new());
+        data.marks = Some(Vec::new());
+        data.barges = Some(Vec::new());
+        data.tasks = Some(Tasks::default());
+        data.attack_modes = Some(Vec::new());
+        let back = SaveData::from_bytes(&data.to_bytes()).unwrap_or_default();
+        let mut fresh = WorldMap::default();
+        back.apply_world(&mut fresh);
+        assert_eq!(fresh.owned, map.owned);
+        assert!(fresh.contents.values().flatten().all(|i| i.owned) && !fresh.contents.is_empty());
+    }
+
     #[test]
     fn keeps_temporary_objects_temporary() {
         let at = |temporary| FixedObject { kind: ObjKind::Loose, tx: 7, ty: 8, tz: 0, shape: 895, frame: 1, quality: 0, temporary };
@@ -789,6 +830,7 @@ mod schedule_tests {
             music: Some((12, true)),
             eggs: vec![(3, 2, 5)],
             stowed: vec![(1, 0), (4, 7)],
+            foes: vec![(12, 0)],
         };
         let data = SaveData {
             worn: Some(Vec::new()),
@@ -811,9 +853,9 @@ mod schedule_tests {
             ..Default::default()
         };
         assert_eq!(SaveData::from_bytes(&data.to_bytes()).ok().and_then(|b| b.world), Some(world.clone()));
-        // 舊版的世界段結尾少了「收起的東西」，更舊的連「改過的蛋」也沒有，照樣讀得回來。
-        let none = SaveData { world: Some(WorldState { eggs: Vec::new(), stowed: Vec::new(), ..world.clone() }), ..data.clone() };
-        for missing in [4, 8] {
+        // 舊版的世界段結尾少了「對手」「收起的東西」，更舊的連「改過的蛋」也沒有，照樣讀得回來。
+        let none = SaveData { world: Some(WorldState { eggs: Vec::new(), stowed: Vec::new(), foes: Vec::new(), ..world.clone() }), ..data.clone() };
+        for missing in [4, 8, 12] {
             let mut bytes = none.to_bytes();
             bytes.truncate(bytes.len() - missing);
             assert_eq!(SaveData::from_bytes(&bytes).ok().and_then(|b| b.world), none.world);
