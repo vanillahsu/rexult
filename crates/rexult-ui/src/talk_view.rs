@@ -87,6 +87,7 @@ pub struct TalkView {
     patch: Option<Vec<u8>>,
     use_patch: bool,
     hour: i64,
+    day: i64,
     /// 遊戲內嵌模式：隱藏 NPC 清單與設定，只留對話。
     compact: bool,
     /// 現有的 VM 不是用目前的補丁建的（要重建，但帶著旗標與 NPC 狀態）。
@@ -142,6 +143,7 @@ impl TalkView {
             patch: None,
             use_patch: false,
             hour: 9,
+            day: 0,
             compact: false,
             vm_stale: true,
             last_text: String::new(),
@@ -559,6 +561,35 @@ impl TalkView {
         self.state = State::Idle;
     }
 
+    /// 第幾天（劇情計時器和 `game_day` 用）。
+    pub fn set_day(&mut self, day: i64) {
+        self.day = day;
+        if let Ok(vm) = &mut self.vm {
+            vm.day = day;
+        }
+    }
+
+    /// 存檔用：劇情計時器。
+    pub fn timers(&self) -> Vec<(i64, i64)> {
+        self.vm.as_ref().map_or_else(|_| Vec::new(), |vm| vm.export_timers())
+    }
+
+    /// 存檔用：前 `count` 個 NPC 的 `(編號, id, 體溫)`。
+    pub fn npc_ids(&self, count: usize) -> Vec<(u16, i64, i64)> {
+        self.vm.as_ref().map_or_else(|_| Vec::new(), |vm| vm.npcs.iter().take(count).enumerate().map(|(i, n)| (i as u16, n.ident, n.temperature)).collect())
+    }
+
+    /// 讀檔用：還原計時器和 NPC 的 id、體溫。
+    pub fn restore_story(&mut self, timers: &[(i64, i64)], ids: &[(u16, i64, i64)]) {
+        let Ok(vm) = &mut self.vm else { return };
+        vm.load_timers(timers);
+        for &(num, ident, temperature) in ids {
+            if let Some(n) = vm.npcs.get_mut(usize::from(num)) {
+                (n.ident, n.temperature) = (ident, temperature);
+            }
+        }
+    }
+
     /// 取走 usecode 的音樂要求。
     pub fn take_music(&mut self) -> Option<(i64, bool)> {
         self.vm.as_mut().ok().and_then(|vm| vm.music.take())
@@ -693,14 +724,21 @@ impl TalkView {
         if reuse {
             if let Ok(vm) = &mut self.vm {
                 vm.hour = self.hour;
+                vm.day = self.day;
             }
         } else {
-            let old = if self.compact { self.vm.as_ref().ok().map(|v| (v.export_flags(), v.npcs.clone(), v.keyring.clone(), v.facts.clone(), v.saved_pos, v.marks.clone())) } else { None };
+            let old = if self.compact {
+                self.vm.as_ref().ok().map(|v| (v.export_flags(), v.npcs.clone(), v.keyring.clone(), v.facts.clone(), v.saved_pos, v.marks.clone(), v.export_timers()))
+            } else {
+                None
+            };
             match Vm::for_game(&self.game, patch) {
                 Ok(mut vm) => {
                     vm.hour = self.hour;
+                    vm.day = self.day;
                     vm.female = self.female;
-                    if let Some((flags, npcs, keyring, facts, saved_pos, marks)) = old {
+                    if let Some((flags, npcs, keyring, facts, saved_pos, marks, timers)) = old {
+                        vm.load_timers(&timers);
                         vm.load_flags(&flags);
                         vm.npcs = npcs;
                         (vm.keyring, vm.facts, vm.saved_pos, vm.marks) = (keyring, facts, saved_pos, marks);

@@ -110,6 +110,8 @@ pub struct Music {
     voice: Arc<Mutex<Option<Speaking>>>,
     _stream: Option<cpal::Stream>,
     pub current: Option<usize>,
+    /// 目前這首要不要重複（存檔用）。
+    pub repeat: bool,
     pub muted: bool,
     pub status: String,
 }
@@ -150,6 +152,7 @@ impl Music {
             voice,
             _stream: stream,
             current: None,
+            repeat: false,
             muted: false,
             status,
         }
@@ -333,6 +336,7 @@ impl Music {
 
     /// 播放曲號 `track`（`ADLIBMUS.DAT` 的項目編號）；255 或不存在 = 停止。
     pub fn play(&mut self, track: i64, repeat: bool) {
+        self.repeat = repeat;
         if self.muted && track != 255 {
             self.current = Some(track as usize);
             return;

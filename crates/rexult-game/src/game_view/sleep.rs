@@ -103,7 +103,7 @@ impl GameView {
     /// usecode 的 `advance_time`：時鐘快轉（Exult 取整到 15 分鐘），NPC 直接到新時段的位置。
     pub(super) fn pass_time(&mut self, minutes: i64, cx: &mut Context<Self>) {
         let m = (minutes.clamp(0, 14 * 24 * 60) as u32 + 7) / 15 * 15;
-        self.clock = (self.clock + m) % 1440;
+        self.advance_clock(m, cx);
         self.weather.1 = self.weather.1.saturating_sub(m);
         if self.weather.1 == 0 {
             self.weather.0 = 0;

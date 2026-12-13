@@ -952,6 +952,17 @@ impl Vm {
         self.funcs.len()
     }
 
+    /// 劇情計時器（編號, 起算的遊戲小時），存檔用。
+    pub fn export_timers(&self) -> Vec<(i64, i64)> {
+        let mut all: Vec<(i64, i64)> = self.timers.iter().map(|(&k, &v)| (k, v)).collect();
+        all.sort_unstable();
+        all
+    }
+
+    pub fn load_timers(&mut self, timers: &[(i64, i64)]) {
+        self.timers = timers.iter().copied().collect();
+    }
+
     /// 全域旗標初值（`FLAGINIT`：每個旗標一個位元組）。
     /// 目前的全域旗標（用來在重建 VM 時帶過去）。
     pub fn export_flags(&self) -> Vec<u8> {
@@ -2600,6 +2611,7 @@ impl Vm {
                 Value::Array(a) => a.len() as i64,
                 _ => 1,
             }),
+            "game_day" => Value::Int(self.day),
             "game_hour" => Value::Int(self.hour),
             "game_minute" => Value::Int(self.minute),
             "part_of_day" => Value::Int(self.hour / 3),

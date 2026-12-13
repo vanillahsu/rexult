@@ -431,6 +431,8 @@ pub struct GameView {
     image: Option<Arc<RenderImage>>,
     /// 遊戲時鐘（分鐘，0..1440）；從早上 9 點開始。
     clock: u32,
+    /// 第幾天（從開始遊戲算）。
+    day: u32,
     slot: u8,
     talk: Entity<TalkView>,
     talking: bool,
@@ -758,6 +760,7 @@ impl GameView {
             focus: cx.focus_handle(),
             image: None,
             clock: 9 * 60,
+            day: 0,
             slot: 3,
             talk,
             talking: false,
@@ -1024,7 +1027,7 @@ impl GameView {
         if self.fade.watch(story) {
             cx.notify();
         }
-        self.clock = (self.clock + MINUTES_PER_TICK) % 1440;
+        self.advance_clock(MINUTES_PER_TICK, cx);
         if self.wizard_eye > 0 {
             self.wizard_eye -= 1;
             if self.wizard_eye == 0 {
@@ -1909,6 +1912,21 @@ impl GameView {
         for i in out.casters {
             self.use_ability(i);
         }
+    }
+
+    /// 時鐘往前走；過午夜換日。
+    fn advance_clock(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        let now = self.clock + minutes;
+        self.clock = now % 1440;
+        if now >= 1440 {
+            self.day = self.day.saturating_add(now / 1440);
+            self.tell_day(cx);
+        }
+    }
+
+    fn tell_day(&mut self, cx: &mut Context<Self>) {
+        let day = i64::from(self.day);
+        self.talk.update(cx, |t, _| t.set_day(day));
     }
 
     /// 昏迷的隊友慢慢恢復（Exult：每 30 秒 1/6 機率回 1 點）。
@@ -4306,6 +4324,17 @@ impl GameView {
         };
         sd.npc_props = Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, n.props)).collect());
         sd.npc_schedules = Some(l.map.rescheduled.keys().filter_map(|&i| l.map.npcs.get(i).map(|n| (n.num as u16, n.schedule.clone()))).collect());
+        let talk = self.talk.read(cx);
+        sd.world = Some(rexult_data::save::WorldState {
+            day: self.day,
+            timers: talk.timers(),
+            ids: talk.npc_ids(l.base_npcs),
+            owned: Vec::new(),
+            light: self.light,
+            ambient: self.ambient,
+            combat: self.combat,
+            music: self.music.current.and_then(|t| u16::try_from(t).ok()).map(|t| (t, self.music.repeat)),
+        });
         sd.npc_places = Some(
             l.map
                 .npcs
@@ -4443,6 +4472,16 @@ impl GameView {
             let mode = modes.iter().find(|m| usize::from(m.0) == num).map_or(0, |m| m.1);
             self.set_mode(num, mode, cx);
         }
+        // 舊存檔沒有這些：燈是暗的、第 0 天、戰鬥和音樂照舊。
+        let world = sd.world.clone().unwrap_or_default();
+        self.day = world.day;
+        if sd.world.is_some() {
+            (self.light, self.ambient, self.combat) = (world.light, world.ambient, world.combat);
+            match world.music {
+                Some((track, repeat)) => self.music.play(i64::from(track), repeat),
+                None => self.music.play(255, false),
+            }
+        }
         // 要在 `push_props` 之前寫回，usecode 虛擬機才拿得到。
         if let (Some(props), Ok(l)) = (&sd.npc_props, &mut self.data) {
             for &(num, p) in props {
@@ -4487,6 +4526,7 @@ impl GameView {
             if let Some(marks) = &sd.marks {
                 t.set_marks(marks);
             }
+            t.restore_story(&world.timers, &world.ids);
             // 定身中不能存檔，帶著這個旗標的只有舊版存的檔（當時沒照做）：清掉才走得動。
             t.clear_npc_flag(0, DONT_MOVE);
         });
@@ -4513,6 +4553,7 @@ impl GameView {
                 it.circles.get_or_insert(c);
             }
         }
+        self.tell_day(cx);
         self.set_gender(sd.female, cx);
         if let Some(name) = &sd.name {
             self.set_name(name, cx);

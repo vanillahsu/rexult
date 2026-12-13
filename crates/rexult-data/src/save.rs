@@ -57,6 +57,25 @@ pub struct SaveData {
     pub barges: Option<Vec<crate::barge::Barge>>,
     /// 還沒播完的 script 與排隊中的 usecode 呼叫；舊存檔沒有。接在 `barges` 後面。
     pub tasks: Option<Tasks>,
+    /// 舊存檔沒有。接在 `attack_modes` 後面。
+    pub world: Option<WorldState>,
+}
+
+/// 世界與劇情的其他狀態。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorldState {
+    pub day: u32,
+    /// 劇情計時器（編號, 起算的遊戲小時）。
+    pub timers: Vec<(i64, i64)>,
+    /// 原版 NPC 的（編號, id, 體溫）。
+    pub ids: Vec<(u16, i64, i64)>,
+    /// 地上屬於別人的物品。
+    pub owned: Vec<crate::map::ContainerKey>,
+    pub light: u32,
+    pub ambient: bool,
+    pub combat: bool,
+    /// 正在播的曲子和是否重複。
+    pub music: Option<(u16, bool)>,
 }
 
 /// 進行中的事。
@@ -130,6 +149,57 @@ impl W {
     fn u64(&mut self, v: u64) {
         self.0.extend(v.to_le_bytes());
     }
+}
+
+fn write_world(w: &mut W, s: &WorldState) {
+    w.u8(1);
+    w.u32(s.day);
+    w.u32(s.timers.len() as u32);
+    for &(id, at) in &s.timers {
+        w.u64(id as u64);
+        w.u64(at as u64);
+    }
+    w.u32(s.ids.len() as u32);
+    for &(num, ident, temperature) in &s.ids {
+        w.u16(num);
+        w.u64(ident as u64);
+        w.u64(temperature as u64);
+    }
+    w.u32(s.owned.len() as u32);
+    for &(x, y, z, shape) in &s.owned {
+        w.u16(x);
+        w.u16(y);
+        w.u8(z);
+        w.u16(shape);
+    }
+    w.u32(s.light);
+    w.u8(u8::from(s.ambient));
+    w.u8(u8::from(s.combat));
+    let (track, repeat) = s.music.unwrap_or((u16::MAX, false));
+    w.u16(track);
+    w.u8(u8::from(repeat));
+}
+
+fn read_world(r: &mut R) -> Option<WorldState> {
+    if r.u8()? != 1 {
+        return None;
+    }
+    let mut s = WorldState { day: r.u32()?, ..Default::default() };
+    for _ in 0..r.u32()? {
+        s.timers.push((r.u64()? as i64, r.u64()? as i64));
+    }
+    for _ in 0..r.u32()? {
+        s.ids.push((r.u16()?, r.u64()? as i64, r.u64()? as i64));
+    }
+    for _ in 0..r.u32()? {
+        s.owned.push((r.u16()?, r.u16()?, r.u8()?, r.u16()?));
+    }
+    s.light = r.u32()?;
+    s.ambient = r.u8()? != 0;
+    s.combat = r.u8()? != 0;
+    let (track, repeat) = (r.u16()?, r.u8()? != 0);
+    s.music = (track != u16::MAX).then_some((track, repeat));
+    Some(s)
 }
 
 struct R<'a>(&'a [u8], usize);
@@ -286,6 +356,10 @@ impl SaveData {
         books.sort_by_key(|(k, _)| *k);
         self.books = Some(books);
         self.eggs_hatched = map.eggs.iter().map(|e| e.hatched).collect();
+        if let Some(world) = &mut self.world {
+            world.owned = map.owned.iter().copied().collect();
+            world.owned.sort_unstable();
+        }
     }
 
     /// 套用到剛載入原始資料的世界：換掉所有非 NPC 物件，還原容器與蛋。
@@ -302,6 +376,9 @@ impl SaveData {
         map.contents = self.contents.iter().cloned().collect();
         if let Some(books) = &self.books {
             map.books = books.iter().copied().collect();
+        }
+        if let Some(world) = &self.world {
+            map.owned = world.owned.iter().copied().collect();
         }
         for (e, &h) in map.eggs.iter_mut().zip(&self.eggs_hatched) {
             // 陷阱讀檔後要能再啟動（和從地圖讀入時一樣）。
@@ -479,6 +556,9 @@ impl SaveData {
                                                                             w.u16(num);
                                                                             w.u8(mode);
                                                                         }
+                                                                        if let Some(world) = &self.world {
+                                                                            write_world(&mut w, world);
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -636,6 +716,7 @@ impl SaveData {
                                                                                     modes.push((r.u16()?, r.u8()?));
                                                                                 }
                                                                                 s.attack_modes = Some(modes);
+                                                                                s.world = read_world(r);
                                                                             }
                                                                         }
                                                                     }
@@ -670,6 +751,36 @@ mod schedule_tests {
         let data = SaveData { objects: vec![at(true), at(false)], ..Default::default() };
         let back = SaveData::from_bytes(&data.to_bytes()).ok();
         assert_eq!(back.map(|b| b.objects), Some(data.objects));
+    }
+
+    #[test]
+    fn keeps_story_state() {
+        let world =
+            WorldState { day: 3, timers: vec![(2, 75), (9, 1)], ids: vec![(0, 0, 0), (12, 7, -3)], owned: vec![(10, 20, 1, 377)], light: 40, ambient: true, combat: true, music: Some((12, true)) };
+        let data = SaveData {
+            worn: Some(Vec::new()),
+            monsters: Some(Vec::new()),
+            weather: Some((0, 0)),
+            npc_items: Some(Vec::new()),
+            inventory_tree: Some(Vec::new()),
+            books: Some(Vec::new()),
+            name: Some(String::new()),
+            npc_props: Some(Vec::new()),
+            npc_places: Some(Vec::new()),
+            npc_schedules: Some(Vec::new()),
+            keyring: Some(Vec::new()),
+            polymorphs: Some(Vec::new()),
+            marks: Some(Vec::new()),
+            barges: Some(Vec::new()),
+            tasks: Some(Tasks::default()),
+            attack_modes: Some(Vec::new()),
+            world: Some(world.clone()),
+            ..Default::default()
+        };
+        assert_eq!(SaveData::from_bytes(&data.to_bytes()).ok().and_then(|b| b.world), Some(world));
+        // 沒有這一段的舊存檔照樣讀得回來。
+        let old = SaveData { world: None, ..data };
+        assert_eq!(SaveData::from_bytes(&old.to_bytes()).ok().map(|b| b.world), Some(None));
     }
 
     #[test]
