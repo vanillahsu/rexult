@@ -101,6 +101,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let foe = hostile(n);
         // 劇情指定的對手：不論陣營都打它，直到它倒下。
         let forced = n.opponent.filter(|&t| t != i && alive(n) && npcs.get(t).is_some_and(|v| alive(v) && !v.knocked_out()));
+        if n.follow && n.out_cold() {
+            continue;
+        }
         if forced.is_none() && !foe && (!friendly(n) || (n.follow && !field.party_fights)) {
             continue;
         }

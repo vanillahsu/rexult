@@ -201,7 +201,7 @@ impl GameView {
             }
         }
         let lying = a.facing + 13;
-        if self.dying.is_some() || a.knocked_out() {
+        if self.dying.is_some() || a.out_cold() {
             self.fainted = true;
             if a.frame != lying && r.has_frame(a.shape, lying) {
                 a.frame = lying;
@@ -217,7 +217,7 @@ impl GameView {
 
     /// 聖者現在能不能行動。
     pub(super) fn avatar_down(&self) -> bool {
-        self.dying.is_some() || self.napping.is_some() || self.data.as_ref().is_ok_and(|l| l.map.npcs.first().is_some_and(|a| a.knocked_out()))
+        self.dying.is_some() || self.napping.is_some() || self.data.as_ref().is_ok_and(|l| l.map.npcs.first().is_some_and(|a| a.out_cold()))
     }
 
     /// usecode 執行完後處理死亡與復活（物品清單套回之後才能動）。

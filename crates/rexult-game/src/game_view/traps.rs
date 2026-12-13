@@ -104,6 +104,7 @@ impl GameView {
         let Some(at) = l.map.npcs.first().map(|a| a.cur) else { return };
         let mut standing = std::collections::HashSet::new();
         let mut dead = Vec::new();
+        let mut afflicted = Vec::new();
         for i in 0..l.map.npcs.len() {
             let Some(n) = l.map.npcs.get(i) else { continue };
             let exposed = i == 0 || n.follow || n.monster;
@@ -115,9 +116,21 @@ impl GameView {
             if self.scorched.contains(&i) && roll(4) != 0 {
                 continue;
             }
+            if let field::Field::Poison | field::Field::Sleep = kind {
+                // Exult：一半機率中招，中了力場就消失。
+                if roll(2) == 0 {
+                    afflicted.push((i, kind));
+                }
+                continue;
+            }
             let lost = field::damage(kind, n.props[2], &mut roll);
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             n.props[3] -= lost;
+            // 火燒得醒睡著的人（Exult）。
+            if kind == field::Field::Fire && n.props[3] > 0 && n.flags >> status::ASLEEP & 1 != 0 {
+                let num = n.num;
+                self.talk.update(cx, |t, _| t.clear_npc_flag(num, status::ASLEEP));
+            }
             if i == 0 && lost > 0 {
                 self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {lost} 點傷害（剩 {}）", n.props[3]).into() };
                 cx.notify();
@@ -126,8 +139,29 @@ impl GameView {
             }
         }
         self.scorched = standing;
+        for (i, kind) in afflicted {
+            let flag = if kind == field::Field::Poison { status::POISONED } else { status::ASLEEP };
+            if self.afflict(i, flag, cx) {
+                self.spend_field(i, kind);
+            }
+        }
         for n in dead {
             self.bury(n, cx);
+        }
+    }
+}
+
+impl GameView {
+    /// 中招的毒／睡眠力場從地上消失。
+    fn spend_field(&mut self, i: usize, kind: field::Field) {
+        // 對話與拖拉記著物件在清單裡的位置，這時先不移除。
+        if self.session.is_some() || self.drag.is_some() {
+            return;
+        }
+        let Ok(l) = &mut self.data else { return };
+        let Some(at) = l.map.npcs.get(i).map(|n| (n.cur.0, n.cur.1, n.tz)) else { return };
+        if field::remove(&mut l.map, &l.infos, self.is_si, at, kind) {
+            self.dirty = true;
         }
     }
 }

@@ -159,6 +159,11 @@ impl Npc {
         self.can_faint() && self.props[3] <= 0
     }
 
+    /// 聖者與隊友昏迷或睡著（物件旗標 1）：不能行動。
+    pub fn out_cold(&self) -> bool {
+        self.knocked_out() || self.can_faint() && self.flags >> 1 & 1 != 0
+    }
+
     /// 傷重到會死：聖者與隊友要低於 −力量/3（Exult `is_dying`），其他人歸零就死。
     pub fn is_dying(&self) -> bool {
         if self.can_faint() {
@@ -1357,8 +1362,7 @@ impl WorldMap {
         // 停下來的隊友和敵人不能疊在別人身上：互相堵住時會硬走過去，之後就卡在那裡。
         // 劇情替身等其他角色不動，免得走不到指定的路徑標記。
         if let Some(avatar) = self.npcs.first().map(|a| a.cur) {
-            for n in self.npcs.iter_mut().filter(|n| (n.follow || n.monster && n.alignment >= 2) && n.num > 0 && !n.unused && !n.scripted && !n.knocked_out() && n.path_goal.is_none_or(|g| g == n.cur))
-            {
+            for n in self.npcs.iter_mut().filter(|n| (n.follow || n.monster && n.alignment >= 2) && n.num > 0 && !n.unused && !n.scripted && !n.out_cold() && n.path_goal.is_none_or(|g| g == n.cur)) {
                 let z = n.tz as i32;
                 let Some((to, nz)) = step_aside(n.cur, avatar, &occupied, |x, y| col.lift_at(x, y, z, 3)) else { continue };
                 let (dx, dy) = (to.0 as i32 - n.cur.0 as i32, to.1 as i32 - n.cur.1 as i32);

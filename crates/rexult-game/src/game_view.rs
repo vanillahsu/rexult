@@ -187,6 +187,7 @@ mod scripts;
 mod sign;
 mod sleep;
 mod slider;
+mod status;
 mod traps;
 mod walks;
 
@@ -478,6 +479,8 @@ pub struct GameView {
     missiles: Vec<rexult_data::trap::Missile>,
     /// 上一個 tick 站在力場上的 NPC。
     scorched: std::collections::HashSet<usize>,
+    /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
+    ailments: std::collections::HashMap<usize, status::Ailment>,
     /// 照明術剩下的遊戲分鐘。
     light: u32,
     /// `ambient_light`：黑暗中也看得清楚。
@@ -736,6 +739,7 @@ impl GameView {
             traps: Vec::new(),
             missiles: Vec::new(),
             scorched: Default::default(),
+            ailments: Default::default(),
             light: 0,
             ambient: false,
             time_stop: 0,
@@ -985,6 +989,7 @@ impl GameView {
             self.foes_tick(cx);
             self.traps_tick();
             self.fields_tick(cx);
+            self.status_tick(cx);
             self.check_avatar_death();
         }
         self.mend_party();
@@ -1019,7 +1024,7 @@ impl GameView {
                 .iter_mut()
                 .enumerate()
                 .skip(1)
-                .filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.knocked_out() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i) && !riding.contains(i))
+                .filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.out_cold() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i) && !riding.contains(i))
             {
                 let d = (n.cur.0 as i32 - ax as i32).abs().max((n.cur.1 as i32 - ay as i32).abs());
                 n.action = None;
@@ -4087,6 +4092,7 @@ impl GameView {
         self.traps.clear();
         self.missiles.clear();
         self.scorched.clear();
+        self.ailments.clear();
         self.close_all();
         self.win_off.clear();
         let base = match &self.data {
