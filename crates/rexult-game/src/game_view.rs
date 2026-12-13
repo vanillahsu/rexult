@@ -83,6 +83,8 @@ fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_
 }
 
 /// 念出語音字幕的 usecode 函式（Exult `do_speech`）。
+/// 同時存在的怪物上限。
+const MAX_MONSTERS: usize = 100;
 const SPEECH_TEXT: u16 = 0x614;
 
 /// 等著復活的 NPC 與指定的屍體（位置、外形）。
@@ -891,6 +893,19 @@ impl GameView {
         let Some(now) = self.avatar() else { return };
         let Some(before) = self.swept_at.replace(now) else { return };
         let Ok(l) = &mut self.data else { return };
+        let monsters = l.map.cull_monsters(l.base_npcs, before, now);
+        for &i in &monsters {
+            // 盤問中的衛兵一併走人。
+            if let Some(n) = l.map.npcs.get_mut(i) {
+                n.action = None;
+            }
+            self.specials.remove(&i);
+        }
+        if !monsters.is_empty() {
+            l.map.sync_npc_objects();
+            self.dirty = true;
+            cx.notify();
+        }
         let gone = l.map.cull_temporary(before, now);
         if gone.is_empty() {
             return;
@@ -1224,7 +1239,8 @@ impl GameView {
                     let (shape, frame) = if d3 > 0 { (d3, (d2 & 0xff) as u8) } else { (d2 & 0x3ff, (d2 >> 10) as u8) };
                     let (sched, align, cnt) = (d1 >> 8, (d1 & 3) as u8, ((d1 & 0xff) >> 2).clamp(1, 6));
                     let info = l.monsters.get(&shape).copied().unwrap_or_default();
-                    if shape == 0 || l.map.npcs.len() > 400 {
+                    // 只數還在的：死掉、清掉的怪物仍佔清單位置。
+                    if shape == 0 || l.map.npcs.iter().skip(l.base_npcs).filter(|n| !n.unused).count() >= MAX_MONSTERS {
                         continue;
                     }
                     let mut placed = 0;

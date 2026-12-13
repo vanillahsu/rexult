@@ -2079,6 +2079,28 @@ impl WorldMap {
         num
     }
 
+    /// 聖者從 `old` 走到 `new` 換了 chunk 後，移除離開周圍 5×5 chunk 的怪物（Exult 的怪物是暫時物件）。
+    /// 編號 `base` 以後是怪物；只標成 `unused`，清單不縮短，別處記的編號才不會錯位。回傳移除的編號。
+    pub fn cull_monsters(&mut self, base: usize, old: (u16, u16), new: (u16, u16)) -> Vec<usize> {
+        let chunk = |v: u16| v as usize / 16 % CHUNKS_PER_SIDE;
+        if (chunk(old.0), chunk(old.1)) == (chunk(new.0), chunk(new.1)) {
+            return Vec::new();
+        }
+        // 世界是環狀的。
+        let far = |a: u16, b: u16| {
+            let d = chunk(a).abs_diff(chunk(b));
+            d.min(CHUNKS_PER_SIDE - d) > 2
+        };
+        let mut gone = Vec::new();
+        for (i, n) in self.npcs.iter_mut().enumerate().skip(base) {
+            if n.monster && !n.unused && !n.follow && (far(n.cur.0, new.0) || far(n.cur.1, new.1)) {
+                n.unused = true;
+                gone.push(i);
+            }
+        }
+        gone
+    }
+
     /// 主角從 `from` 走到 `to`（含高度）之後檢查附近的蛋；回傳要處理的事件。
     /// `roll` 提供 1..=100 的亂數（機率判斷）。
     pub fn check_eggs(&mut self, to: (i32, i32, i32), from: (i32, i32), hour: i64, mut roll: impl FnMut() -> u8) -> Vec<EggEvent> {
@@ -2170,6 +2192,19 @@ mod egg_tests {
     fn egg(tx: u16, kind: u8, criteria: u8, data1: u16, data2: u16) -> Egg {
         let area = if criteria == 7 { (0, 0, -1, -1) } else { (tx as i32, 100, tx as i32, 100) };
         Egg { tx, ty: 100, tz: 0, shape: 275, frame: 0, kind, criteria, distance: 0, prob: 100, nocturnal: false, once: true, hatched: false, auto_reset: false, data1, data2, data3: 0, area }
+    }
+
+    #[test]
+    fn monsters_left_far_behind_are_removed() {
+        let mut map = WorldMap::default();
+        let info = crate::monsters::MonsterInfo::default();
+        let near = map.spawn_monster(String::new(), 500, 0, (150, 100, 0), 2, &info);
+        let far = map.spawn_monster(String::new(), 500, 0, (100, 100, 0), 2, &info);
+        // 同一個 chunk 內走動不清。
+        assert!(map.cull_monsters(0, (160, 100), (161, 100)).is_empty());
+        assert_eq!(map.cull_monsters(0, (161, 100), (176, 100)), vec![far]);
+        assert!(!map.npcs[near].unused && map.npcs[far].unused);
+        assert_eq!(map.npcs.len(), 2);
     }
 
     #[test]
