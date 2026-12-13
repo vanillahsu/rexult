@@ -4854,23 +4854,12 @@ impl GameView {
         let indoors = view.lift_cutoff != 255;
         self.lift_cutoff = view.lift_cutoff;
         let mut c = l.renderer.render_with(&l.map, view, &self.effects);
-        // 日夜色調（Exult 用調色盤變化；這裡直接調亮度與偏藍）。室內不變。
-        let m = self.clock as i32; // 分鐘
-        let night = if indoors {
-            0.0
-        } else if (7 * 60..=18 * 60).contains(&m) {
-            0.0
-        } else if !(5 * 60..=20 * 60).contains(&m) {
-            1.0
-        } else if m < 7 * 60 {
-            (7 * 60 - m) as f32 / 120.0
-        } else {
-            (m - 18 * 60) as f32 / 120.0
-        };
         // 地城裡不分日夜都是暗的（Exult 用和夜晚同一個調色盤）。
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
         let dungeon = indoors && l.map.in_dungeon(kind, &l.infos, (avatar.0, avatar.1, az.clamp(0, 255) as u8));
-        let night = if dungeon { 1.0 } else { night };
+        // 日夜色調（Exult 用調色盤變化；這裡直接調亮度與偏藍）。和 Exult 一樣只看時間與地城，
+        // 屋子裡到晚上也是暗的，要靠燈。
+        let night = night_level(self.clock as i32, dungeon);
         // 光明法術、或身邊有火把與燈時夜色淡很多。
         let night = if self.light > 0 || self.ambient {
             night * 0.2
@@ -4887,15 +4876,15 @@ impl GameView {
                 px[2] = (px[2] as f32 * kb) as u8;
             }
         }
-        // 魔法風暴：偏紫的閃爍。
-        if !indoors && self.weather.0 == 3 {
+        // 魔法風暴：偏紫的閃爍（室內也看得到）。
+        if self.weather.0 == 3 {
             for px in c.rgba.as_chunks_mut::<4>().0 {
                 px[0] = px[0].saturating_add(25);
                 px[2] = px[2].saturating_add(40);
             }
         }
-        // 陰天／多雲：整體變暗；霧：往灰白混合。
-        if !indoors && matches!(self.weather.0, 4..=6) {
+        // 陰天／多雲：整體變暗；霧：往灰白混合。Exult 只在清晨和白天換這兩種調色盤，室內外都一樣。
+        if !dungeon && (5 * 60..20 * 60).contains(&self.clock) && matches!(self.weather.0, 4..=6) {
             let (k, fog) = match self.weather.0 {
                 4 => (0.9, 0.35),
                 5 => (0.9, 0.0),
@@ -4907,8 +4896,8 @@ impl GameView {
                 }
             }
         }
-        // 天氣：雨（斜線）或雪（白點）；室內不顯示。
-        if self.weather.0 != 0 && !indoors {
+        // 天氣：雨（斜線）或雪（白點）；室內只看得到魔法閃光。
+        if self.weather.0 != 0 && (!indoors || self.weather.0 == 3) {
             let seed = (self.clock as u64).wrapping_mul(2654435761);
             let (w, h) = (c.width as u64, c.height as u64);
             for k in 0..(w * h / 90) {
@@ -4964,6 +4953,30 @@ impl GameView {
         }
         self.image = make_image(&c.rgba, c.width, c.height, self.scale);
         self.dirty = false;
+    }
+}
+
+/// 夜色濃淡（0 白天、1 深夜）：5–7 時、18–20 時漸變；地城裡一律是深夜。
+fn night_level(minute: i32, dungeon: bool) -> f32 {
+    if dungeon || !(5 * 60..=20 * 60).contains(&minute) {
+        1.0
+    } else if minute < 7 * 60 {
+        (7 * 60 - minute) as f32 / 120.0
+    } else {
+        ((minute - 18 * 60) as f32 / 120.0).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod night_tests {
+    use super::night_level;
+
+    #[test]
+    fn night_follows_the_clock_except_in_dungeons() {
+        for (minute, level) in [(0, 1.0), (5 * 60, 1.0), (6 * 60, 0.5), (7 * 60, 0.0), (12 * 60, 0.0), (19 * 60, 0.5), (21 * 60, 1.0)] {
+            assert_eq!(night_level(minute, false), level, "{minute}");
+            assert_eq!(night_level(minute, true), 1.0);
+        }
     }
 }
 
