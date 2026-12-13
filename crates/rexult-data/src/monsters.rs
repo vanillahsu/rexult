@@ -159,6 +159,8 @@ pub struct WeaponShot {
     pub range: u8,
     /// 消耗的彈藥：>0 是彈藥家族（見 [`read_ammo_family`]）；負數是特殊（-1 武器本身、-2 耐久、-3 數量）。
     pub ammo: i16,
+    /// 飛彈每 100ms 前進幾格（Exult `missile_speed`）。
+    pub speed: u8,
 }
 
 pub fn read_weapon_shots(game: &GameDir) -> Result<HashMap<u16, WeaponShot>> {
@@ -172,7 +174,13 @@ pub fn read_weapon_shots(game: &GameDir) -> Result<HashMap<u16, WeaponShot>> {
         }
         let shape = u16::from_le_bytes([e[0], e[1]]) & 0x3ff;
         let r = e[2 + 6];
-        out.insert(shape, WeaponShot { uses: (r >> 1) & 3, range: r >> 3, ammo: i16::from_le_bytes([e[2], e[3]]) });
+        let speed = match ((e[9] >> 2) & 3, e[10] >> 5) {
+            (0, 0) => 3,
+            (0, 1 | 2) => 2,
+            (0, _) => 1,
+            _ => 4,
+        };
+        out.insert(shape, WeaponShot { uses: (r >> 1) & 3, range: r >> 3, ammo: i16::from_le_bytes([e[2], e[3]]), speed });
     }
     Ok(out)
 }

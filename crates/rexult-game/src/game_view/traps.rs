@@ -1,0 +1,102 @@
+//! 飛彈蛋（陷阱）：啟動後按間隔發射（Exult `Missile_launcher`）。
+
+use super::*;
+use rexult_data::trap;
+
+/// 一座啟動中的陷阱：蛋的索引，以及離下一發還有幾個 tick。
+pub(super) struct Trap {
+    pub egg: usize,
+    wait: u32,
+}
+
+/// 聖者離蛋超過這麼遠（大約畫面外）就先不發射。
+const SIGHT: (u16, u16) = (30, 23);
+
+impl GameView {
+    pub(super) fn arm_trap(&mut self, egg: usize) {
+        if !self.traps.iter().any(|t| t.egg == egg) {
+            self.traps.push(Trap { egg, wait: 0 });
+        }
+    }
+
+    /// 到時間的陷阱發射一發。
+    pub(super) fn traps_tick(&mut self) {
+        if self.traps.is_empty() {
+            return;
+        }
+        let mut traps = std::mem::take(&mut self.traps);
+        let rng = &mut self.rng;
+        let mut roll = |n: u32| next(rng, n);
+        let Ok(l) = &self.data else { return };
+        traps.retain_mut(|t| {
+            let Some(egg) = l.map.eggs.get(t.egg) else { return false };
+            let Some(a) = l.map.npcs.first().map(|a| a.cur) else { return true };
+            let (dx, dy) = (a.0.abs_diff(egg.tx), a.1.abs_diff(egg.ty));
+            // 「隊伍／主角靠近」的陷阱在範圍內不斷發射；其他條件只射一發。
+            let repeats = matches!(egg.criteria, 1 | 2);
+            let weapon = l.shots.get(&egg.data1);
+            let range = weapon.map_or(20, |s| s.range as i32);
+            if repeats && (dx > SIGHT.0 || dy > SIGHT.1 || dx.max(dy) as i32 > range) {
+                t.wait = 0;
+                return true;
+            }
+            if t.wait > 0 {
+                t.wait -= 1;
+                return true;
+            }
+            // 間隔以 200ms 為單位，我們一個 tick 是 250ms。
+            t.wait = ((egg.data2 >> 8) as u32 * 200 / 250).max(1);
+            let speed = weapon.map_or(4, |s| s.speed);
+            self.missiles.extend(trap::launch(egg, &l.map.npcs, &l.col, &self.closed_doors, range, speed, &mut roll));
+            repeats
+        });
+        self.traps = traps;
+    }
+
+    /// 飛行中的飛彈前進一步（每 100ms），打中就扣血。世界暫停時停在半空。
+    pub(super) fn missile_tick(&mut self, cx: &mut Context<Self>) {
+        if self.missiles.is_empty() || self.talking || self.choosing || self.time_stop > 0 || self.dying.is_some() {
+            return;
+        }
+        let worn = self.worn_shapes();
+        let mut missiles = std::mem::take(&mut self.missiles);
+        let mut dead = Vec::new();
+        let rng = &mut self.rng;
+        let mut roll = |n: u32| next(rng, n);
+        let Ok(l) = &mut self.data else { return };
+        missiles.retain_mut(|m| {
+            let i = match m.advance(&l.map.npcs, &l.col, &self.closed_doors) {
+                trap::Flight::Flying => return true,
+                trap::Flight::Spent => return false,
+                trap::Flight::Hit(i) => i,
+            };
+            let points = l.weapons.get(&m.weapon).map_or(0, |&d| d as i64);
+            let Some(n) = l.map.npcs.get_mut(i) else { return false };
+            let armor = match i {
+                0 => combat::armor_of(&l.armor, worn.iter().copied()),
+                _ if n.monster => n.props[6],
+                _ => combat::armor_of(&l.armor, n.items.iter().map(|it| it.shape)),
+            };
+            let lost = trap::strike(n, points, armor, &mut roll);
+            if i == 0 && lost > 0 {
+                self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {lost} 點傷害（剩 {}）", n.props[3]).into() };
+            } else if i != 0 && lost > 0 && n.is_dying() {
+                dead.push(i);
+            }
+            false
+        });
+        self.missiles = missiles;
+        for n in dead {
+            self.bury(n, cx);
+        }
+        self.dirty = true;
+        cx.notify();
+    }
+}
+
+fn next(rng: &mut u64, n: u32) -> u32 {
+    *rng ^= *rng << 13;
+    *rng ^= *rng >> 7;
+    *rng ^= *rng << 17;
+    (*rng % n.max(1) as u64) as u32
+}

@@ -40,6 +40,7 @@ pub mod spells;
 pub mod state;
 pub mod text;
 pub mod translation;
+pub mod trap;
 pub mod usecode;
 pub mod vm;
 pub mod walk;

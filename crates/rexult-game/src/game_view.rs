@@ -187,6 +187,7 @@ mod scripts;
 mod sign;
 mod sleep;
 mod slider;
+mod traps;
 mod walks;
 
 pub(crate) struct Loaded {
@@ -472,6 +473,9 @@ pub struct GameView {
     worn: Vec<(u8, u16)>,
     /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
     bolts: Vec<(f32, f32, f32, f32, u8)>,
+    /// 啟動中的陷阱。
+    traps: Vec<traps::Trap>,
+    missiles: Vec<rexult_data::trap::Missile>,
     /// 照明術剩下的遊戲分鐘。
     light: u32,
     /// `ambient_light`：黑暗中也看得清楚。
@@ -727,6 +731,8 @@ impl GameView {
             cur_root: (0.0, 0.0),
             worn: Vec::new(),
             bolts: Vec::new(),
+            traps: Vec::new(),
+            missiles: Vec::new(),
             light: 0,
             ambient: false,
             time_stop: 0,
@@ -796,6 +802,14 @@ impl GameView {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
             if this.update(cx, |t, cx| t.script_tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // 飛彈計時器（Exult 每半個標準影格走一步）。
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            if this.update(cx, |t, cx| t.missile_tick(cx)).is_err() {
                 break;
             }
         })
@@ -966,6 +980,7 @@ impl GameView {
         // 死亡流程中敵人不再追打（Exult 不打死者）。
         if self.dying.is_none() {
             self.foes_tick(cx);
+            self.traps_tick();
             self.check_avatar_death();
         }
         self.mend_party();
@@ -1141,6 +1156,7 @@ impl GameView {
             (*rng % 100) as u8 + 1
         });
         let mut voices = Vec::new();
+        let mut missiles = Vec::new();
         for ev in events {
             match ev {
                 rexult_data::state::EggEvent::Teleport(x, y, z) => {
@@ -1153,6 +1169,7 @@ impl GameView {
                 }
                 rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
                 rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
+                rexult_data::state::EggEvent::Missile(egg) => missiles.push(egg),
                 rexult_data::state::EggEvent::Voice { track, x, y, z } => voices.push((track, (x, y, z))),
                 rexult_data::state::EggEvent::Weather(w, len) => {
                     self.weather = (w, len.max(15) as u32);
@@ -1216,6 +1233,9 @@ impl GameView {
         self.dirty = true;
         for (fun, pos, shape, frame) in std::mem::take(&mut self.pending_eggs) {
             self.run_egg(fun, pos, shape, frame, cx);
+        }
+        for egg in missiles {
+            self.arm_trap(egg);
         }
         for (track, pos) in voices {
             self.talk.update(cx, |t, _| t.cue_speech(track as usize));
@@ -4032,6 +4052,8 @@ impl GameView {
         self.pending_talk = None;
         self.session = None;
         self.swept_at = None;
+        self.traps.clear();
+        self.missiles.clear();
         self.close_all();
         self.win_off.clear();
         let base = match &self.data {
@@ -4509,6 +4531,22 @@ impl GameView {
             }
         }
         effects::flash_and_shake(&mut c, self.lightning, self.quake, &mut self.rng);
+        // 陷阱的飛彈：亮點在目前位置，尾巴朝著來的方向。
+        for m in &self.missiles {
+            let (hx, hy) = m.pos();
+            let (dx, dy) = ((hx - m.from.0 as i32).signum(), (hy - m.from.1 as i32).signum());
+            for k in 0..3 {
+                let (px, py) = ((hx - view.tx) * 8 + 4 - dx * 3 * k, (hy - view.ty) * 8 - 2 - 4 * az - dy * 3 * k);
+                let s: i32 = if k == 0 { 1 } else { 0 };
+                for (ox, oy) in (-s..=s).flat_map(|oy| (-s..=s).map(move |ox| (ox, oy))) {
+                    let (qx, qy) = (px + ox, py + oy);
+                    if qx >= 0 && qy >= 0 && (qx as u32) < c.width && (qy as u32) < c.height {
+                        let i = ((qy as u32 * c.width + qx as u32) * 4) as usize;
+                        c.rgba[i..i + 3].copy_from_slice(if k == 0 { &[255, 255, 200] } else { &[220, 160, 80] });
+                    }
+                }
+            }
+        }
         // 飛行中的箭矢：在起點與終點之間插值，畫一個小亮點與尾巴。
         for &(x0, y0, x1, y1, age) in &self.bolts {
             let t = (age as f32 / 5.0).min(1.0);

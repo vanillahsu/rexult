@@ -300,7 +300,8 @@ impl SaveData {
             map.books = books.iter().copied().collect();
         }
         for (e, &h) in map.eggs.iter_mut().zip(&self.eggs_hatched) {
-            e.hatched = h;
+            // 陷阱讀檔後要能再啟動（和從地圖讀入時一樣）。
+            e.hatched = h && e.kind != 6;
         }
     }
 

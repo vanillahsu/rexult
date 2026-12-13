@@ -30,6 +30,13 @@ pub struct PathRequest {
 }
 
 impl Collision {
+    /// 什麼都不擋的空地（測試用）。
+    #[cfg(test)]
+    pub(crate) fn open() -> Self {
+        let bits = vec![0; TILES_PER_SIDE * TILES_PER_SIDE / 64];
+        Self { solid: HashMap::new(), terrain: bits.clone(), water: bits }
+    }
+
     /// `(x, y)` 在高度 `[z0, z1)` 之間有沒有擋路的物件（不含地形）。
     pub fn object_within(&self, x: i32, y: i32, z0: i32, z1: i32) -> bool {
         let at = (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16);

@@ -2028,6 +2028,8 @@ pub enum EggEvent {
     Music(u8),
     /// 天氣蛋：種類（1 雪 2 雨 …）與持續分鐘數。
     Weather(u8, u8),
+    /// 飛彈蛋（陷阱）開始運作；值是它在 `eggs` 的索引。
+    Missile(usize),
     /// 語音蛋：念第 `track` 段語音；`at` 是蛋的位置。
     Voice { track: u8, x: u16, y: u16, z: u8 },
 }
@@ -2112,6 +2114,7 @@ impl WorldMap {
         match g.kind {
             1 => events.push(EggEvent::Monster { data: (g.data1, g.data2, g.data3), x: g.tx, y: g.ty, z: g.tz }),
             2 => events.push(EggEvent::Music((g.data1 & 0xff) as u8)),
+            6 => events.push(EggEvent::Missile(i)),
             4 => events.push(EggEvent::Voice { track: (g.data1 & 0xff) as u8, x: g.tx, y: g.ty, z: g.tz }),
             5 if g.data2 != 0 => events.push(EggEvent::Usecode { fun: g.data2, x: g.tx, y: g.ty, z: g.tz, shape: g.shape, frame: g.frame }),
             8 => events.push(EggEvent::Weather((g.data1 & 0xff) as u8, (g.data1 >> 8) as u8)),
