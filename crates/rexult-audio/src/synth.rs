@@ -135,6 +135,11 @@ impl Player {
         self.opl.write(reg, val);
     }
 
+    /// 換音色庫（結局配樂用的和遊戲中不同），下一首起生效。
+    pub fn set_timbres(&mut self, timbres: HashMap<(u8, u8), Inst>) {
+        self.timbres = timbres;
+    }
+
     pub fn play(&mut self, song: Xmidi, repeat: bool) {
         self.stop();
         self.song = Some(song);

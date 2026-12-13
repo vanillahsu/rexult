@@ -21,6 +21,7 @@ pub mod effects;
 pub mod egg;
 pub mod field;
 pub mod flex;
+pub mod fli;
 pub mod font;
 pub mod forge;
 pub mod game;

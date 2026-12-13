@@ -405,6 +405,8 @@ pub enum Event {
     AttackAvatar,
     /// 念出一段語音（`U7SPEECH.SPC`／`SISPEECH.SPC` 的項目）。
     Speech(usize),
+    /// 通關（`true`）或失敗的結局。
+    Endgame(bool),
     /// 叫衛兵來抓聖者。
     CallGuards,
     /// 盤問中的衛兵收手。
@@ -3348,7 +3350,11 @@ impl Vm {
                 Value::Undef
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
-            "play_sound_effect" | "play_sound_effect2" | "set_time_palette" | "set_light" | "run_endgame" => Value::Int(1),
+            "play_sound_effect" | "play_sound_effect2" | "set_time_palette" | "set_light" => Value::Int(1),
+            "run_endgame" => {
+                self.events.push(Event::Endgame(p(0).int() != 0));
+                Value::Int(1)
+            }
             "start_speech" | "start_blocking_speech" => {
                 let Ok(track) = usize::try_from(p(0).int()) else {
                     self.events.push(Event::RemoveFace { shape: -1 });

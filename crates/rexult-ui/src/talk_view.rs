@@ -81,6 +81,7 @@ pub struct TalkView {
     picture: Option<Picture>,
     speech: Option<usize>,
     cued_speech: Option<usize>,
+    endgame: Option<bool>,
     faces: Option<Flex>,
     palette: Option<Palette>,
     patch: Option<Vec<u8>>,
@@ -135,6 +136,7 @@ impl TalkView {
             picture: None,
             speech: None,
             cued_speech: None,
+            endgame: None,
             faces,
             palette,
             patch: None,
@@ -568,6 +570,11 @@ impl TalkView {
         self.cued_speech = Some(track);
     }
 
+    /// usecode 宣告的結局。
+    pub fn take_endgame(&mut self) -> Option<bool> {
+        self.endgame.take()
+    }
+
     /// 要念的語音。
     pub fn take_speech(&mut self) -> Option<usize> {
         self.speech.take()
@@ -808,6 +815,7 @@ impl TalkView {
                 | Event::Quake { .. }) => self.scripts.push(e),
                 // 語音和字幕一起出來，由遊戲立刻播。
                 Event::Speech(track) => self.speech = Some(track),
+                Event::Endgame(won) => self.endgame = Some(won),
                 // 淡出淡入不等對話結束。
                 Event::Fade { out, cycles } => self.fade = Some((out, cycles)),
             }

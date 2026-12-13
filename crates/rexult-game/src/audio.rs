@@ -33,9 +33,14 @@ impl Speaking {
     }
 }
 
+type Timbres = std::collections::HashMap<(u8, u8), synth::Inst>;
+
 pub struct Music {
     player: Arc<Mutex<synth::Player>>,
     songs: Option<Flex>,
+    /// 遊戲中的音色庫，與結局配樂用的 `XMIDI.AD`（Exult 播 `ENDSCORE.XMI` 時換成它）。
+    timbres: Timbres,
+    score_timbres: Timbres,
     speech: Option<Flex>,
     voice: Arc<Mutex<Option<Speaking>>>,
     _stream: Option<cpal::Stream>,
@@ -50,8 +55,9 @@ impl Music {
         // 黑門用 U7VOICE.FLX 第 1 項的音色庫（Exult 也是），蛇島用 XMIDI.AD。
         let find = |name: &str| std::fs::read_dir(&st).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)));
         let u7 = find("U7VOICE.FLX").and_then(|p| Flex::open(p).ok()).and_then(|f| f.get(1).map(synth::parse_u7voice)).filter(|t| !t.is_empty());
-        let timbres = u7.unwrap_or_else(|| find("XMIDI.AD").and_then(|p| std::fs::read(p).ok()).map(|b| synth::parse_timbres(&b)).unwrap_or_default());
-        let player = Arc::new(Mutex::new(synth::Player::new(timbres)));
+        let score_timbres = find("XMIDI.AD").and_then(|p| std::fs::read(p).ok()).map(|b| synth::parse_timbres(&b)).unwrap_or_default();
+        let timbres = u7.unwrap_or_else(|| score_timbres.clone());
+        let player = Arc::new(Mutex::new(synth::Player::new(timbres.clone())));
         let songs = find("ADLIBMUS.DAT").and_then(|p| Flex::open(p).ok());
         let speech = find("U7SPEECH.SPC").or_else(|| find("SISPEECH.SPC")).and_then(|p| Flex::open(p).ok());
         let voice = Arc::new(Mutex::new(None));
@@ -59,7 +65,7 @@ impl Music {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("沒有音訊輸出：{e}")),
         };
-        Music { player, songs, speech, voice, _stream: stream, current: None, muted: false, status }
+        Music { player, songs, timbres, score_timbres, speech, voice, _stream: stream, current: None, muted: false, status }
     }
 
     fn open_stream(player: Arc<Mutex<synth::Player>>, voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
@@ -149,13 +155,40 @@ impl Music {
 
     /// 念出第 `num` 段語音（會蓋掉正在念的）；沒有這一段或靜音時不出聲。
     pub fn speak(&mut self, num: usize) {
+        if let Some(data) = self.speech.as_ref().and_then(|s| s.get(num)).map(<[u8]>::to_vec) {
+            self.speak_voc(&data);
+        }
+    }
+
+    /// 念出一段 VOC（會蓋掉正在念的）。
+    pub fn speak_voc(&mut self, data: &[u8]) {
         if self.muted {
             return;
         }
-        let Some(voice) = self.speech.as_ref().and_then(|s| s.get(num)).and_then(voc::parse) else { return };
+        let Some(voice) = voc::parse(data) else { return };
         if let Ok(mut v) = self.voice.lock() {
             *v = Some(Speaking { voice, pos: 0.0 });
         }
+    }
+
+    /// 停掉正在念的語音。
+    pub fn hush(&mut self) {
+        if let Ok(mut v) = self.voice.lock() {
+            *v = None;
+        }
+    }
+
+    /// 播放多曲 XMIDI 檔裡的第 `n` 首（不循環）。
+    pub fn play_score(&mut self, data: &[u8], n: usize) {
+        if self.muted {
+            return;
+        }
+        let Some(song) = Xmidi::parse_nth(data, n) else { return };
+        if let Ok(mut p) = self.player.lock() {
+            p.set_timbres(self.score_timbres.clone());
+            p.play(song, false);
+        }
+        self.current = None;
     }
 
     /// 播放曲號 `track`（`ADLIBMUS.DAT` 的項目編號）；255 或不存在 = 停止。
@@ -177,6 +210,7 @@ impl Music {
             return;
         };
         if let Ok(mut p) = self.player.lock() {
+            p.set_timbres(self.timbres.clone());
             p.play(song, repeat);
         }
         self.current = Some(t);

@@ -178,6 +178,7 @@ mod autofight;
 mod death;
 mod doors;
 mod effects;
+mod ending;
 mod fade;
 mod guards;
 mod monsters;
@@ -485,6 +486,10 @@ pub struct GameView {
     light: u32,
     /// `ambient_light`：黑暗中也看得清楚。
     ambient: bool,
+    /// 正在播的結局；蓋住整個畫面，世界暫停。
+    ending: Option<ending::Ending>,
+    /// 遊戲的 `static/` 目錄。
+    static_dir: std::path::PathBuf,
     /// `stop_time` 剩下的 tick。
     time_stop: u32,
     /// usecode 移開的鏡頭：（跟著的 NPC, 地點, 設定時聖者的位置）。聖者一走動就回來。
@@ -738,6 +743,8 @@ impl GameView {
             bolts: Vec::new(),
             traps: Vec::new(),
             missiles: Vec::new(),
+            ending: None,
+            static_dir: game.static_dir.clone(),
             scorched: Default::default(),
             ailments: Default::default(),
             light: 0,
@@ -871,6 +878,9 @@ impl GameView {
         if let Some(track) = self.talk.update(cx, |t, _| t.take_speech()) {
             self.music.speak(track);
         }
+        if let Some(won) = self.talk.update(cx, |t, _| t.take_endgame()) {
+            self.begin_ending(won, cx);
+        }
     }
 
     /// 走遠後清掉暫時物件（劇情的火焰之類）。usecode 對話或拖拉地上東西時先不清：它們記著物件在清單裡的位置。
@@ -897,6 +907,10 @@ impl GameView {
     fn tick(&mut self, cx: &mut Context<Self>) {
         // 視窗沒在重畫（被遮住）時也要出聲。
         self.play_speech(cx);
+        if self.ending.is_some() {
+            self.step_ending(cx);
+            return;
+        }
         if self.talking || self.choosing {
             return; // 對話與選擇性別時世界暫停。
         }
@@ -4093,6 +4107,7 @@ impl GameView {
         self.missiles.clear();
         self.scorched.clear();
         self.ailments.clear();
+        self.ending = None;
         self.close_all();
         self.win_off.clear();
         let base = match &self.data {
@@ -4813,6 +4828,12 @@ impl Render for GameView {
                             cx.notify();
                             return;
                         }
+                        if t.ending.is_some() {
+                            if matches!(k, "escape" | "space" | "enter") {
+                                t.skip_ending(cx);
+                            }
+                            return;
+                        }
                         // 取名畫面的按鍵都留給輸入框（不然打 f 會切全螢幕）。
                         if t.choosing {
                             if k == "f9" {
@@ -4937,6 +4958,7 @@ impl Render for GameView {
                     .children(self.sign_ui(cx))
                     .children(self.book_ui(cx))
                     .children(self.picture_ui(cx))
+                    .children(self.ending_ui(window, cx))
                     .when(self.choosing, |d| {
                         let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {
                             div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))

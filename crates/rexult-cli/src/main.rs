@@ -458,6 +458,7 @@ fn run() -> R<()> {
                         Event::Bark { npc, text } => println!("[#{npc} 說：{text}]"),
                         Event::Message(m) => println!("[訊息：{m}]"),
                         // 終端機沒有世界可以播放。
+                        Event::Endgame(won) => println!("[結局：{}]", if won { "通關" } else { "失敗" }),
                         Event::Script { .. }
                         | Event::HaltScripts(_)
                         | Event::Summon { .. }
