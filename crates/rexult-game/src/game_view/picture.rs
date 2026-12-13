@@ -45,6 +45,7 @@ impl GameView {
                     // 外框當成特效畫上去，半透明的部分才會和地圖混色。
                     let orb = l.renderer.sprite_origin(ORB_FRAME).map(|(xleft, yabove)| rexult_data::effects::Sprite {
                         num: ORB_FRAME,
+                        shape: false,
                         at: (view.tx, view.ty, 0),
                         follow: None,
                         off: (xleft, yabove),

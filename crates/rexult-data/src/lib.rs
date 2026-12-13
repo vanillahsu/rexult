@@ -40,6 +40,7 @@ pub mod palette;
 pub mod paperdoll;
 pub mod patch;
 pub mod patrol;
+pub mod projectile;
 pub mod render;
 pub mod save;
 pub mod script;

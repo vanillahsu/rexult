@@ -217,6 +217,7 @@ mod ending;
 mod errands;
 mod explosion;
 mod fade;
+mod flights;
 mod guards;
 mod hunger;
 mod keys;
@@ -258,6 +259,7 @@ pub(crate) struct Loaded {
     weapons: std::collections::HashMap<u16, u8>,
     armor: std::collections::HashMap<u16, u8>,
     shots: std::collections::HashMap<u16, rexult_data::monsters::WeaponShot>,
+    looks: rexult_data::projectile::Looks,
     /// 各武器出手的音效。
     weapon_sfx: std::collections::HashMap<u16, u16>,
     ammo_family: std::collections::HashMap<u16, u16>,
@@ -538,7 +540,7 @@ pub struct GameView {
     /// 身上穿戴／手持的東西：（欄位, shape）。物品本身仍在 `inventory` 裡。
     worn: Vec<(u8, u16)>,
     /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
-    bolts: Vec<(f32, f32, f32, f32, u8)>,
+    flights: Vec<rexult_data::projectile::Shot>,
     /// 啟動中的陷阱。
     traps: Vec<traps::Trap>,
     missiles: Vec<rexult_data::trap::Missile>,
@@ -717,6 +719,7 @@ impl GameView {
             let armor = rexult_data::monsters::read_armor(game).unwrap_or_default();
             let ready = rexult_data::monsters::read_ready(game).unwrap_or_default();
             let shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
+            let looks = rexult_data::projectile::Looks::load(game).unwrap_or_default();
             let powers = rexult_data::monsters::read_powers(game).unwrap_or_default();
             let explosives = rexult_data::monsters::read_explosives(game).unwrap_or_default();
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
@@ -749,6 +752,7 @@ impl GameView {
                 weapons,
                 armor,
                 shots,
+                looks,
                 weapon_sfx,
                 ammo_family,
                 ammo_damage,
@@ -850,7 +854,7 @@ impl GameView {
             cur_win: Win::Actor,
             cur_root: (0.0, 0.0),
             worn: Vec::new(),
-            bolts: Vec::new(),
+            flights: Vec::new(),
             traps: Vec::new(),
             missiles: Vec::new(),
             ending: None,
@@ -1105,13 +1109,6 @@ impl GameView {
             }
             self.labels.retain(|l| l.age < LABEL_TICKS);
             cx.notify();
-        }
-        if !self.bolts.is_empty() {
-            for b in &mut self.bolts {
-                b.4 += 1;
-            }
-            self.bolts.retain(|b| b.4 <= 5);
-            self.dirty = true;
         }
         // 時間停止：時鐘、NPC、戰鬥都不動；主角照走（另一個計時器）。
         if self.time_stop > 0 {
@@ -1804,10 +1801,12 @@ impl GameView {
         if let Some(num) = sound {
             self.music.swing(num);
         }
+        // 飛行物的畫面等這段借用結束再放出去。
+        let mut flight = None;
         if d > 2 {
             let mut removed = Vec::new();
-            self.bolts.push((apos.0 as f32, apos.1 as f32, t.cur.0 as f32, t.cur.1 as f32, 0));
             let comes_back = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| s.returns);
+            flight = wielded.map(|w| (t.cur, w, comes_back));
             if let (Some(k), None) = (thrown.filter(|_| !comes_back), spend) {
                 // 投擲：丟出一件，落在目標腳邊。
                 let (shape, frame) = (self.inventory[k].shape, self.inventory[k].frame);
@@ -1852,6 +1851,9 @@ impl GameView {
         let ammo_shot = ammo.filter(|_| d > 2);
         // 會丟的爆炸物貼身時拿在手上打，不引爆。
         let throwable = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| (1..=2).contains(&s.uses));
+        if let Some((aim, weapon, comes_back)) = flight {
+            self.shoot(0, aim, weapon, ammo, comes_back);
+        }
         if let Some(weapon) = wielded.filter(|_| !charged && (!throwable || (thrown.is_some() && d > 2))) {
             if self.detonate(combat::Detonation { at, weapon, ammo: ammo_shot, strength: str_ }) {
                 self.provoke(num, cx);
@@ -1971,9 +1973,9 @@ impl GameView {
                 self.music.play(9, false); // 戰鬥結束
             }
         }
-        if !out.bolts.is_empty() {
-            self.bolts.extend(out.bolts.iter().map(|&(x, y, tx, ty)| (x, y, tx, ty, 0)));
-            self.dirty = true;
+        for b in &out.bolts {
+            let returns = self.data.as_ref().ok().and_then(|l| l.shots.get(&b.weapon)).is_some_and(|s| s.returns);
+            self.shoot(b.shooter, b.to, b.weapon, b.ammo, returns);
         }
         self.seared.extend(out.seared.iter().copied());
         if out.hurt > 0 {
@@ -4698,6 +4700,7 @@ impl GameView {
         self.swept_at = None;
         self.traps.clear();
         self.missiles.clear();
+        self.flights.clear();
         self.scorched.clear();
         self.blasts.clear();
         self.bash = None;
@@ -5153,7 +5156,7 @@ impl GameView {
         self.view_origin = (view.tx, view.ty);
         let indoors = view.lift_cutoff != 255;
         self.lift_cutoff = view.lift_cutoff;
-        let mut c = l.renderer.render_with(&l.map, view, &self.effects);
+        let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
         // 地城裡不分日夜都是暗的（Exult 用和夜晚同一個調色盤）。
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
         let dungeon = indoors && l.map.in_dungeon(kind, &l.infos, (avatar.0, avatar.1, az.clamp(0, 255) as u8));
@@ -5215,47 +5218,6 @@ impl GameView {
             }
         }
         effects::flash_and_shake(&mut c, self.lightning, self.quake, &mut self.rng);
-        // 陷阱的飛彈：亮點在目前位置，尾巴朝著來的方向。
-        for m in &self.missiles {
-            let (hx, hy) = m.pos();
-            let (hx, hy) = (rexult_data::map::unwrap_near(hx, i32::from(ax)), rexult_data::map::unwrap_near(hy, i32::from(ay)));
-            let (dx, dy) = (rexult_data::map::delta(m.from.0.into(), hx).signum(), rexult_data::map::delta(m.from.1.into(), hy).signum());
-            for k in 0..3 {
-                let (px, py) = ((hx - view.tx) * 8 + 4 - dx * 3 * k, (hy - view.ty) * 8 - 2 - 4 * az - dy * 3 * k);
-                let s: i32 = if k == 0 { 1 } else { 0 };
-                for (ox, oy) in (-s..=s).flat_map(|oy| (-s..=s).map(move |ox| (ox, oy))) {
-                    let (qx, qy) = (px + ox, py + oy);
-                    if qx >= 0 && qy >= 0 && (qx as u32) < c.width && (qy as u32) < c.height {
-                        let i = ((qy as u32 * c.width + qx as u32) * 4) as usize;
-                        c.rgba[i..i + 3].copy_from_slice(if k == 0 { &[255, 255, 200] } else { &[220, 160, 80] });
-                    }
-                }
-            }
-        }
-        // 飛行中的箭矢：在起點與終點之間插值，畫一個小亮點與尾巴。
-        for &(x0, y0, x1, y1, age) in &self.bolts {
-            let (x0, y0, x1, y1) = {
-                let (sx, sy) = (rexult_data::map::unwrap_near(x0 as i32, i32::from(ax)), rexult_data::map::unwrap_near(y0 as i32, i32::from(ay)));
-                (sx as f32, sy as f32, rexult_data::map::unwrap_near(x1 as i32, sx) as f32, rexult_data::map::unwrap_near(y1 as i32, sy) as f32)
-            };
-            let t = (age as f32 / 5.0).min(1.0);
-            for k in 0..4 {
-                let tt = (t - k as f32 * 0.04).max(0.0);
-                let (wx, wy) = (x0 + (x1 - x0) * tt, y0 + (y1 - y0) * tt);
-                let (px, py) = (((wx - view.tx as f32) * 8.0 + 4.0) as i32, ((wy - view.ty as f32) * 8.0 + 2.0 - 4.0 * az as f32) as i32);
-                let s: i32 = if k == 0 { 1 } else { 0 };
-                for dy in -s..=s {
-                    for dx in -s..=s {
-                        let (qx, qy) = (px + dx, py + dy);
-                        if qx >= 0 && qy >= 0 && (qx as u32) < c.width && (qy as u32) < c.height {
-                            let i = ((qy as u32 * c.width + qx as u32) * 4) as usize;
-                            let v = if k == 0 { [255, 255, 200] } else { [220, 200, 120] };
-                            c.rgba[i..i + 3].copy_from_slice(&v);
-                        }
-                    }
-                }
-            }
-        }
         self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale));
         self.dirty = false;
     }

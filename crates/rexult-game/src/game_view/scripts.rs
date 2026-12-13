@@ -425,13 +425,15 @@ impl GameView {
             Aim::Tile(x, y) => Some((x, y)),
         };
         let Some(to) = to else { return };
-        self.bolts.push((from.0 as f32, from.1 as f32, to.0 as f32, to.1 as f32, 0));
-        self.dirty = true;
         // 爆炸性的法術和武器：打到哪裡炸到哪裡。
         let z = match aim {
             Aim::Npc(t) => l.map.npcs.get(t).map_or(0, |n| n.tz),
             Aim::Tile(..) => l.map.npcs.get(attacker).map_or(0, |n| n.tz),
         };
+        if self.flies(weapon, (from.0.into(), from.1.into()), (to.0.into(), to.1.into())) {
+            self.shoot(attacker, to, weapon, None, false);
+        }
+        self.dirty = true;
         if self.detonate(rexult_data::combat::Detonation { at: (to.0, to.1, z), weapon, ammo: None, strength }) {
             return;
         }
@@ -533,8 +535,12 @@ impl GameView {
                     self.pending_attacks.insert(npc, (aim, weapon));
                     continue;
                 }
-                Event::Bolt { from, to } => {
-                    self.bolts.push((from.0 as f32, from.1 as f32, to.0 as f32, to.1 as f32, 0));
+                Event::Bolt { from, to, weapon, missile } => {
+                    let from = (from.0 as i32, from.1 as i32, from.2 as i32);
+                    let to = (to.0 as i32, to.1 as i32);
+                    if missile.is_some() || self.flies(weapon, (from.0, from.1), to) {
+                        self.launch(super::flights::Launch { shooter: None, from, to, weapon, ammo: None, sprite: missile, returns: false });
+                    }
                     self.dirty = true;
                     continue;
                 }

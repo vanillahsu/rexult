@@ -9,8 +9,10 @@ const LOOP_LIMIT: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sprite {
-    /// `SPRITES.VGA` 裡的 shape 編號。
+    /// `SPRITES.VGA` 裡的 shape 編號（`shape` 時是 `SHAPES.VGA`）。
     pub num: u16,
+    /// 畫的是物件外形（飛行物）而不是特效圖。
+    pub shape: bool,
     /// 所在的 tile（x, y, lift）。
     pub at: (i32, i32, i32),
     /// 跟著哪個 NPC 走。
@@ -26,7 +28,7 @@ pub struct Sprite {
 impl Sprite {
     /// 在 `at` 原地播一次的特效。
     pub fn once(num: u16, at: (i32, i32, i32)) -> Self {
-        Sprite { num, at, follow: None, off: (0, 0), delta: (0, 0), frame: 0, reps: ONCE, age: 0 }
+        Sprite { num, shape: false, at, follow: None, off: (0, 0), delta: (0, 0), frame: 0, reps: ONCE, age: 0 }
     }
 
     /// 換下一格；回傳還要不要繼續畫。`frames` 是這個 shape 的影格數。
@@ -63,7 +65,7 @@ mod tests {
     use super::*;
 
     fn sprite(frame: i64, reps: i64) -> Sprite {
-        Sprite { num: 0, at: (10, 10, 0), follow: None, off: (0, 0), delta: (2, -1), frame, reps, age: 0 }
+        Sprite { num: 0, shape: false, at: (10, 10, 0), follow: None, off: (0, 0), delta: (2, -1), frame, reps, age: 0 }
     }
 
     fn frames_seen(mut s: Sprite, frames: i64) -> Vec<i64> {

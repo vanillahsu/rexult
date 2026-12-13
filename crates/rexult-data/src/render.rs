@@ -226,6 +226,11 @@ impl MapRenderer {
         self.sprites.get(num as usize).and_then(|f| f.get(f.len() / 4)).map_or(0, |f| f.width as i32)
     }
 
+    /// 某個物件外形有幾格。
+    pub fn shape_frames(&self, num: u16) -> usize {
+        self.counts.get(num as usize).map_or(0, |&n| n as usize)
+    }
+
     /// 某個特效有幾格。
     pub fn sprite_frames(&self, num: u16) -> i64 {
         self.sprites.get(num as usize).map_or(0, |f| f.len() as i64)
@@ -483,13 +488,19 @@ impl MapRenderer {
             }
         }
         for s in effects {
-            let Some(f) = self.sprites.get(s.num as usize).and_then(|v| v.get(s.frame.max(0) as usize)) else { continue };
+            let found = if s.shape { u8::try_from(s.frame).ok().and_then(|n| self.frame(s.num, n)) } else { self.sprites.get(s.num as usize).and_then(|v| v.get(s.frame.max(0) as usize)) };
+            let Some(f) = found else { continue };
             let (px, py) = s.pixel();
             // 換到畫面中心旁邊的那一份。
             let beside = |p: i32, anchor: i32| anchor + (p - anchor + SPAN * 4).rem_euclid(SPAN * 8) - SPAN * 4;
             let (px, py) = (beside(px, ox + w as i32 / 2), beside(py, oy + h as i32 / 2));
             // 特效的半透明像素一律混色（Exult 同樣如此）。
-            self.paint(&mut under, (w, h), f, (px - f.xleft - ox, py - f.yabove - oy), |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
+            let at = (px - f.xleft - ox, py - f.yabove - oy);
+            if s.shape {
+                self.blit(&mut under, (w, h), s.num, f, at.0, at.1);
+            } else {
+                self.paint(&mut under, (w, h), f, at, |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
+            }
         }
         let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
         for (px, &p) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(&under) {

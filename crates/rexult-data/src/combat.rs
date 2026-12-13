@@ -136,6 +136,16 @@ pub fn resisted(info: Option<&MonsterInfo>, damage: i64, kind: u8) -> i64 {
     }
 }
 
+/// 遠程攻擊射出去的一發（畫面用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bolt {
+    /// 出手的 NPC 索引。
+    pub shooter: usize,
+    pub to: (u16, u16),
+    pub weapon: u16,
+    pub ammo: Option<u16>,
+}
+
 #[derive(Debug, Default)]
 pub struct Outcome {
     /// 附近有敵人（播戰鬥音樂）。
@@ -144,8 +154,8 @@ pub struct Outcome {
     pub hurt: i64,
     /// 這一輪被打中弱點的怪物。
     pub seared: Vec<usize>,
-    /// 射出的彈道（起點 x, y、終點 x, y）。
-    pub bolts: Vec<(f32, f32, f32, f32)>,
+    /// 射出的彈道。
+    pub bolts: Vec<Bolt>,
     /// 這一輪可以使用特殊能力的敵方。
     pub casters: Vec<usize>,
     /// 倒下的 NPC（聖者除外）；已標成死亡，掉落物由呼叫端處理。
@@ -557,7 +567,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 let dealt = strike(hit_bonus(field.hit_flags, [Some(shot.weapon), ammo]), skill + ranged_bonus(uses, d), defence, strength, points(Some(shot.weapon)) + extra, prot, roll);
                 damage = dealt.unwrap_or(0);
                 out.swings.push((i, Some(shot.weapon)));
-                out.bolts.push((pos.0 as f32, pos.1 as f32, tpos.0 as f32, tpos.1 as f32));
+                out.bolts.push(Bolt { shooter: i, to: tpos, weapon: shot.weapon, ammo });
                 hit = dealt.map(|_| power_of(Some(shot.weapon)) | power_of(ammo));
                 used = (Some(shot.weapon), ammo);
                 if let Some(item) = shot.ammo.and_then(|k| n.items.get_mut(k).map(|it| (k, it))) {

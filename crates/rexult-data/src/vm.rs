@@ -20,6 +20,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// usecode 值。`Undef` 是「未初始化」，多數情況下視為整數 0。
+/// 人出手的高度（身高約 4，四分之三處；Exult `get_missile_tile`）。
+const SHOULDER: i64 = 3;
+
 /// usecode 座標版的跨接縫差值與距離（[`crate::map::delta`]）。
 fn delta(from: i64, to: i64) -> i64 {
     i64::from(crate::map::delta(from as i32, to as i32))
@@ -407,8 +410,12 @@ pub enum Event {
     },
     /// 一道飛行中的彈道（`attack_object`）。
     Bolt {
-        from: (i64, i64),
+        /// 出手的位置與高度。
+        from: (i64, i64, i64),
         to: (i64, i64),
+        weapon: u16,
+        /// `fire_projectile` 指定的飛行物外形。
+        missile: Option<u16>,
     },
     /// 附近的人起來打聖者（`attack_avatar`）。
     AttackAvatar,
@@ -1290,7 +1297,8 @@ impl Vm {
             let points = self.weapon_points(weapon).unwrap_or(1);
             self.damage(t, strength, points, 0);
         }
-        self.events.push(Event::Bolt { from: (a.0, a.1), to: (b.0, b.1) });
+        let lift = if self.npc_of(from).is_some() { SHOULDER } else { 0 };
+        self.events.push(Event::Bolt { from: (a.0, a.1, a.2 + lift), to: (b.0, b.1), weapon: weapon as u16, missile: None });
         self.detonate(to);
         true
     }
@@ -1430,7 +1438,7 @@ impl Vm {
     }
 
     /// `fire_projectile(發射者, 方向 0–7, 飛彈, 傷害, …)`：直線飛 31 格，打到第一個 NPC 為止。
-    fn fire_projectile(&mut self, from: &Value, dir: i64, points: i64) {
+    fn fire_projectile(&mut self, from: &Value, dir: i64, points: i64, (weapon, missile): (i64, i64)) {
         const DIRS: [(i64, i64); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
         let Some(start) = self.pos_of(from) else { return };
         let shooter = self.npc_of(from);
@@ -1445,7 +1453,10 @@ impl Vm {
                 break;
             }
         }
-        self.events.push(Event::Bolt { from: (start.0, start.1), to: end });
+        let lift = if shooter.is_some() { SHOULDER } else { 0 };
+        // 負的飛彈外形是看不見的一發（Exult `skip_render`）。
+        let Ok(missile) = u16::try_from(missile) else { return };
+        self.events.push(Event::Bolt { from: (start.0, start.1, start.2 + lift), to: end, weapon: weapon as u16, missile: Some(missile) });
     }
 
     /// 黑門的天象儀：依 `state`（0–9）重排太陽儀旁的八顆行星（Exult 的位移表）。
@@ -2818,6 +2829,7 @@ impl Vm {
             "sprite_effect" => {
                 // (特效, tx, ty, dx, dy, 影格, 次數)
                 let sprite = crate::effects::Sprite {
+                    shape: false,
                     num: p(0).int().clamp(0, 0xffff) as u16,
                     at: (p(1).int() as i32, p(2).int() as i32, 0),
                     follow: None,
@@ -2834,6 +2846,7 @@ impl Vm {
                 // (對象, 特效, -x 位移, -y 位移, dx, dy, 影格, 次數)
                 if let Some(on) = self.script_target(&p(0)) {
                     let sprite = crate::effects::Sprite {
+                        shape: false,
                         num: p(1).int().clamp(0, 0xffff) as u16,
                         at: (0, 0, 0),
                         follow: None,
@@ -3147,7 +3160,7 @@ impl Vm {
                 Value::Undef
             }
             "fire_projectile" => {
-                self.fire_projectile(&p(0), p(1).int(), p(3).int());
+                self.fire_projectile(&p(0), p(1).int(), p(3).int(), (p(4).int(), p(2).int()));
                 Value::Undef
             }
             "set_orrery" => {
@@ -3826,7 +3839,11 @@ mod tests {
         assert!((180..=198).contains(&hp), "{hp}");
         assert_eq!(
             vm.drain_events(),
-            vec![Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 }, Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 }, Event::Bolt { from: (0, 0), to: (0, 0) },]
+            vec![
+                Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 },
+                Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 },
+                Event::Bolt { from: (0, 0, 3), to: (0, 0), weapon: 547, missile: None },
+            ]
         );
     }
 
@@ -3876,9 +3893,13 @@ mod tests {
         vm.npcs.push(NpcInfo { shape: 721, pos: (10, 10, 0), ..Default::default() });
         vm.npcs.push(NpcInfo { shape: 500, pos: (15, 10, 0), props: [10, 0, 0, 200, 0, 0, 0, 0, 0, 0], ..Default::default() });
         // 往東飛，打到第一個 NPC 就停。
-        vm.fire_projectile(&Value::Ptr(0), 2, 5);
+        vm.fire_projectile(&Value::Ptr(0), 2, 5, (597, 722));
         assert!(vm.npcs[1].props[3] < 200);
-        assert_eq!(vm.drain_events(), vec![Event::Bolt { from: (10, 10), to: (15, 10) }]);
+        assert_eq!(vm.drain_events(), vec![Event::Bolt { from: (10, 10, 3), to: (15, 10), weapon: 597, missile: Some(722) }]);
+        // 沒指定外形的直射照樣傷人，只是看不到。
+        let before = vm.npcs[1].props[3];
+        vm.fire_projectile(&Value::Ptr(0), 2, 5, (597, -1));
+        assert!(vm.npcs[1].props[3] < before && vm.drain_events().is_empty());
         // 沒有六分儀：地圖不標位置。
         vm.show_map(0);
         vm.show_map(9);

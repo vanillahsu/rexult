@@ -56,9 +56,10 @@ impl GameView {
 
     /// 飛行中的飛彈前進一步（每 100ms），打中就扣血。世界暫停時停在半空。
     pub(super) fn missile_tick(&mut self, cx: &mut Context<Self>) {
-        if self.missiles.is_empty() || self.talking || self.choosing || self.time_stop > 0 || self.dying.is_some() {
+        if (self.missiles.is_empty() && self.flights.is_empty()) || self.talking || self.choosing || self.time_stop > 0 || self.dying.is_some() {
             return;
         }
+        self.flights.retain_mut(rexult_data::projectile::Shot::advance);
         let worn = self.worn_shapes();
         let mut missiles = std::mem::take(&mut self.missiles);
         let mut dead = Vec::new();
