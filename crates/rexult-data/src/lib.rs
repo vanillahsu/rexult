@@ -14,6 +14,7 @@
 
 pub mod barge;
 pub mod bodies;
+pub mod book;
 pub mod combat;
 pub mod dialog;
 pub mod effects;

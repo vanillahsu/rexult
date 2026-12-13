@@ -4671,6 +4671,7 @@ impl Render for GameView {
                     .children(gumps_ui)
                     .children(self.slider_ui(cx))
                     .children(self.sign_ui(cx))
+                    .children(self.book_ui(cx))
                     .children(self.picture_ui(cx))
                     .when(self.choosing, |d| {
                         let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {

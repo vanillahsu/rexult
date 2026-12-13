@@ -403,6 +403,12 @@ pub enum Event {
     },
     /// 附近的人起來打聖者（`attack_avatar`）。
     AttackAvatar,
+    /// `book_mode` 之後累積的文字：顯示成書或卷軸。
+    Book {
+        scroll: bool,
+        serpentine: bool,
+        text: String,
+    },
     /// `clone`：照 NPC `npc` 複製一個善良、加入戰鬥的分身（排在 NPC 清單最後面）。
     Clone {
         npc: usize,
@@ -736,6 +742,13 @@ const BARGE_SHAPE: u16 = 961;
 const FLAG_OKAY_TO_LAND: i64 = 21;
 pub const FLAG_IN_PARTY: u32 = 6;
 pub const FLAG_MET: u32 = 28;
+/// `book_mode` 打開中的書。
+struct Book {
+    scroll: bool,
+    serpentine: bool,
+    serpent_isle: bool,
+    text: String,
+}
 
 pub struct Vm {
     game: GameKind,
@@ -758,6 +771,7 @@ pub struct Vm {
     pub npcs: Vec<NpcInfo>,
     /// 怪物從這個編號開始。
     monster_base: Option<usize>,
+    reading: Option<Book>,
     pub hour: i64,
     pub minute: i64,
     rng: u64,
@@ -840,6 +854,7 @@ impl Vm {
             events: Vec::new(),
             npcs: Vec::new(),
             monster_base: None,
+            reading: None,
             hour: 9,
             minute: 0,
             rng: 0x2545_f491_4f6c_dd1d,
@@ -1021,6 +1036,7 @@ impl Vm {
         self.awaiting_choice = false;
         self.awaiting_target = false;
         self.initializing_loop = false;
+        self.reading = None;
     }
 
     /// 回應 [`Stop::Choice`]：選第 `index` 個答案。
@@ -1611,6 +1627,26 @@ impl Vm {
         }
     }
 
+    /// `book_mode(item)`：之後的文字寫進書（或卷軸）裡。
+    fn open_book(&mut self, v: &Value) {
+        let shape = self.obj_of(v).and_then(|i| self.objs.get(i)).map_or(0, |o| o.shape as i64);
+        // 蛇形文字寫的書，聖者還不會讀（`read` 旗標）時用蛇形字型。
+        let read = self.npcs.first().is_some_and(|a| a.flags >> FLAG_READ & 1 != 0);
+        let serpentine = matches!(shape, 705 | 707) && !read;
+        self.reading = Some(Book { scroll: matches!(shape, 707 | 797), serpentine, serpent_isle: self.game == GameKind::SerpentIsle, text: String::new() });
+    }
+
+    /// 有還沒給玩家看的書頁就送出事件。
+    fn show_book(&mut self) -> bool {
+        let Some(book) = &mut self.reading else { return false };
+        if book.text.is_empty() {
+            return false;
+        }
+        let (scroll, serpentine, text) = (book.scroll, book.serpentine, std::mem::take(&mut book.text));
+        self.events.push(Event::Book { scroll, serpentine, text });
+        true
+    }
+
     fn append_string(&mut self, s: &str) {
         self.string.get_or_insert_with(String::new).push_str(s);
     }
@@ -1618,6 +1654,15 @@ impl Vm {
     /// `say`：把累積的字串依 `~` 分段，`*` 為額外的等待按鍵（Exult `say_string`）。
     fn say_string(&mut self) {
         let Some(text) = self.string.take() else { return };
+        // 書本模式：整段收進書裡，不分成對話（Exult `show_book`）。
+        if let Some(book) = &mut self.reading {
+            if !book.text.is_empty() && !book.text.ends_with('*') {
+                // 蛇島的卷軸每段之間換頁。
+                book.text.push(if book.scroll && book.serpent_isle { '*' } else { '~' });
+            }
+            book.text.push_str(&text);
+            return;
+        }
         let mut rest = text.as_str();
         while !rest.is_empty() {
             if let Some(r) = rest.strip_prefix('*') {
@@ -1647,6 +1692,10 @@ impl Vm {
     pub fn run(&mut self) -> Stop {
         let mut steps = 0u64;
         loop {
+            // 問問題或結束前，書要先讓玩家看完。
+            if (self.awaiting_choice || self.awaiting_target || self.awaiting_number.is_some() || (self.frames.is_empty() && self.say_queue.is_empty())) && self.show_book() {
+                return Stop::Click;
+            }
             if self.awaiting_choice {
                 return Stop::Choice;
             }
@@ -2803,6 +2852,10 @@ impl Vm {
                 self.events.push(Event::WizardEye { ticks: p(0).int() });
                 Value::Undef
             }
+            "book_mode" => {
+                self.open_book(&p(0));
+                Value::Undef
+            }
             "close_gumps" => {
                 self.events.push(Event::CloseGumps);
                 Value::Int(1)
@@ -3258,7 +3311,6 @@ impl Vm {
             | "play_sound_effect2"
             | "set_time_palette"
             | "set_light"
-            | "book_mode"
             | "start_blocking_speech"
             | "run_endgame"
             | "stop_arresting"
@@ -3545,6 +3597,17 @@ mod tests {
             vm.drain_events(),
             vec![Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 }, Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 }, Event::Bolt { from: (0, 0), to: (0, 0) },]
         );
+    }
+
+    #[test]
+    fn book_mode_collects_text_into_one_book() {
+        let uc = one_function(0x500, b"A~B\0", 0, 0, &[0x1c, 0, 0, 0x33, 0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.start(0x500, Value::Int(0), 1, &[]).unwrap();
+        vm.open_book(&Value::Int(0));
+        assert_eq!(vm.run(), Stop::Click);
+        assert_eq!(vm.drain_events(), vec![Event::Book { scroll: false, serpentine: false, text: "A~B".into() }]);
+        assert!(matches!(vm.run(), Stop::Done(_)));
     }
 
     #[test]

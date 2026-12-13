@@ -44,6 +44,17 @@ impl EventEmitter<CloseTalk> for TalkView {}
 /// 對話時周圍的世界：物件、NPC 位置、容器內容。
 type Surroundings = (Vec<WorldObj>, Vec<(usize, (i64, i64, i64))>, std::collections::HashMap<usize, Vec<rexult_data::vm::ItemEntry>>);
 
+/// 打開中的書或卷軸。分幾頁由畫面端依字型算（[`TalkView::set_spreads`]）。
+#[derive(Debug, Clone)]
+pub struct OpenBook {
+    pub scroll: bool,
+    pub serpentine: bool,
+    pub text: String,
+    /// 目前翻到第幾面（書一面是左右兩欄）。
+    pub page: usize,
+    spreads: usize,
+}
+
 pub struct TalkView {
     game: GameDir,
     vm: Result<Vm, String>,
@@ -64,6 +75,8 @@ pub struct TalkView {
     /// 見 [`Self::set_held`]。
     held: Option<usize>,
     sign: Option<(u16, Vec<String>, bool)>,
+    /// 打開中的書或卷軸。
+    reading: Option<OpenBook>,
     /// 蓋住畫面的地圖或水晶球影像。
     picture: Option<Picture>,
     faces: Option<Flex>,
@@ -116,6 +129,7 @@ impl TalkView {
             page_start: 0,
             held: None,
             sign: None,
+            reading: None,
             picture: None,
             faces,
             palette,
@@ -363,6 +377,16 @@ impl TalkView {
     }
 
     /// 正在顯示的告示牌（遊戲畫面另外畫）。
+    pub fn open_book(&self) -> Option<&OpenBook> {
+        self.reading.as_ref()
+    }
+
+    pub fn set_spreads(&mut self, spreads: usize) {
+        if let Some(b) = &mut self.reading {
+            b.spreads = spreads.max(1);
+        }
+    }
+
     pub fn sign(&self) -> Option<&(u16, Vec<String>, bool)> {
         self.sign.as_ref()
     }
@@ -406,7 +430,13 @@ impl TalkView {
 
     /// 收起告示牌、地圖；之後沒有別的話要說就直接回到遊戲。
     pub fn dismiss_sign(&mut self, cx: &mut Context<Self>) {
-        if self.sign.is_none() && self.picture.is_none() {
+        // 書還有下一頁就翻頁。
+        if let Some(book) = self.reading.as_mut().filter(|b| b.page + 1 < b.spreads) {
+            book.page += 1;
+            cx.notify();
+            return;
+        }
+        if self.sign.is_none() && self.picture.is_none() && self.reading.is_none() {
             return;
         }
         self.advance();
@@ -649,6 +679,7 @@ impl TalkView {
     fn advance(&mut self) {
         self.page_start = self.log.len();
         self.sign = None;
+        self.reading = None;
         self.picture = None;
         let Ok(vm) = &mut self.vm else { return };
         let stop = vm.run();
@@ -673,6 +704,10 @@ impl TalkView {
                 Event::Sign { gump, lines, serpentine } => {
                     self.log.push(Line::Note(lines.join("\n")));
                     self.sign = Some((gump, lines, serpentine));
+                }
+                Event::Book { scroll, serpentine, text } => {
+                    self.log.push(Line::Note(pretty(&text).replace('~', "\n")));
+                    self.reading = Some(OpenBook { scroll, serpentine, text, page: 0, spreads: 1 });
                 }
                 Event::ResetFace => {
                     self.faces_on.reset();
@@ -792,7 +827,7 @@ impl TalkView {
 
     /// 鍵盤操作：空白／Enter 繼續或離開；數字鍵 1–9 選第幾個關鍵字。回傳是否處理了按鍵。
     pub fn key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        if matches!(self.state, State::Click) && (self.sign.is_some() || self.picture.is_some()) && matches!(key, "space" | "enter") {
+        if matches!(self.state, State::Click) && (self.sign.is_some() || self.reading.is_some() || self.picture.is_some()) && matches!(key, "space" | "enter") {
             self.dismiss_sign(cx);
             return true;
         }
@@ -850,7 +885,7 @@ impl TalkView {
 impl TalkView {
     /// 遊戲內的對話畫面（仿原版）：NPC 的臉與台詞框在畫面上方，主角的臉與可選的關鍵字在下方，世界仍看得見。
     fn render_compact(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.sign.is_some() || self.picture.is_some() {
+        if self.sign.is_some() || self.reading.is_some() || self.picture.is_some() {
             return div().into_any_element();
         }
         let parchment = rgb(0xe8dab0);

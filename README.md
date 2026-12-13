@@ -48,7 +48,7 @@ cargo run --release -p rexult-cli -- talk "<遊戲目錄>" 1 --usecode out/patch
 `rexult_data::vm` 是照 Exult `Usecode_internal::run` 寫的 usecode 虛擬機：堆疊機、`converse`／`cmps` 答案流程、全域旗標、
 BG／SI 的對話用 intrinsic（答案清單、頭像、NPC 屬性與旗標、計時器…）。它是**可暫停**的：`run()` 在需要玩家輸入時回傳
 `Stop::Click`／`Stop::Choice`／`Stop::Number`（蛇島拉桿回答數字，遊戲裡是原版的拉桿 gump），畫面事件（台詞、頭像）由 `drain_events()` 取出，所以 CLI 與編輯器的「對話」分頁共用同一份核心。
-告示、墓碑、路牌（`display_runes`）用原版 gump 與符文字型顯示（套用譯文時牌子上仍是原文符文）；若有 `translations/{bg,si}.signs.zh-TW.json`，牌子下方附中文說明（鍵是 `translation::sign_key`）。穿戴判斷（`is_readied`、同伴會徽章）依身上實際裝備。物品歸屬、能否放置、水面、清除區域、改日程與蛇島鑰匙圈（存進存檔）也已支援。角色變形與劇情指定的戰鬥（指定對手、傷害、彈道）已支援；攻擊模式只記錄不影響行為。布地圖（有六分儀會標位置）、水晶球看遠方、鏡頭移動、照明、時間停止、virtue stone、末日法術、黑門天象儀、分身（`clone`）與巫師之眼（`wizard_eye`，期間方向鍵或右鍵移動視線、Esc 結束）也已支援；船、馬車、飛毯可以駕駛（按住右鍵控制方向）。音效尚未實作；衛兵呼叫（`call_guards`，缺逮捕行程）與書本／卷軸的分頁版面（`book_mode`，文字目前走對話框）也還沒做。
+告示、墓碑、路牌（`display_runes`）用原版 gump 與符文字型顯示（套用譯文時牌子上仍是原文符文）；若有 `translations/{bg,si}.signs.zh-TW.json`，牌子下方附中文說明（鍵是 `translation::sign_key`）。穿戴判斷（`is_readied`、同伴會徽章）依身上實際裝備。物品歸屬、能否放置、水面、清除區域、改日程與蛇島鑰匙圈（存進存檔）也已支援。角色變形與劇情指定的戰鬥（指定對手、傷害、彈道）已支援；攻擊模式只記錄不影響行為。布地圖（有六分儀會標位置）、水晶球看遠方、鏡頭移動、照明、時間停止、virtue stone、末日法術、黑門天象儀、分身（`clone`）與巫師之眼（`wizard_eye`，期間方向鍵或右鍵移動視線、Esc 結束）也已支援；船、馬車、飛毯可以駕駛（按住右鍵控制方向）。書本與卷軸用原版 gump 分頁顯示（`book_mode`，點一下或按空白鍵翻頁；英文用原版點陣字，中譯用系統字型）。音效尚未實作；衛兵呼叫（`call_guards`，缺逮捕行程）也還沒做。
 黑門以事件 1（雙擊）進入對話，蛇島以事件 9（chat）。補丁以函式 id 覆蓋原函式，與 Exult 的 `patch/usecode` 相同。
 編輯器的「對話」分頁可勾選「套用目前的譯文」，即時預覽翻譯後的對話。
 `REXULT_TRACE=1` 會把每次 intrinsic 呼叫印到 stderr。

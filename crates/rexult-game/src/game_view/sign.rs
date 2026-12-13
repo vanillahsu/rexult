@@ -1,6 +1,7 @@
 //! `display_runes` 的告示、墓碑、路牌（原版 gump 加符文字型；版面照 Exult 的 `Sign_gump`）。
 
 use super::*;
+use rexult_data::book::paginate;
 use rexult_data::font::{BitmapFont, CjkFont, TextRenderer, TextStyle};
 use rexult_data::translation::sign_key;
 
@@ -14,6 +15,8 @@ pub(super) struct SignArt {
     cjk: std::cell::OnceCell<Option<CjkFont>>,
     /// 目前這塊牌子畫好的字：`(內容, 倍率)` 相同就沿用。
     cache: Option<((u16, Vec<String>, bool, u32), Vec<Line>)>,
+    /// 目前這本書畫好的各面。
+    book_cache: Option<(BookKey, Vec<Spread>)>,
     /// 牌子下方的中文說明（[`sign_key`] → 說明）。
     pub(super) captions: std::collections::HashMap<String, String>,
 }
@@ -53,7 +56,7 @@ impl SignArt {
     pub(super) fn new(game: &GameDir) -> Self {
         let open = |n: &str| game.file(n).ok().and_then(|p| Flex::open(p).ok());
         let palette = open("PALETTES.FLX").and_then(|f| Palette::from_flex(&f, 0).ok());
-        Self { fonts: open("FONTS.VGA"), palette, cjk: Default::default(), cache: None, captions: Default::default() }
+        Self { fonts: open("FONTS.VGA"), palette, cjk: Default::default(), cache: None, book_cache: None, captions: Default::default() }
     }
 
     fn lines(&mut self, key: (u16, Vec<String>, bool, u32), si: bool) -> Vec<Line> {
@@ -97,7 +100,97 @@ impl SignArt {
     }
 }
 
+/// 一面書（左右兩欄）或一面卷軸上畫好的字；座標與大小是放大後的畫面像素。
+type Spread = Vec<Line>;
+
+/// `(卷軸, 蛇形, 內容, 倍率)`。
+type BookKey = (bool, bool, String, u32);
+
+impl SignArt {
+    /// 書與卷軸的所有頁面（版面照 Exult 的 `Book_gump`／`Scroll_gump`）。
+    pub(super) fn book(&mut self, key: BookKey, si: bool) -> &[Spread] {
+        if self.book_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let pages = self.draw_book(&key, si).unwrap_or_default();
+            self.book_cache = Some((key, pages));
+        }
+        self.book_cache.as_ref().map_or(&[], |(_, v)| v)
+    }
+
+    fn draw_book(&self, (scroll, serpentine, text, scale): &(bool, bool, String, u32), si: bool) -> Option<Vec<Spread>> {
+        let columns: &[(i32, i32, i32, i32)] = if *scroll { &[(51, 31, 142, 118)] } else { &[(35, 8, 125, 130), (173, 8, 125, 130)] };
+        let &(_, _, width, height) = columns.first()?;
+        let font_no = if *serpentine { 8 } else { 4 };
+        let palette = self.palette.as_ref()?;
+        let font = BitmapFont::from_shape_bytes(self.fonts.as_ref()?.get(font_no)?, LEADS[font_no]).ok()?;
+        let text = text.replace('@', "\"");
+        let cjk = if font.covers(&text.replace(['~', '*'], " ")) { None } else { self.cjk.get_or_init(CjkFont::find_system).as_ref() };
+        let k = *scale as i32;
+        let (hi, lo) = font.extents();
+        // 漢字直接用畫面解析度畫（先畫原版大小再放大會糊掉）；英文用原版點陣字放大。
+        let (line_height, width) = if cjk.is_some() { (13, width * k) } else { (hi + lo + 1, width) };
+        let style = TextStyle { cjk_px: (12 * k) as f32, color: [40, 26, 12], ..Default::default() };
+        let renderer = TextRenderer { latin: if cjk.is_some() { None } else { Some(&font) }, cjk, palette };
+        let wrap = |s: &str| renderer.wrap(s, &style, width).lines().map(str::to_string).collect();
+        let pages = paginate(&text, (height / line_height).max(1) as usize, columns.len(), *scroll, si, &wrap);
+        pages
+            .chunks(columns.len())
+            .map(|spread| {
+                let mut out = Vec::new();
+                for (page, &(x, y, ..)) in spread.iter().zip(columns) {
+                    for (i, line) in page.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+                        let (canvas, zoom) = if cjk.is_some() { (renderer.render(line, &style).ok()?, 1) } else { (font.draw_line(line, palette), *scale) };
+                        let image = make_image(&canvas.rgba, canvas.width, canvas.height, zoom)?;
+                        out.push((image, x * k, (y + i as i32 * line_height) * k, canvas.width * zoom, canvas.height * zoom));
+                    }
+                }
+                Some(out)
+            })
+            .collect()
+    }
+}
+
 impl GameView {
+    /// 打開中的書或卷軸；點一下翻頁，最後一頁再點就收起來。
+    pub(super) fn book_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.talking {
+            return None;
+        }
+        let book = self.talk.read(cx).open_book()?.clone();
+        // gumps.vga 的書與卷軸。
+        let gump = match (self.is_si, book.scroll) {
+            (false, false) => 32,
+            (false, true) => 55,
+            (true, false) => 27,
+            (true, true) => 49,
+        };
+        let (base, bw, bh, bxl, bya) = self.gump_art.get(true, gump, 0)?;
+        let pages = self.sign_art.book((book.scroll, book.serpentine, book.text, self.scale), self.is_si);
+        let count = pages.len();
+        let lines = pages.get(book.page).cloned().unwrap_or_default();
+        self.talk.update(cx, |t, _| t.set_spreads(count));
+        let origin = ((self.view_w - bw) / 2.0 + bxl, (self.view_h - bh) / 2.0 + bya);
+        Some(
+            div()
+                .id("book")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .on_click(cx.listener(|t, _, _, cx| {
+                    t.talk.update(cx, |talk, cx| talk.dismiss_sign(cx));
+                    cx.notify();
+                }))
+                .child(div().absolute().left(px(origin.0 - bxl)).top(px(origin.1 - bya)).w(px(bw)).h(px(bh)).child(img(base).w(px(bw)).h(px(bh))))
+                .children(lines.into_iter().map(|(image, x, y, w, h)| {
+                    let (w, h) = (w as f32, h as f32);
+                    div().absolute().left(px(origin.0 + x as f32)).top(px(origin.1 + y as f32)).w(px(w)).h(px(h)).child(img(image).w(px(w)).h(px(h)))
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn sign_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !self.talking {
             return None;

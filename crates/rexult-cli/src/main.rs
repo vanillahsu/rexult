@@ -506,6 +506,7 @@ fn run() -> R<()> {
                         | Event::Lightning
                         | Event::Quake { .. } => {}
                         Event::Sign { lines, .. } => println!("［告示］{}", lines.join(" / ")),
+                        Event::Book { text, .. } => println!("［書］{text}"),
                     }
                 }
             };
