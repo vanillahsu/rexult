@@ -98,6 +98,8 @@ pub struct Music {
     effects: Option<Effects>,
     /// 音效用另一顆合成器，不打斷音樂。和 Exult 一樣同時只有一個。
     effect_player: Arc<Mutex<synth::Player>>,
+    /// 正在播的是出手聲（可以被下一個出手聲蓋掉）。
+    swinging: bool,
     voice: Arc<Mutex<Option<Speaking>>>,
     _stream: Option<cpal::Stream>,
     pub current: Option<usize>,
@@ -125,7 +127,7 @@ impl Music {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("沒有音訊輸出：{e}")),
         };
-        Music { player, songs, timbres, score_timbres, library, score_library, speech, effects, effect_player, voice, _stream: stream, current: None, muted: false, status }
+        Music { player, songs, timbres, score_timbres, library, score_library, speech, effects, effect_player, swinging: false, voice, _stream: stream, current: None, muted: false, status }
     }
 
     fn open_stream(player: Arc<Mutex<synth::Player>>, effects: Arc<Mutex<synth::Player>>, voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
@@ -218,10 +220,20 @@ impl Music {
         Ok(stream)
     }
 
+    /// 出手聲：打鬥時很密，不蓋掉劇情、爆炸等其他音效。
+    pub fn swing(&mut self, num: i64) {
+        if !self.swinging && self.effect_player.lock().is_ok_and(|p| p.busy()) {
+            return;
+        }
+        self.sfx(num);
+        self.swinging = true;
+    }
+
     /// 播第 `num` 號音效（目前這款遊戲的編號），蓋掉正在播的。
     pub fn sfx(&mut self, num: i64) {
         let Some(e) = self.effects.as_ref().filter(|_| !self.muted) else { return };
         let Ok(num) = usize::try_from(num) else { return };
+        self.swinging = false;
         if let Ok(mut p) = self.effect_player.lock() {
             e.play(num, &mut p);
         }

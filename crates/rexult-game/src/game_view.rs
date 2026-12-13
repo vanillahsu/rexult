@@ -220,6 +220,8 @@ pub(crate) struct Loaded {
     weapons: std::collections::HashMap<u16, u8>,
     armor: std::collections::HashMap<u16, u8>,
     shots: std::collections::HashMap<u16, rexult_data::monsters::WeaponShot>,
+    /// 各武器出手的音效。
+    weapon_sfx: std::collections::HashMap<u16, u16>,
     ammo_family: std::collections::HashMap<u16, u16>,
     equip: Vec<Vec<rexult_data::monsters::Gear>>,
     /// shape → 可裝備的欄位（`READY.DAT`）。
@@ -632,6 +634,7 @@ impl GameView {
             let ready = rexult_data::monsters::read_ready(game).unwrap_or_default();
             let shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
+            let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
             let shared_infos = Arc::new(infos.clone());
             let shared_weapons = Arc::new(weapons.clone());
@@ -656,6 +659,7 @@ impl GameView {
                 weapons,
                 armor,
                 shots,
+                weapon_sfx,
                 ammo_family,
                 equip,
                 ready,
@@ -1516,10 +1520,24 @@ impl GameView {
         Some(reach)
     }
 
+    /// 出手的聲音：先用武器的，沒有才用這種怪物自己的。
+    fn swing_sound(&self, npc: usize, weapon: Option<u16>) -> Option<i64> {
+        let l = self.data.as_ref().ok()?;
+        let own = || l.map.npcs.get(npc).and_then(|n| l.monsters.get(&n.shape)).and_then(|m| m.sfx);
+        weapon.and_then(|w| l.weapon_sfx.get(&w).copied()).or_else(own).map(i64::from)
+    }
+
     /// 主角攻擊 NPC `num`：距離 2 格內才打得到；命中看敏捷，傷害看力量；打死就倒下並掉出隨身物品。
     fn attack(&mut self, num: usize, cx: &mut Context<Self>) {
         let (r1, r2) = (self.rand(100), self.rand(1000));
         let arm = self.weapon_reach();
+        let wielded = self
+            .data
+            .as_ref()
+            .ok()
+            .and_then(|l| self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max())
+            .map(|w| w.1);
+        let sound = self.swing_sound(0, wielded);
         let Ok(l) = &mut self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
         let (apos, az, str_, dex) = (a.cur, a.tz, a.props[0], a.props[1]);
@@ -1537,6 +1555,9 @@ impl GameView {
             self.status = format!("打不到{}，中間有東西擋著", t.name).into();
             cx.notify();
             return;
+        }
+        if let Some(num) = sound {
+            self.music.swing(num);
         }
         if d > 2 {
             let mut removed = Vec::new();
@@ -1607,6 +1628,10 @@ impl GameView {
             *rng ^= *rng << 17;
             (*rng % n.max(1) as u64) as u32
         });
+        // 同時只有一個音效，這一輪播第一個有聲音的出手。
+        if let Some(num) = out.swings.iter().find_map(|&(npc, weapon)| self.swing_sound(npc, weapon)) {
+            self.music.swing(num);
+        }
         if out.engaged {
             if self.battle == 0 {
                 let t = if self.rand(100) < 50 { 11 } else { 12 };

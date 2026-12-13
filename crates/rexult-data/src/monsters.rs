@@ -18,6 +18,8 @@ pub struct MonsterInfo {
     pub flags: u8,
     /// `EQUIP.DAT` 的第幾筆（1 起算；0 = 不配裝）。
     pub equip: u8,
+    /// 攻擊時的音效（目前這款遊戲的編號）。
+    pub sfx: Option<u16>,
 }
 
 /// 怪物的特殊能力。原版寫死在程式裡，Exult 放在 `shape_info.txt` 的 `actor_flags`。
@@ -134,6 +136,7 @@ pub fn read_monsters(game: &GameDir) -> Result<HashMap<u16, MonsterInfo>> {
                 armor: (b[4] >> 4) & 15,
                 flags: b[7],
                 equip: b[12],
+                sfx: effect_number(game.kind, i16::from(b[15] as i8)),
             },
         );
     }
@@ -143,6 +146,28 @@ pub fn read_monsters(game: &GameDir) -> Result<HashMap<u16, MonsterInfo>> {
 /// `WEAPONS.DAT`：shape → 傷害（每筆 21 bytes：shape:u16、ammo:u16、projectile:u16、damage:u8…）。
 pub fn read_weapons(game: &GameDir) -> Result<HashMap<u16, u8>> {
     read_table(game, "WEAPONS.DAT", 21, 6)
+}
+
+/// 資料檔裡的音效編號：黑門的要減 1；減完是負的、或是 255，表示沒有。
+fn effect_number(kind: GameKind, raw: i16) -> Option<u16> {
+    u16::try_from(raw - i16::from(kind == GameKind::BlackGate)).ok().filter(|&n| n != 255)
+}
+
+/// `WEAPONS.DAT`：shape → 出手的音效。
+pub fn read_weapon_sfx(game: &GameDir) -> Result<HashMap<u16, u16>> {
+    let data = std::fs::read(game.file("WEAPONS.DAT")?)?;
+    let mut out = HashMap::new();
+    let Some(&count) = data.first() else { return Ok(out) };
+    for i in 0..count as usize {
+        let Some(e) = data.get(1 + i * 21..1 + (i + 1) * 21) else { break };
+        if e[20] == 0xff {
+            continue;
+        }
+        if let Some(sfx) = effect_number(game.kind, i16::from_le_bytes([e[15], e[16]])) {
+            out.insert(u16::from_le_bytes([e[0], e[1]]) & 0x3ff, sfx);
+        }
+    }
+    Ok(out)
 }
 
 /// `ARMOR.DAT`：shape → 防護值（每筆 10 bytes：shape:u16、prot:u8…）。

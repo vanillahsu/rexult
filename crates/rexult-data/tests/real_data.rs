@@ -2688,3 +2688,34 @@ fn using_a_powder_keg_sets_it_off() {
         assert!(events.iter().any(|e| matches!(e, Event::Explode { at: (100, 200, 0) })), "{name}: {events:?}");
     }
 }
+
+/// 出手音效的編號都在該款 `ADLIBSFX.DAT` 的範圍內，打鬥時會回報出手。
+#[test]
+fn weapons_and_monsters_have_attack_sounds() {
+    use rexult_data::combat::{tick, Field};
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for name in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{name}"), None) else { continue };
+        let count = rexult_data::flex::Flex::open(g.file("ADLIBSFX.DAT").unwrap()).unwrap().len() as u16;
+        let sounds = rexult_data::monsters::read_weapon_sfx(&g).unwrap();
+        let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
+        let own: Vec<u16> = monsters.values().filter_map(|m| m.sfx).collect();
+        assert!(sounds.len() > 20 && own.len() > 5, "{name}: {} {}", sounds.len(), own.len());
+        assert!(sounds.values().chain(&own).all(|&s| s < count), "{name}: {sounds:?} {own:?}");
+
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        let weapons = rexult_data::monsters::read_weapons(&g).unwrap();
+        let (closed, shots, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default());
+        let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+        let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
+        m.npcs.truncate(1);
+        let info = monsters.values().next().copied().unwrap();
+        let foe = m.spawn_monster("敵".into(), 501, 0, (a.0 + 1, a.1, z), 2, &info);
+        let mut roll = |_: u32| 0;
+        let out = tick(&mut m.npcs, &field, 0, &mut roll);
+        assert_eq!(out.swings.first().map(|s| s.0), Some(foe), "{name}");
+    }
+}

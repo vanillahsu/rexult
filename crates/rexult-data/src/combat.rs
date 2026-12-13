@@ -42,6 +42,8 @@ pub struct Outcome {
     pub busy: Vec<usize>,
     /// 這一輪被打昏的隊友。
     pub downed: Vec<usize>,
+    /// 這一輪出手的：（NPC, 用的武器 shape）；沒中也算。
+    pub swings: Vec<(usize, Option<u16>)>,
 }
 
 pub fn armor_of(table: &HashMap<u16, u8>, shapes: impl Iterator<Item = u16>) -> i64 {
@@ -185,6 +187,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let d = distance(pos, tpos);
         let Some(n) = npcs.get_mut(i) else { continue };
         let strength = n.props[0];
+        // 身上傷害最高的武器；沒有就看這個外形本身是不是武器（怪物的爪牙）。
+        let weapon_shape = n.items.iter().filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape))).max().map(|w| w.1).or_else(|| field.weapons.contains_key(&n.shape).then_some(n.shape));
         // 隊友算上身上最好的武器。
         let wielded = if n.follow { n.items.iter().filter_map(|it| field.weapons.get(&it.shape)).map(|&w| w as i64).max().unwrap_or(0) } else { 0 };
         // 射得到（射程內、中間沒有牆）就站定了射。
@@ -196,6 +200,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             n.path.clear();
             n.path_goal = None;
             if roll(100) < 25 {
+                out.swings.push((i, weapon_shape));
                 damage = (1 + roll(100) as i64 % (strength / 4).max(2) + n.props[4] / 4 + wielded / 2 - prot / 2).max(1);
             }
         } else if let Some(shot) = shot {
@@ -205,6 +210,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             if roll(100) < 8 {
                 let weapon = field.weapons.get(&shot.weapon).copied().unwrap_or(1) as i64;
                 damage = (weapon + roll(100) as i64 % (strength / 4).max(2) - prot / 2).max(1);
+                out.swings.push((i, Some(shot.weapon)));
                 out.bolts.push((pos.0 as f32, pos.1 as f32, tpos.0 as f32, tpos.1 as f32));
                 if let Some(item) = shot.ammo.and_then(|k| n.items.get_mut(k).map(|it| (k, it))) {
                     let (k, it) = item;
