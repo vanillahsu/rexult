@@ -107,6 +107,9 @@ fn place_on_ground(map: &mut WorldMap, infos: &ShapeInfos, it: Item, tx: u16, ty
         it.quality
     };
     let ci = (ty as usize / 16) * 192 + tx as usize / 16;
+    if it.owned {
+        map.owned.insert((tx, ty, tz, shape));
+    }
     for _ in 0..(if stack { 1 } else { units(shape, q).max(1) }) {
         map.objects[ci].push(FixedObject { kind: ObjKind::Loose, tx, ty, tz, shape, frame, quality });
     }
@@ -172,6 +175,7 @@ mod death;
 mod doors;
 mod effects;
 mod fade;
+mod guards;
 mod monsters;
 mod picture;
 mod sailing;
@@ -197,6 +201,8 @@ pub(crate) struct Loaded {
     volumes: Vec<u8>,
     /// `TEXT.FLX` 的雜項名稱（依外觀區分的物品名稱）。
     misc_names: Vec<String>,
+    /// `TEXT.FLX` 0x400 起的喊話。
+    messages: Vec<String>,
     frame_names: FrameNames,
     /// 物品名稱（`TEXT.FLX` 前 0x400 筆，索引即 shape 編號）。
     names: Vec<String>,
@@ -474,6 +480,7 @@ pub struct GameView {
     wizard_eye: u32,
     /// 路徑上開過、還沒關的門。
     opened_doors: Vec<doors::OpenedDoor>,
+    theft: guards::Theft,
     /// 按住右鍵走路中（上一步有走成）。
     striding: bool,
     /// 念力法術指定的函式：下次被呼叫時算雙擊。
@@ -535,6 +542,8 @@ pub struct GameView {
     napping: Option<sleep::Nap>,
     /// 尚未套用的 `advance_time`（分鐘）。
     slept: Vec<i64>,
+    /// usecode 叫了衛兵。
+    guards_wanted: bool,
     /// 戰鬥模式下聖者的自動攻擊。
     auto: autofight::AutoFight,
 }
@@ -578,10 +587,13 @@ impl GameView {
             // 雜項名稱的範圍和 Exult 相同：黑門到 0x600、蛇島到 0x686。
             let misc_end = if game.kind == GameKind::SerpentIsle { 0x686 } else { 0x600 };
             let mut misc_names = vec![String::new(); misc_end - MISC_BASE];
+            let mut messages = vec![String::new(); MISC_BASE - 0x400];
             if let Ok(entries) = game.file("TEXT.FLX").map_err(e).and_then(|p| rexult_data::text::read_text_flx(p).map_err(e)) {
                 for t in entries {
                     if t.index < 0x400 {
                         names[t.index] = t.text;
+                    } else if t.index < MISC_BASE {
+                        messages[t.index - 0x400] = t.text;
                     } else if (MISC_BASE..misc_end).contains(&t.index) {
                         misc_names[t.index - MISC_BASE] = t.text;
                     }
@@ -612,6 +624,7 @@ impl GameView {
                 weights,
                 volumes,
                 misc_names,
+                messages,
                 frame_names,
                 names,
                 monsters,
@@ -713,6 +726,7 @@ impl GameView {
             camera: None,
             wizard_eye: 0,
             opened_doors: Vec::new(),
+            theft: Default::default(),
             striding: false,
             telekinesis: None,
             area_art: None,
@@ -751,6 +765,7 @@ impl GameView {
             fade: Default::default(),
             napping: None,
             slept: Vec::new(),
+            guards_wanted: false,
             auto: Default::default(),
             _sub: sub,
         };
@@ -1063,11 +1078,15 @@ impl GameView {
             32
         };
         npc.stand(&|s, f| r.has_frame(s, f));
-        let num = npc.num;
+        let (num, arresting) = (npc.num, npc.action == Some(guards::ARREST));
         l.map.mark_talked(n);
         l.map.sync_npc_objects();
         self.path.clear();
-        self.talk_with(num, cx);
+        if arresting {
+            self.arrest(n, cx);
+        } else {
+            self.talk_with(num, cx);
+        }
     }
 
     /// 聖者到了 `to`（從 `from` 來）：依 Exult 的啟動條件處理蛋。開新遊戲時 `from` 給界外座標，
@@ -2488,12 +2507,17 @@ impl GameView {
             if let Ok(l) = &mut self.data {
                 it.circles = l.map.books.remove(&(o.tx, o.ty, o.tz, o.shape));
                 it.quality = stored_quality(l.infos.get(o.shape).class, o.shape, o.quality);
+                it.owned = l.map.owned.remove(&(o.tx, o.ty, o.tz, o.shape));
             }
+            let stolen = it.owned;
             self.inventory.push(it);
             if let Ok(l) = &mut self.data {
                 l.map.objects[ci].remove(i);
             }
             self.dirty = true;
+            if stolen {
+                self.theft(cx);
+            }
             format!("撿起了{name}").into()
         };
     }
@@ -3018,7 +3042,11 @@ impl GameView {
             .map(|n| rexult_data::vm::MonsterState {
                 shape: n.shape,
                 alignment: n.alignment,
-                schedule: n.action.unwrap_or(n.schedule_type),
+                // Exult 對 usecode 回報盤問中的衛兵在戰鬥行程。
+                schedule: match n.action.unwrap_or(n.schedule_type) {
+                    guards::ARREST => 0,
+                    k => k,
+                },
                 pos: (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64),
                 props: n.props,
                 gone: n.unused,
@@ -3511,6 +3539,7 @@ impl GameView {
                 it.children = l.map.contents.get(&key).cloned().unwrap_or_default();
                 it.circles = l.map.books.get(&key).copied();
                 it.quality = stored_quality(l.infos.get(o.shape).class, o.shape, o.quality);
+                it.owned = l.map.owned.contains(&key);
                 (it, Some(key))
             }
         };
@@ -3611,6 +3640,13 @@ impl GameView {
                 return;
             }
         }
+        // 拿別人的東西（Exult `Dragging_info::drop`）：從地上收走或搬超過兩格、從世界裡的容器拿出來。
+        let stolen = item.owned
+            && match (&d.src, &dest) {
+                (DragSrc::World(..), Some(_)) => true,
+                (DragSrc::World(..), None) => src_key.zip(ground).is_some_and(|((x, y, ..), (tx, ty))| x.abs_diff(tx).max(y.abs_diff(ty)) > 2),
+                (DragSrc::Item(from, _), to) => matches!(from.root, Root::World(_)) && to.as_ref().is_none_or(|t| t.root != from.root),
+            };
         // 取出來源。
         let mut dest = dest;
         match &d.src {
@@ -3632,6 +3668,7 @@ impl GameView {
                 let Ok(l) = &mut self.data else { return };
                 let gone = l.map.objects[*ci].remove(*i);
                 l.map.books.remove(&(gone.tx, gone.ty, gone.tz, gone.shape));
+                l.map.owned.remove(&(gone.tx, gone.ty, gone.tz, gone.shape));
                 if let Some(k) = src_key {
                     l.map.contents.remove(&k);
                     self.open.retain(|o| o.r.root != Root::World(k));
@@ -3667,6 +3704,9 @@ impl GameView {
                     self.status = format!("放下了{name}").into();
                 }
             }
+        }
+        if stolen {
+            self.theft(cx);
         }
         cx.notify();
     }
@@ -3745,7 +3785,8 @@ impl GameView {
                     .npcs
                     .iter()
                     .skip(l.base_npcs)
-                    .filter(|n| !n.unused)
+                    // 盤問中的衛兵是臨時的（Exult 同樣不存）。
+                    .filter(|n| !n.unused && n.action != Some(guards::ARREST))
                     .map(|n| rexult_data::save::SavedMonster { shape: n.shape, frame: n.frame, pos: (n.cur.0, n.cur.1, n.tz), alignment: n.alignment, hp: n.props[3] as i32, items: n.items.clone() })
                     .collect(),
             ),
@@ -3789,6 +3830,8 @@ impl GameView {
         self.fade = Default::default();
         self.get_up();
         self.slept.clear();
+        self.guards_wanted = false;
+        self.theft = Default::default();
         self.moves.clear();
         self.runs.clear();
         self.walks.clear();

@@ -192,6 +192,8 @@ pub struct WorldMap {
     pub cargo: Option<(usize, Vec<FixedObject>)>,
     /// 放在世界裡（不在容器中）的法術書各自的法術。
     pub books: std::collections::HashMap<ContainerKey, [u8; 9]>,
+    /// 地上屬於別人的物品（見 [`crate::state::Item::owned`]）。
+    pub owned: std::collections::HashSet<ContainerKey>,
 }
 
 impl WorldMap {
@@ -300,6 +302,7 @@ impl WorldMap {
             barges: Vec::new(),
             cargo: None,
             books: Default::default(),
+            owned: Default::default(),
         })
     }
 

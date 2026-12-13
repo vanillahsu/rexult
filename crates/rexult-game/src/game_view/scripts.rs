@@ -3,7 +3,7 @@
 
 use super::effects::LIGHTNING_TICKS;
 use super::walks::{Run, Walk};
-use super::{GameView, LabelAt, Loaded, Root};
+use super::{guards, GameView, LabelAt, Loaded, Root};
 use gpui_kit::Context;
 use rexult_data::map::{FixedObject, ObjKind};
 use rexult_data::save::{SavedCall, SavedScript, SavedTarget, Tasks};
@@ -350,18 +350,26 @@ impl GameView {
         self.deaths.extend(dying);
     }
 
-    /// `attack_avatar`：附近最多三個中立的路人轉而攻擊聖者。
-    fn attack_avatar(&mut self) {
+    /// `attack_avatar`：附近最多三個人轉而攻擊聖者，盤問中的衛兵優先。
+    pub(super) fn attack_avatar(&mut self) {
         let Ok(l) = &mut self.data else { return };
         let Some(at) = l.map.npcs.first().map(|a| a.cur) else { return };
-        l.map
+        let mut helpers: Vec<_> = l
+            .map
             .npcs
             .iter_mut()
             .skip(1)
             // 睡著、死亡、麻痺的不算。
             .filter(|n| !n.unused && n.shape != 0 && !n.follow && n.alignment == 0 && n.flags & (1 << 1 | 1 << 4 | 1 << 7) == 0 && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 20)
-            .take(3)
-            .for_each(|n| n.opponent = Some(0));
+            .collect();
+        helpers.sort_by_key(|n| n.action != Some(guards::ARREST));
+        for n in helpers.into_iter().take(3) {
+            n.opponent = Some(0);
+            // 衛兵不再盤問，直接開打。
+            if n.action == Some(guards::ARREST) {
+                (n.action, n.schedule_type, n.alignment) = (Some(0), 0, 3);
+            }
+        }
     }
 
     /// `set_to_attack` 之後的那一下。
@@ -420,6 +428,11 @@ impl GameView {
                     } else if let Ok(l) = &mut self.data {
                         let r = &l.renderer;
                         if let Some(n) = l.map.npcs.get_mut(npc) {
+                            // 盤問中的衛兵被叫去戰鬥：翻臉打聖者。
+                            if n.action == Some(guards::ARREST) && kind == 0 {
+                                n.alignment = 3;
+                                n.opponent = Some(0);
+                            }
                             n.set_activity(kind, &|s, f| r.has_frame(s, f));
                             l.map.sync_npc_objects();
                             self.dirty = true;
@@ -472,6 +485,14 @@ impl GameView {
                 Event::Bolt { from, to } => {
                     self.bolts.push((from.0 as f32, from.1 as f32, to.0 as f32, to.1 as f32, 0));
                     self.dirty = true;
+                    continue;
+                }
+                Event::CallGuards => {
+                    self.guards_wanted = true;
+                    continue;
+                }
+                Event::StopArresting => {
+                    self.stop_arresting();
                     continue;
                 }
                 Event::AttackAvatar => {

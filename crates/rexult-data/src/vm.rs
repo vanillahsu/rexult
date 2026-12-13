@@ -403,6 +403,10 @@ pub enum Event {
     },
     /// 附近的人起來打聖者（`attack_avatar`）。
     AttackAvatar,
+    /// 叫衛兵來抓聖者。
+    CallGuards,
+    /// 盤問中的衛兵收手。
+    StopArresting,
     /// `book_mode` 之後累積的文字：顯示成書或卷軸。
     Book {
         scroll: bool,
@@ -2843,6 +2847,14 @@ impl Vm {
                     Value::Int(self.obj_of(&target).is_some() as i64)
                 }
             }
+            "call_guards" => {
+                self.events.push(Event::CallGuards);
+                Value::Int(1)
+            }
+            "stop_arresting" => {
+                self.events.push(Event::StopArresting);
+                Value::Int(1)
+            }
             "attack_avatar" => {
                 self.events.push(Event::AttackAvatar);
                 Value::Undef
@@ -3307,16 +3319,7 @@ impl Vm {
                 Value::Undef
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
-            "play_sound_effect"
-            | "play_sound_effect2"
-            | "set_time_palette"
-            | "set_light"
-            | "start_blocking_speech"
-            | "run_endgame"
-            | "stop_arresting"
-            | "call_guards"
-            | "start_speech"
-            | "get_speech_track" => Value::Int(1),
+            "play_sound_effect" | "play_sound_effect2" | "set_time_palette" | "set_light" | "start_blocking_speech" | "run_endgame" | "start_speech" | "get_speech_track" => Value::Int(1),
             "set_weather" => {
                 self.set_weather = Some(p(0).int());
                 Value::Int(1)

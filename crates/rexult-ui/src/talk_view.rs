@@ -755,6 +755,8 @@ impl TalkView {
                 | Event::SetToAttack { .. }
                 | Event::Bolt { .. }
                 | Event::AttackAvatar
+                | Event::CallGuards
+                | Event::StopArresting
                 | Event::Clone { .. }
                 | Event::WizardEye { .. }
                 | Event::CloseGumps

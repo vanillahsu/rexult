@@ -51,8 +51,7 @@ fn load_translation(game: &GameDir) -> (Option<Vec<u8>>, std::collections::HashM
         .iter()
         .filter(|e| e.is_translated())
         .filter_map(|e| Some((usize::from_str_radix(e.key.strip_prefix("text:")?, 16).ok()?, e.target.clone())))
-        // shape 名稱（< 0x400）與依外觀區分的雜項名稱（0x500 起）。
-        .filter(|(i, _)| *i < 0x400 || *i >= rexult_data::names::MISC_BASE)
+        // shape 名稱（< 0x400）、喊話（0x400 起）與依外觀區分的雜項名稱（0x500 起）。
         .collect();
     (patch, names)
 }

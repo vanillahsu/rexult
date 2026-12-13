@@ -252,6 +252,9 @@ impl GameView {
                 self.hatch_eggs(at, from, cx);
             }
         }
+        if std::mem::take(&mut self.guards_wanted) {
+            self.call_guards(None, false, cx);
+        }
         self.start_walks();
         for npc in std::mem::take(&mut self.runs) {
             let slot = self.slot;

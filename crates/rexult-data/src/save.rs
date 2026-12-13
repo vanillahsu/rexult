@@ -243,8 +243,8 @@ fn write_items(w: &mut W, items: &[Item]) {
     w.u32(items.len() as u32);
     for it in items {
         // shape 編號小於 0x400，最高位元拿來表示後面跟著法術書內容（舊存檔沒有）。
-        // shape 編號遠小於 0x4000：高兩位元表示後面有沒有法術圈、quality。
-        w.u16(it.shape | if it.circles.is_some() { 0x8000 } else { 0 } | if it.quality != 0 { 0x4000 } else { 0 });
+        // shape 編號遠小於 0x2000：高三位元表示有沒有法術圈、quality、是不是別人的。
+        w.u16(it.shape | if it.circles.is_some() { 0x8000 } else { 0 } | if it.quality != 0 { 0x4000 } else { 0 } | if it.owned { 0x2000 } else { 0 });
         w.u8(it.frame);
         w.u16(it.quantity);
         if let Some(c) = it.circles {
@@ -267,7 +267,7 @@ fn read_items(r: &mut R, depth: usize) -> Option<Vec<Item>> {
         let (shape, frame, quantity) = (r.u16()?, r.u8()?, r.u16()?);
         let circles = if shape & 0x8000 != 0 { Some(r.take(9)?.try_into().ok()?) } else { None };
         let quality = if shape & 0x4000 != 0 { r.u8()? } else { 0 };
-        v.push(Item { shape: shape & 0x3fff, frame, quantity, children: read_items(r, depth + 1)?, circles, quality });
+        v.push(Item { shape: shape & 0x1fff, frame, quantity, children: read_items(r, depth + 1)?, circles, quality, owned: shape & 0x2000 != 0 });
     }
     Some(v)
 }

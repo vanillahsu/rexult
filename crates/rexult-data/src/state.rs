@@ -62,12 +62,14 @@ pub struct Item {
     pub circles: Option<[u8; 9]>,
     /// IREG 的 quality 位元組（水桶裝什麼、骨灰罈是誰的…）；堆疊物與鑰匙記在 `quantity`，這裡是 0。
     pub quality: u8,
+    /// 別人的東西：Exult 沒有 `okay_to_take` 旗標的物品，有人看到你拿會報官。
+    pub owned: bool,
 }
 
 impl Item {
     /// 沒有內容物的一件（或一疊）東西。
     pub fn new(shape: u16, frame: u8, quantity: u16) -> Self {
-        Self { shape, frame, quantity, children: Vec::new(), circles: None, quality: 0 }
+        Self { shape, frame, quantity, children: Vec::new(), circles: None, quality: 0, owned: false }
     }
 }
 
@@ -522,6 +524,10 @@ fn read_ireg(
     mut marks: Option<&mut Vec<PathMark>>,
     mut stones: Option<&mut Vec<crate::save::Mark>>,
     mut barges: Option<&mut Vec<crate::barge::Barge>>,
+    // 外層容器是別人的：裡面的一般物品跟著算（Exult 讀內容物時沿用容器的旗標）。
+    inside_owned: bool,
+    // 收下地上屬於別人的物品。
+    mut grounds: Option<&mut Vec<(u16, u16, u8, u16)>>,
     skipped: &mut usize,
 ) {
     while let Some(entlen) = c.u8() {
@@ -611,6 +617,18 @@ fn read_ireg(
             0
         };
         let quantity = carried(class, shape, qbyte);
+        // `okay_to_take`：容器記在另一個旗標位元組；數量類在 quality 最高位元、旗標類在位元 3。
+        let owned = if testlen == 12 || testlen == 13 {
+            e[11 + (testlen == 13) as usize] & 8 == 0
+        } else if testlen == 6 || testlen == 10 {
+            match class {
+                3 => qbyte & 0x80 == 0,
+                5 => qbyte & 8 == 0,
+                _ => inside_owned,
+            }
+        } else {
+            inside_owned
+        };
         let mut kids = Vec::new();
         if children && class == 9 && !in_container {
             read_ireg(
@@ -627,10 +645,12 @@ fn read_ireg(
                 marks.as_deref_mut(),
                 stones.as_deref_mut(),
                 barges.as_deref_mut(),
+                false,
+                grounds.as_deref_mut(),
                 skipped,
             );
         } else if children {
-            read_ireg(c, (scx, scy), true, false, infos, None, None, Some(&mut kids), None, None, None, stones.as_deref_mut(), None, skipped);
+            read_ireg(c, (scx, scy), true, false, infos, None, None, Some(&mut kids), None, None, None, stones.as_deref_mut(), None, owned, None, skipped);
         }
         if class == 9 && testlen == 12 && !in_container {
             if let Some(barges) = barges.as_deref_mut() {
@@ -659,7 +679,7 @@ fn read_ireg(
         }
         if in_container {
             if let Some(items) = items.as_deref_mut() {
-                items.push(Item { shape, frame, quantity, children: kids, circles, quality: stored_quality(class, shape, qbyte) });
+                items.push(Item { shape, frame, quantity, children: kids, circles, quality: stored_quality(class, shape, qbyte), owned });
             }
         } else if !kids.is_empty() {
             if let Some(contents) = contents.as_deref_mut() {
@@ -667,6 +687,9 @@ fn read_ireg(
             }
         }
         if !in_container {
+            if let Some(grounds) = grounds.as_deref_mut().filter(|_| owned) {
+                grounds.push((((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16, tz, shape));
+            }
             if let Some(out) = out.as_deref_mut() {
                 out.push(FixedObject {
                     kind: ObjKind::Loose,
@@ -683,6 +706,14 @@ fn read_ireg(
 }
 
 const NPC_RECORD: usize = 117;
+
+/// 清掉物品（含內容物）的歸屬。
+fn disown(items: &mut [Item]) {
+    for it in items {
+        it.owned = false;
+        disown(&mut it.children);
+    }
+}
 
 fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize) -> Result<Vec<Npc>> {
     let mut c = Cur { b: data, p: 0 };
@@ -762,7 +793,9 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
         if iflag1 != 0 && !unused {
             let mut items = Vec::new();
-            read_ireg(&mut c, (scx, scy), true, false, infos, None, None, Some(&mut items), None, None, None, None, None, skipped);
+            read_ireg(&mut c, (scx, scy), true, false, infos, None, None, Some(&mut items), None, None, None, None, None, false, None, skipped);
+            // 身上的東西不算別人的：原版資料裡聖者與隊友的裝備多半沒有 `okay_to_take`。
+            disown(&mut items);
             if let Some(n) = npcs.last_mut() {
                 n.items = items;
             }
@@ -911,6 +944,7 @@ impl WorldMap {
         let mut marks = Vec::new();
         let mut stones = Vec::new();
         let mut barges = Vec::new();
+        let mut grounds = Vec::new();
         for sc in 0..144usize {
             let Some(data) = files.get(&format!("u7ireg{sc:02x}")) else { continue };
             let mut out = Vec::new();
@@ -929,6 +963,8 @@ impl WorldMap {
                 Some(&mut marks),
                 Some(&mut stones),
                 Some(&mut barges),
+                false,
+                Some(&mut grounds),
                 &mut rep.skipped_entries,
             );
             for o in out {
@@ -941,6 +977,7 @@ impl WorldMap {
         }
 
         self.eggs = eggs;
+        self.owned = grounds.into_iter().collect();
         self.path_marks = marks;
         self.virtue_stones = stones;
         self.barges = barges;
@@ -1370,14 +1407,15 @@ impl WorldMap {
                 }
                 continue;
             }
-            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 25 | 29)) else {
+            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 25 | 29)) else {
                 n.roam = None;
                 continue;
             };
             if (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs()) > RANGE {
                 continue;
             }
-            if kind == 3 {
+            // 34 = 走過來盤問的衛兵。
+            if matches!(kind, 3 | 34) {
                 let z = near_z.unwrap_or(n.tz);
                 let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
                 let roam = n.roam.get_or_insert(Roam {
