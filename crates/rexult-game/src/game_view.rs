@@ -93,7 +93,20 @@ fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_
             }
         }
     }
+    // 蛋不是世界物件，但 usecode 找得到、能啟動；用 Npc 當作「不套回」的記號。
+    for g in &world.eggs {
+        if g.gone() || (g.tx as i32 - ix).abs() > 40 || (g.ty as i32 - iy).abs() > 40 {
+            continue;
+        }
+        map.push((0, 0, rexult_data::map::ObjKind::Npc));
+        base.push(egg_object((g.tx, g.ty, g.tz), g.shape, g.frame, g.data1));
+    }
     (map, base)
+}
+
+/// 蛋在快照裡的樣子；usecode 蛋的 quality 是 data1 低位元組（Exult `Usecode_egg`）。
+fn egg_object((x, y, z): (u16, u16, u8), shape: u16, frame: u8, data1: u16) -> rexult_data::vm::WorldObj {
+    rexult_data::vm::WorldObj { shape, frame, quality: (data1 & 0xff) as _, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false, temporary: false }
 }
 
 /// 念出語音字幕的 usecode 函式（Exult `do_speech`）。
@@ -1279,7 +1292,7 @@ impl GameView {
         }
     }
 
-    fn apply_egg_events(&mut self, events: Vec<rexult_data::state::EggEvent>, cx: &mut Context<Self>) {
+    pub(crate) fn apply_egg_events(&mut self, events: Vec<rexult_data::state::EggEvent>, cx: &mut Context<Self>) {
         let Ok(l) = &mut self.data else { return };
         let mut voices = Vec::new();
         let mut missiles = Vec::new();
@@ -3260,7 +3273,6 @@ impl GameView {
 
     fn run_function(&mut self, fun: u16, (x, y, z): (u16, u16, u8), shape: u16, frame: u8, event: i64, who: Caller, cx: &mut Context<Self>) {
         use rexult_data::map::ObjKind;
-        use rexult_data::vm::WorldObj;
         if self.talking || self.session.is_some() || !self.talk.read(cx).has_function(fun as u32) {
             return;
         }
@@ -3277,11 +3289,17 @@ impl GameView {
         } else if let Caller::Npc(n) = who {
             (1 << 30) + n
         } else {
-            map.push((0, 0, ObjKind::Npc));
-            // usecode 蛋的 quality 是 data1 低位元組（Exult `Usecode_egg`），傳送陷阱靠它找目的地。
-            let quality = l.map.eggs.iter().find(|g| (g.tx, g.ty, g.tz, g.shape, g.data2) == (x, y, z, shape, fun)).map_or(0, |g| g.data1 & 0xff) as i64;
-            base.push(WorldObj { shape, frame, quality: quality as _, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false, temporary: false });
-            base.len() - 1
+            // usecode 蛋的 quality 是 data1 低位元組，傳送陷阱靠它找目的地。
+            let data1 = l.map.eggs.iter().find(|g| (g.tx, g.ty, g.tz, g.shape, g.data2) == (x, y, z, shape, fun)).map_or(0, |g| g.data1);
+            let me = egg_object((x, y, z), shape, frame, data1);
+            // 快照裡已經有這顆蛋就用它，免得附近搜尋找到兩顆。
+            let same = |o: &rexult_data::vm::WorldObj, m: &(usize, usize, ObjKind)| m.2 == ObjKind::Npc && (o.pos, o.shape, o.frame) == (me.pos, me.shape, me.frame);
+            let exact = base.iter().zip(&map).position(|(o, m)| same(o, m) && o.quality == me.quality);
+            exact.or_else(|| base.iter().zip(&map).position(|(o, m)| same(o, m))).unwrap_or_else(|| {
+                map.push((0, 0, ObjKind::Npc));
+                base.push(me);
+                base.len() - 1
+            })
         };
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         let hour = (self.clock / 60) as i64;

@@ -108,6 +108,10 @@ struct Effects {
     weather: Option<i64>,
     /// script 要出手的 NPC。
     attacks: Vec<usize>,
+    /// 受傷的 NPC 與傷害點數。
+    hits: Vec<(usize, i64)>,
+    /// 要啟動的蛋：位置、外形、影格。
+    eggs: Vec<((u16, u16, u8), u16, u8)>,
     /// 影像要重畫。
     changed: bool,
     /// 門變了：只要重算關著的門。
@@ -301,6 +305,19 @@ impl ScriptWorld for World<'_> {
     fn attack(&mut self) {
         if let Target::Npc(n) = *self.target {
             self.fx.attacks.push(n);
+        }
+    }
+
+    fn hit(&mut self, hps: i64, _kind: i64) {
+        // 只有人物有生命值；打壞物件與傷害種類的抗性還沒做。
+        if let Target::Npc(n) = *self.target {
+            self.fx.hits.push((n, hps));
+        }
+    }
+
+    fn egg(&mut self) {
+        if let Target::Virtual { x, y, z, shape, frame } = *self.target {
+            self.fx.eggs.push(((x, y, z), shape, frame));
         }
     }
 
@@ -782,6 +799,21 @@ impl GameView {
         self.mark_scripted();
     }
 
+    /// script 的 `hit`：扣血，撐不住的倒下或死亡（Exult `reduce_health`）。
+    fn script_hit(&mut self, num: usize, hps: i64, cx: &mut Context<Self>) {
+        let Ok(l) = &mut self.data else { return };
+        let Some(n) = l.map.npcs.get_mut(num).filter(|n| !n.unused && n.shape != 0 && !n.is_dying()) else { return };
+        // Exult 把生命值最低壓在 −50。
+        n.props[3] = (n.props[3] - hps).max(-50);
+        let (left, dying) = (n.props[3], n.is_dying());
+        if num == 0 {
+            self.status = if left <= 0 { "你昏倒了".into() } else { format!("你受到 {hps} 點傷害（剩 {left}）").into() };
+        } else if dying {
+            self.bury(num, cx);
+        }
+        self.dirty = true;
+    }
+
     fn advance_scripts(&mut self, cx: &mut Context<Self>) {
         let mut fx = Effects::default();
         let weather_now = self.weather.0 as i64;
@@ -828,6 +860,22 @@ impl GameView {
             }
         }
         self.calls.append(&mut fx.calls);
+        for (n, hps) in fx.hits {
+            self.script_hit(n, hps, cx);
+        }
+        for (at, shape, frame) in fx.eggs {
+            let Ok(l) = &mut self.data else { break };
+            let rng = &mut self.rng;
+            let events = l.map.activate_egg(at, shape, frame, || {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 7;
+                *rng ^= *rng << 17;
+                (*rng % 100) as u8 + 1
+            });
+            if !events.is_empty() {
+                self.apply_egg_events(events, cx);
+            }
+        }
         self.mark_scripted();
         cx.notify();
     }

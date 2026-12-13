@@ -1483,7 +1483,7 @@ impl Vm {
                 Value::Array(a) => (a[0].int(), a[1].int(), a[2].int()),
                 _ => self.npcs.first().map_or((0, 0, 0), |a| a.pos),
             };
-            let near = self.find_near(at, shape, if anywhere { 20 } else { 1 }, false);
+            let near = self.find_near(at, shape, if anywhere { 20 } else { 1 }, false, false);
             near.into_iter().find(|v| {
                 self.obj_of(v).is_some_and(|i| {
                     let o = &self.objs[i];
@@ -2416,11 +2416,14 @@ impl Vm {
     }
 
     /// 在 `center` 附近 `dist` 格內找 `shape`（-359 = 任何）的世界物件與 NPC，由近到遠。
-    fn find_near(&self, center: (i64, i64, i64), shape: i64, dist: i64, include_npcs: bool) -> Vec<Value> {
+    fn find_near(&self, center: (i64, i64, i64), shape: i64, dist: i64, include_npcs: bool, include_eggs: bool) -> Vec<Value> {
         let cheb = |p: (i64, i64, i64)| (p.0 - center.0).abs().max((p.1 - center.1).abs());
         let mut found: Vec<(i64, Value)> = Vec::new();
         for (i, o) in self.objs.iter().enumerate() {
             if o.removed || (o.created && !o.placed) || (shape >= 0 && o.shape as i64 != shape) {
+                continue;
+            }
+            if !include_eggs && matches!(o.shape, 200 | 275) {
                 continue;
             }
             let d = cheb(o.pos);
@@ -3257,7 +3260,8 @@ impl Vm {
             "find_nearby" => {
                 let Some(c) = self.pos_of(&p(0)) else { return Value::Array(vec![]) };
                 let (shape, mask) = (p(1).int(), p(3).int());
-                let mut found = self.find_near(c, shape, p(2).int(), mask & 0x10 == 0 || shape == -359);
+                // 遮罩 0x10 才看得到蛋（Exult `Check_mask`）。
+                let mut found = self.find_near(c, shape, p(2).int(), mask & 0x10 == 0 || shape == -359, mask & 0x10 != 0);
                 // Exult 的遮罩：4 只要 NPC（指定了 shape 時單獨的 4 不算）、8 只要活著的 NPC。
                 if mask & 8 != 0 || (mask & 4 != 0 && (shape <= 0 || mask != 4)) {
                     found.retain(|v| matches!(v, Value::Ptr(p) if *p < OBJ_BASE));
@@ -3266,11 +3270,11 @@ impl Vm {
             }
             "find_nearest" => {
                 let Some(c) = self.pos_of(&p(0)) else { return Value::Int(0) };
-                self.find_near(c, p(1).int(), p(2).int(), false).into_iter().next().unwrap_or(Value::Int(0))
+                self.find_near(c, p(1).int(), p(2).int(), false, false).into_iter().next().unwrap_or(Value::Int(0))
             }
             "find_nearby_avatar" => {
                 let c = self.npcs.first().map_or((0, 0, 0), |a| a.pos);
-                Value::Array(self.find_near(c, p(0).int(), 24, false))
+                Value::Array(self.find_near(c, p(0).int(), 24, false, false))
             }
             // find_object(容器／-357 全隊／座標／-359 附近, shape, quality, frame) → 一件物品或 0。
             "find_object" => self.find_object(&p(0), p(1).int(), p(2).int(), p(3).int()),
@@ -3748,14 +3752,14 @@ mod tests {
         vm.npcs.push(NpcInfo { shape: 721, pos: (10, 10, 0), ..Default::default() });
         let rat = |gone| MonsterState { shape: 523, alignment: 2, schedule: 0, pos: (12, 10, 0), props: [8, 0, 0, 8, 0, 0, 0, 0, 0, 0], gone };
         vm.sync_monsters(1, &[rat(false)]);
-        assert_eq!(vm.find_near((10, 10, 0), 523, 5, true), vec![Value::Ptr(1)]);
+        assert_eq!(vm.find_near((10, 10, 0), 523, 5, true, false), vec![Value::Ptr(1)]);
         vm.damage(1, 0, 3, 0);
         assert!(vm.npcs[1].props[3] < 8);
         // 怪物很多時，代號仍不能指到怪物。
         assert_eq!(vm.npc_of(&Value::Int(-1)), None);
         // 死掉之後搜尋不到。
         vm.sync_monsters(1, &[rat(true)]);
-        assert!(vm.find_near((10, 10, 0), 523, 5, true).is_empty() && vm.dead(1));
+        assert!(vm.find_near((10, 10, 0), 523, 5, true, false).is_empty() && vm.dead(1));
     }
 
     #[test]

@@ -95,6 +95,11 @@ impl Egg {
         (x0.max(0), y0.max(0), x1.min(3071), y1.min(3071))
     }
 
+    /// 只孵一次的蛋孵過就沒了（Exult `remove_this`）。
+    pub fn gone(&self) -> bool {
+        self.once && self.hatched
+    }
+
     fn contains(&self, x: i32, y: i32) -> bool {
         let (x0, y0, x1, y1) = self.area;
         x >= x0 && x <= x1 && y >= y0 && y <= y1

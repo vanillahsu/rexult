@@ -2192,6 +2192,17 @@ impl WorldMap {
         events
     }
 
+    /// script 的 `egg` 指令：啟動 `at` 上的怪物、飛彈或按鈕蛋（Exult `activate_egg`）。
+    /// 不管啟動條件、機率；孵化過的也再孵，只孵一次的除外。
+    pub fn activate_egg(&mut self, at: (u16, u16, u8), shape: u16, frame: u8, mut roll: impl FnMut() -> u8) -> Vec<EggEvent> {
+        let mut events = Vec::new();
+        let found = self.eggs.iter().position(|g| !g.gone() && (g.tx, g.ty, g.tz, g.shape, g.frame) == (at.0, at.1, at.2, shape, frame) && matches!(g.kind, 1 | 6 | 10));
+        if let Some(i) = found {
+            self.hatch(i, &mut events, &mut roll);
+        }
+        events
+    }
+
     /// 蛋 `i` 孵化（Exult `Egg_object::hatch_now`）。按鈕蛋會再孵化附近等外部啟動的蛋。
     fn hatch(&mut self, i: usize, events: &mut Vec<EggEvent>, roll: &mut impl FnMut() -> u8) {
         let Some(g) = self.eggs.get_mut(i) else { return };
@@ -2239,6 +2250,16 @@ mod egg_tests {
     fn egg(tx: u16, kind: u8, criteria: u8, data1: u16, data2: u16) -> Egg {
         let area = if criteria == 7 { (0, 0, -1, -1) } else { (tx as i32, 100, tx as i32, 100) };
         Egg { tx, ty: 100, tz: 0, shape: 275, frame: 0, kind, criteria, distance: 0, prob: 100, nocturnal: false, once: true, hatched: false, auto_reset: false, data1, data2, data3: 0, area }
+    }
+
+    #[test]
+    fn script_activation_hatches_only_some_kinds() {
+        let again = Egg { once: false, ..egg(102, 1, 7, 0, 5) };
+        let mut map = WorldMap { eggs: vec![egg(100, 3, 7, 0x0028, 0), egg(101, 1, 7, 0, 5), again], ..Default::default() };
+        let mut fire = |x| map.activate_egg((x, 100, 0), 275, 0, || 0).len();
+        assert_eq!(fire(100), 0);
+        assert_eq!((fire(101), fire(101)), (1, 0));
+        assert_eq!((fire(102), fire(102)), (1, 1));
     }
 
     #[test]

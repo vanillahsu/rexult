@@ -29,6 +29,10 @@ pub trait ScriptWorld {
     fn sfx(&mut self, _num: i64) {}
     /// `set_to_attack` 之後的出手。
     fn attack(&mut self) {}
+    /// 對象受 `hps` 點傷害（`kind` 是傷害種類）。
+    fn hit(&mut self, _hps: i64, _kind: i64) {}
+    /// 對象是蛋：啟動它。
+    fn egg(&mut self) {}
 }
 
 /// 指令後面跟著幾格參數（可有可無的那一格不算，它本身讀成指令也無害）。
@@ -36,7 +40,7 @@ fn operands(op: i64) -> usize {
     match op {
         0x0c => 3,
         0x0b | 0x49 | 0x53 | 0x78 | 0x80 => 2,
-        0x24 | 0x27..=0x29 | 0x2b | 0x46 | 0x48 | 0x52 | 0x54..=0x56 | 0x58..=0x5a | 0x81 => 1,
+        0x24 | 0x27..=0x29 | 0x2b | 0x46 | 0x52 | 0x54..=0x56 | 0x58..=0x5a => 1,
         _ => 0,
     }
 }
@@ -199,8 +203,8 @@ impl Script {
                     i += 1;
                     w.set_frame(self.int(at + 1).clamp(0, 255) as u8);
                 }
-                // 蛋、蛋的條件：世界快照裡沒有蛋物件可作用。
-                0x48 => {}
+                0x48 => w.egg(),
+                // 改蛋的條件：還沒做。
                 0x49 => i += 2,
                 0x4d..=0x50 => {
                     let (f, n) = (w.frame(), w.num_frames());
@@ -260,8 +264,9 @@ impl Script {
                     i += 1;
                     w.sfx(self.int(at + 1));
                 }
-                // 語音、復活：還沒做。
-                0x56 | 0x81 => i += 1,
+                // 語音、復活：還沒做（復活沒有參數）。
+                0x56 => i += 1,
+                0x81 => {}
                 0x59 => {
                     i += 1;
                     w.face((self.int(at + 1) & 7) as u8);
@@ -270,7 +275,10 @@ impl Script {
                     i += 1;
                     w.weather(self.int(at + 1) & 0xff);
                 }
-                0x78 => i += 2,
+                0x78 => {
+                    i += 2;
+                    w.hit(self.int(at + 1), self.int(at + 2));
+                }
                 0x7a => w.attack(),
                 0x61..=0x70 => {
                     let f = (w.frame() & 48) | (op - 0x61) as u8;
@@ -349,6 +357,12 @@ mod tests {
         fn weather(&mut self, kind: i64) {
             self.log.push(format!("weather{kind}"));
         }
+        fn hit(&mut self, hps: i64, kind: i64) {
+            self.log.push(format!("hit{hps},{kind}"));
+        }
+        fn egg(&mut self) {
+            self.log.push("egg".into());
+        }
     }
 
     fn ints(v: &[i64]) -> Script {
@@ -362,6 +376,13 @@ mod tests {
             delays.push(s.step(&mut w, false));
         }
         (w.log, delays)
+    }
+
+    #[test]
+    fn hit_and_egg_reach_the_world() {
+        assert_eq!(run(ints(&[0x23, 0x78, 50, 2])).0, ["hit50,2"]);
+        // `egg` 沒有參數：後面的指令照常讀。
+        assert_eq!(run(ints(&[0x48, 0x61])).0, ["egg", "f0"]);
     }
 
     #[test]
