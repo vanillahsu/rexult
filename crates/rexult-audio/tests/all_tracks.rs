@@ -20,6 +20,7 @@ fn every_track_parses_and_renders() {
             }
             ok += 1;
             let mut p = synth::Player::new(timbres.clone());
+            p.set_effect_library(synth::parse_effects(&ad));
             p.play(song, false);
             let mut pcm = vec![0i16; 49716 * 4];
             p.render(&mut pcm);

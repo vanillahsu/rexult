@@ -26,6 +26,7 @@ pub trait ScriptWorld {
     fn near(&self, dist: i64) -> bool;
     fn music(&mut self, track: i64, repeat: bool);
     fn weather(&mut self, kind: i64);
+    fn sfx(&mut self, _num: i64) {}
     /// `set_to_attack` 之後的出手。
     fn attack(&mut self) {}
 }
@@ -255,8 +256,12 @@ impl Script {
                     i += 2;
                     w.call(self.int(at + 1).clamp(0, 0xffff) as u16, Some(self.int(at + 2)));
                 }
-                // 語音、音效：沒有可用的取樣。
-                0x56 | 0x58 | 0x81 => i += 1,
+                0x58 => {
+                    i += 1;
+                    w.sfx(self.int(at + 1));
+                }
+                // 語音、復活：還沒做。
+                0x56 | 0x81 => i += 1,
                 0x59 => {
                     i += 1;
                     w.face((self.int(at + 1) & 7) as u8);

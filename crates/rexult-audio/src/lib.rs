@@ -5,6 +5,8 @@
 
 pub mod gm;
 pub mod opl;
+pub mod sfx;
 pub mod synth;
+pub mod tvfx;
 pub mod voc;
 pub mod xmidi;

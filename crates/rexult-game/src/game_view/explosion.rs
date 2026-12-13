@@ -92,6 +92,7 @@ impl GameView {
             l.col = Arc::new(Collision::build(&l.map, &l.infos));
         }
         self.add_effect(Sprite::once(BOOM, (at.0 as i32, at.1 as i32, at.2 as i32)));
+        self.music.sfx(if self.is_si { 42 } else { 9 });
         if let Some((lost, left)) = hurt {
             self.status = if left <= 0 { "你昏倒了".into() } else { format!("爆炸！你受到 {lost} 點傷害（剩 {left}）").into() };
         } else {

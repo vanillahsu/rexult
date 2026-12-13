@@ -407,6 +407,8 @@ pub enum Event {
     Speech(usize),
     /// 通關（`true`）或失敗的結局。
     Endgame(bool),
+    /// 播一個音效（目前這款遊戲的編號）。
+    Sfx(i64),
     /// 地上 `at` 的火藥桶被引爆。
     Explode {
         at: (i64, i64, i64),
@@ -3368,7 +3370,12 @@ impl Vm {
                 Value::Undef
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
-            "play_sound_effect" | "play_sound_effect2" | "set_time_palette" | "set_light" => Value::Int(1),
+            // 第二種多帶一個發聲的物件；音量不隨距離變。
+            "play_sound_effect" | "play_sound_effect2" => {
+                self.events.push(Event::Sfx(p(0).int()));
+                Value::Int(1)
+            }
+            "set_time_palette" | "set_light" => Value::Int(1),
             "run_endgame" => {
                 self.events.push(Event::Endgame(p(0).int() != 0));
                 Value::Int(1)

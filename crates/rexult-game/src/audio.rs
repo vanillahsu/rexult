@@ -1,7 +1,7 @@
 //! 音樂播放：`ADLIBMUS.DAT` 的曲目經 [`rexult_audio`] 的 OPL 模擬器合成，再由 cpal 送到喇叭。
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rexult_audio::{opl::RATE, synth, voc, xmidi::Xmidi};
+use rexult_audio::{opl::RATE, sfx, synth, tvfx, voc, xmidi::Xmidi};
 use rexult_data::flex::Flex;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -35,13 +35,69 @@ impl Speaking {
 
 type Timbres = std::collections::HashMap<(u8, u8), synth::Inst>;
 
+fn find_static(game_dir: &Path, name: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(game_dir.join("static")).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+}
+
+/// 音效資料：黑門每項直接是 TVFX 音色，蛇島每項是一段序列。
+enum Effects {
+    Timbres(Flex),
+    Sequences { flex: Flex, instruments: Timbres, library: Box<Library> },
+}
+
+type Library = std::collections::HashMap<(u8, u8), Arc<tvfx::Timbre>>;
+
+impl Effects {
+    fn open(game_dir: &Path) -> Option<Self> {
+        let flex = Flex::open(find_static(game_dir, "ADLIBSFX.DAT")?).ok()?;
+        if !flex.get(0)?.starts_with(b"FORM") {
+            return Some(Effects::Timbres(flex));
+        }
+        let ad = std::fs::read(find_static(game_dir, "XMIDI.AD")?).ok()?;
+        Some(Effects::Sequences { flex, instruments: synth::parse_timbres(&ad), library: Box::new(synth::parse_effects(&ad)) })
+    }
+
+    /// 在 `player` 上播第 `num` 號。
+    fn play(&self, num: usize, player: &mut synth::Player) {
+        match self {
+            Effects::Timbres(flex) => {
+                if let Some(t) = flex.get(num).and_then(tvfx::Timbre::from_effect_file) {
+                    player.play_effect(Arc::new(t));
+                }
+            }
+            Effects::Sequences { flex, .. } => {
+                if let Some(song) = flex.get(num).and_then(sfx::parse) {
+                    player.play(song, false);
+                }
+            }
+        }
+    }
+
+    fn player(effects: Option<&Self>) -> synth::Player {
+        match effects {
+            Some(Effects::Sequences { instruments, library, .. }) => {
+                let mut p = synth::Player::new(instruments.clone());
+                p.set_effect_library(library.as_ref().clone());
+                p
+            }
+            _ => synth::Player::new(Timbres::new()),
+        }
+    }
+}
+
 pub struct Music {
     player: Arc<Mutex<synth::Player>>,
     songs: Option<Flex>,
     /// 遊戲中的音色庫，與結局配樂用的 `XMIDI.AD`（Exult 播 `ENDSCORE.XMI` 時換成它）。
     timbres: Timbres,
     score_timbres: Timbres,
+    /// 兩者各自的 TVFX 音色（黑門遊戲中的音色庫沒有）。
+    library: Library,
+    score_library: Library,
     speech: Option<Flex>,
+    effects: Option<Effects>,
+    /// 音效用另一顆合成器，不打斷音樂。和 Exult 一樣同時只有一個。
+    effect_player: Arc<Mutex<synth::Player>>,
     voice: Arc<Mutex<Option<Speaking>>>,
     _stream: Option<cpal::Stream>,
     pub current: Option<usize>,
@@ -51,24 +107,28 @@ pub struct Music {
 
 impl Music {
     pub fn new(game_dir: &Path) -> Self {
-        let st = game_dir.join("static");
         // 黑門用 U7VOICE.FLX 第 1 項的音色庫（Exult 也是），蛇島用 XMIDI.AD。
-        let find = |name: &str| std::fs::read_dir(&st).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        let find = |name: &str| find_static(game_dir, name);
         let u7 = find("U7VOICE.FLX").and_then(|p| Flex::open(p).ok()).and_then(|f| f.get(1).map(synth::parse_u7voice)).filter(|t| !t.is_empty());
-        let score_timbres = find("XMIDI.AD").and_then(|p| std::fs::read(p).ok()).map(|b| synth::parse_timbres(&b)).unwrap_or_default();
+        let ad = find("XMIDI.AD").and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        let score_timbres = synth::parse_timbres(&ad);
+        let score_library = synth::parse_effects(&ad);
+        let library = if u7.is_some() { Library::new() } else { score_library.clone() };
         let timbres = u7.unwrap_or_else(|| score_timbres.clone());
         let player = Arc::new(Mutex::new(synth::Player::new(timbres.clone())));
         let songs = find("ADLIBMUS.DAT").and_then(|p| Flex::open(p).ok());
         let speech = find("U7SPEECH.SPC").or_else(|| find("SISPEECH.SPC")).and_then(|p| Flex::open(p).ok());
         let voice = Arc::new(Mutex::new(None));
-        let (stream, status) = match Self::open_stream(player.clone(), voice.clone()) {
+        let effects = Effects::open(game_dir);
+        let effect_player = Arc::new(Mutex::new(Effects::player(effects.as_ref())));
+        let (stream, status) = match Self::open_stream(player.clone(), effect_player.clone(), voice.clone()) {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("沒有音訊輸出：{e}")),
         };
-        Music { player, songs, timbres, score_timbres, speech, voice, _stream: stream, current: None, muted: false, status }
+        Music { player, songs, timbres, score_timbres, library, score_library, speech, effects, effect_player, voice, _stream: stream, current: None, muted: false, status }
     }
 
-    fn open_stream(player: Arc<Mutex<synth::Player>>, voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
+    fn open_stream(player: Arc<Mutex<synth::Player>>, effects: Arc<Mutex<synth::Player>>, voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
         let host = cpal::default_host();
         let dev = host.default_output_device().ok_or("找不到輸出裝置")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
@@ -78,6 +138,7 @@ impl Music {
         let (mut pos, mut last, mut cur) = (1.0f64, 0f32, 0f32);
         let mut pending: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
         let mut chunk: Vec<i16> = vec![0; 512];
+        let mut over: Vec<i16> = vec![0; 512];
         let err = |e| eprintln!("音訊錯誤：{e}");
         let mut fill = move |out: &mut [f32]| {
             let frames = out.len() / channels;
@@ -88,6 +149,10 @@ impl Music {
                             p.render(&mut chunk);
                         } else {
                             chunk.iter_mut().for_each(|s| *s = 0);
+                        }
+                        if let Ok(mut p) = effects.lock() {
+                            p.render(&mut over);
+                            chunk.iter_mut().zip(&over).for_each(|(s, &o)| *s = s.saturating_add(o));
                         }
                         pending.extend(chunk.iter().map(|&s| s as f32 / 32768.0));
                     }
@@ -153,6 +218,15 @@ impl Music {
         Ok(stream)
     }
 
+    /// 播第 `num` 號音效（目前這款遊戲的編號），蓋掉正在播的。
+    pub fn sfx(&mut self, num: i64) {
+        let Some(e) = self.effects.as_ref().filter(|_| !self.muted) else { return };
+        let Ok(num) = usize::try_from(num) else { return };
+        if let Ok(mut p) = self.effect_player.lock() {
+            e.play(num, &mut p);
+        }
+    }
+
     /// 念出第 `num` 段語音（會蓋掉正在念的）；沒有這一段或靜音時不出聲。
     pub fn speak(&mut self, num: usize) {
         if let Some(data) = self.speech.as_ref().and_then(|s| s.get(num)).map(<[u8]>::to_vec) {
@@ -186,6 +260,7 @@ impl Music {
         let Some(song) = Xmidi::parse_nth(data, n) else { return };
         if let Ok(mut p) = self.player.lock() {
             p.set_timbres(self.score_timbres.clone());
+            p.set_effect_library(self.score_library.clone());
             p.play(song, false);
         }
         self.current = None;
@@ -211,6 +286,7 @@ impl Music {
         };
         if let Ok(mut p) = self.player.lock() {
             p.set_timbres(self.timbres.clone());
+            p.set_effect_library(self.library.clone());
             p.play(song, repeat);
         }
         self.current = Some(t);
@@ -240,6 +316,9 @@ impl Music {
         if m {
             if let Ok(mut v) = self.voice.lock() {
                 *v = None;
+            }
+            if let Ok(mut p) = self.effect_player.lock() {
+                p.stop();
             }
         }
         self.muted = m;

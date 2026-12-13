@@ -2,8 +2,10 @@
 //! 作法與 Exult 的 FMOpl 驅動相同（音符到頻率、音量表、聲部分配）。
 
 use crate::opl::{Opl, RATE};
+use crate::tvfx;
 use crate::xmidi::{Msg, Xmidi};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const OPADD: [usize; 9] = [0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12];
 const FNUMS: [u32; 12] = [0x16b, 0x181, 0x198, 0x1b0, 0x1ca, 0x1e5, 0x202, 0x220, 0x241, 0x263, 0x287, 0x2ae];
@@ -42,11 +44,28 @@ pub fn parse_timbres(data: &[u8]) -> HashMap<(u8, u8), Inst> {
             break;
         }
         let off = u32::from_le_bytes([e[2], e[3], e[4], e[5]]) as usize;
+        // 長度不是 14 的是 TVFX，不能當樂器讀。
+        if data.get(off..off + 2) != Some(&[14, 0]) {
+            continue;
+        }
         let Some(b) = data.get(off + 3..off + 14) else { continue };
         out.insert(
             (bank, patch),
             Inst { mod_avekm: b[0], mod_ksl_tl: b[1], mod_ad: b[2], mod_sr: b[3], mod_ws: b[4], fb_c: b[5], car_avekm: b[6], car_ksl_tl: b[7], car_ad: b[8], car_sr: b[9], car_ws: b[10] },
         );
+    }
+    out
+}
+
+/// `XMIDI.AD` 裡的 TVFX 音色，索引同 [`parse_timbres`]。
+pub fn parse_effects(data: &[u8]) -> HashMap<(u8, u8), Arc<tvfx::Timbre>> {
+    let mut out = HashMap::new();
+    for e in data.as_chunks::<6>().0.iter().take_while(|e| e[0] != 255 && e[1] != 255) {
+        let off = u32::from_le_bytes([e[2], e[3], e[4], e[5]]) as usize;
+        let len = data.get(off..off + 2).map_or(0, |b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+        if let Some(t) = data.get(off..off + len).and_then(tvfx::Timbre::from_library) {
+            out.insert((e[1], e[0]), Arc::new(t));
+        }
     }
     out
 }
@@ -94,6 +113,14 @@ pub struct Player {
     timbres: HashMap<(u8, u8), Inst>,
     ch: Vec<MidiCh>,
     voices: [Voice; 9],
+    /// TVFX 音色（`XMIDI.AD` 裡長度不是一般樂器的那些）。
+    library: HashMap<(u8, u8), Arc<tvfx::Timbre>>,
+    /// 各 MIDI 聲道目前選到的 TVFX 音色。
+    channel_fx: [Option<Arc<tvfx::Timbre>>; 16],
+    /// 佔用同一編號 OPL 聲部的 TVFX。
+    effects: [Option<tvfx::Voice>; 9],
+    /// TVFX 的 60Hz 計時。
+    effect_acc: f64,
     song: Option<Xmidi>,
     pos: usize,
     /// 目前時間（tick，含小數）。
@@ -116,6 +143,10 @@ impl Player {
             timbres,
             ch: vec![MidiCh { inst: DEFAULT_INST, bank: 0, vol: 127, expr: 127, bend: 0x2000, sustain: false }; 16],
             voices: [Voice { ch: -1, note: 0, vel: 0, counter: 0, held: false }; 9],
+            library: HashMap::new(),
+            channel_fx: Default::default(),
+            effects: Default::default(),
+            effect_acc: 0.0,
             song: None,
             pos: 0,
             time: 0.0,
@@ -135,6 +166,48 @@ impl Player {
         self.opl.write(reg, val);
     }
 
+    /// 裝上 TVFX 音色（跟著 [`Self::set_timbres`] 一起換）。
+    pub fn set_effect_library(&mut self, library: HashMap<(u8, u8), Arc<tvfx::Timbre>>) {
+        self.library = library;
+    }
+
+    /// 單獨播一個 TVFX 音色（黑門的音效）。
+    pub fn play_effect(&mut self, timbre: Arc<tvfx::Timbre>) {
+        self.stop();
+        self.start_effect(0, -1, 0, timbre);
+    }
+
+    /// 還有聲音要算（序列沒走完，或 TVFX 還沒放完）。
+    pub fn busy(&self) -> bool {
+        self.playing || self.effects.iter().any(Option::is_some)
+    }
+
+    fn start_effect(&mut self, v: usize, ch: i8, note: u8, timbre: Arc<tvfx::Timbre>) {
+        let voice = tvfx::Voice::new(timbre);
+        // AIL 的驅動打開深度的震音與抖音。
+        self.write(0xbd, 0xc0);
+        for (reg, val) in voice.registers(v, OPADD[v]) {
+            self.write(reg, val);
+        }
+        // 沒有 MIDI 聲道（黑門直接播）時佔著 `i8::MAX`，免得被當成空聲部。
+        self.voices[v] = Voice { ch: if ch < 0 { i8::MAX } else { ch }, note, vel: 0, counter: 0, held: false };
+        self.effects[v] = Some(voice);
+    }
+
+    fn tick_effects(&mut self) {
+        for v in 0..9 {
+            let Some(effect) = &mut self.effects[v] else { continue };
+            let alive = effect.tick();
+            let registers = effect.registers(v, OPADD[v]);
+            for (reg, val) in registers {
+                self.write(reg, val);
+            }
+            if !alive {
+                self.end_voice(v);
+            }
+        }
+    }
+
     /// 換音色庫（結局配樂用的和遊戲中不同），下一首起生效。
     pub fn set_timbres(&mut self, timbres: HashMap<(u8, u8), Inst>) {
         self.timbres = timbres;
@@ -148,6 +221,7 @@ impl Player {
         self.loop_start = None;
         self.repeat = repeat;
         self.playing = true;
+        self.channel_fx = Default::default();
         self.ch.fill(MidiCh { inst: DEFAULT_INST, bank: 0, vol: 127, expr: 127, bend: 0x2000, sustain: false });
     }
 
@@ -160,6 +234,7 @@ impl Player {
     }
 
     fn end_voice(&mut self, v: usize) {
+        self.effects[v] = None;
         self.voices[v] = Voice { ch: -1, note: 0, vel: 0, counter: self.voices[v].counter, held: false };
         let b = self.regs[0xb0 + v] & !0x20;
         self.write(0xb0 + v, b);
@@ -246,6 +321,10 @@ impl Player {
                 if free.is_none() {
                     self.end_voice(v);
                 }
+                if let Some(timbre) = self.channel_fx[ch].clone() {
+                    self.start_effect(v, ch as i8, note, timbre);
+                    return;
+                }
                 let inst = drum.unwrap_or(self.ch[ch].inst);
                 self.load_inst(v, &inst);
                 let vol = self.calc_vol(ch, vel);
@@ -255,7 +334,9 @@ impl Player {
             Msg::Off { ch, note } => {
                 for v in 0..9 {
                     if self.voices[v].ch == ch as i8 && self.voices[v].note == note {
-                        if self.ch[ch as usize].sustain {
+                        if let Some(effect) = &mut self.effects[v] {
+                            effect.release_soon();
+                        } else if self.ch[ch as usize].sustain {
                             self.voices[v].held = true;
                         } else {
                             self.end_voice(v);
@@ -265,6 +346,7 @@ impl Player {
             }
             Msg::Program { ch, prog } => {
                 let bank = self.ch[ch as usize].bank;
+                self.channel_fx[ch as usize] = self.library.get(&(bank, prog)).cloned();
                 let mut found = None;
                 for b in (0..=bank).rev() {
                     if let Some(i) = self.timbres.get(&(b, prog)) {
@@ -318,7 +400,7 @@ impl Player {
             Msg::Bend { ch, value } => {
                 self.ch[ch as usize].bend = value as i32;
                 for v in 0..9 {
-                    if self.voices[v].ch == ch as i8 {
+                    if self.voices[v].ch == ch as i8 && self.effects[v].is_none() {
                         let vol = self.calc_vol(ch as usize, self.voices[v].vel);
                         self.play_note(v, self.voices[v].note as i32 - 13 + self.transpose, vol, value as i32);
                     }
@@ -330,7 +412,7 @@ impl Player {
 
     fn refresh_volume(&mut self, c: usize) {
         for v in 0..9 {
-            if self.voices[v].ch == c as i8 {
+            if self.voices[v].ch == c as i8 && self.effects[v].is_none() {
                 let vol = self.calc_vol(c, self.voices[v].vel);
                 self.set_volume(v, vol);
             }
@@ -392,6 +474,11 @@ impl Player {
                     self.time += 1.0;
                     self.advance();
                 }
+            }
+            self.effect_acc += 1.0;
+            if self.effect_acc >= RATE as f64 / 60.0 {
+                self.effect_acc -= RATE as f64 / 60.0;
+                self.tick_effects();
             }
             *s = (self.opl.sample() as f32 * self.gain) as i16;
         }

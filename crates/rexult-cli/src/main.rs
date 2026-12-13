@@ -460,6 +460,7 @@ fn run() -> R<()> {
                         // 終端機沒有世界可以播放。
                         Event::Endgame(won) => println!("[結局：{}]", if won { "通關" } else { "失敗" }),
                         Event::Explode { .. } => println!("[爆炸]"),
+                        Event::Sfx(n) => println!("[音效 {n}]"),
                         Event::Script { .. }
                         | Event::HaltScripts(_)
                         | Event::Summon { .. }

@@ -104,6 +104,7 @@ struct Effects {
     labels: Vec<(LabelAt, String)>,
     calls: Vec<Call>,
     music: Option<(i64, bool)>,
+    sfx: Option<i64>,
     weather: Option<i64>,
     /// script 要出手的 NPC。
     attacks: Vec<usize>,
@@ -295,6 +296,10 @@ impl ScriptWorld for World<'_> {
 
     fn music(&mut self, track: i64, repeat: bool) {
         self.fx.music = Some((track, repeat));
+    }
+
+    fn sfx(&mut self, num: i64) {
+        self.fx.sfx = Some(num);
     }
 
     fn attack(&mut self) {
@@ -610,6 +615,10 @@ impl GameView {
                     self.add_effect(sprite);
                     continue;
                 }
+                Event::Sfx(num) => {
+                    self.music.sfx(num);
+                    continue;
+                }
                 Event::Explode { at } => {
                     let at = (at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16, at.2.clamp(0, 255) as u8);
                     self.blasts.push(super::explosion::Blast { at, wait: 2 });
@@ -791,6 +800,9 @@ impl GameView {
         if fx.changed {
             l.map.sync_npc_objects();
             self.dirty = true;
+        }
+        if let Some(num) = fx.sfx {
+            self.music.sfx(num);
         }
         if let Some((t, rep)) = fx.music {
             self.music.play(t, rep);
