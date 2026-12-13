@@ -426,6 +426,8 @@ pub struct GameView {
     data: Result<Loaded, String>,
     focus: FocusHandle,
     image: Option<Arc<RenderImage>>,
+    /// 換下來、還沒從 GPU 圖集釋放的舊畫面。
+    stale: Option<Arc<RenderImage>>,
     /// 遊戲時鐘（分鐘，0..1440）；從早上 9 點開始。
     clock: u32,
     /// 世界跑了幾個計時點。
@@ -763,6 +765,7 @@ impl GameView {
             data,
             focus: cx.focus_handle(),
             image: None,
+            stale: None,
             clock: 9 * 60,
             ticks: 0,
             day: 0,
@@ -920,6 +923,16 @@ impl GameView {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
             if this.update(cx, |t, cx| t.missile_tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // 水、火和動畫物件（Exult 每 0.1 秒一格，這裡 0.2 秒重畫一次）。
+        let started = Instant::now();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let phase = (started.elapsed().as_millis() / 100) as u32;
+            if this.update(cx, |t, cx| t.animate(phase, cx)).is_err() {
                 break;
             }
         })
@@ -4974,6 +4987,18 @@ impl GameView {
         cx.notify();
     }
 
+    fn animate(&mut self, phase: u32, cx: &mut Context<Self>) {
+        if self.paused() || self.choosing || self.ending.is_some() {
+            return;
+        }
+        let Ok(l) = &mut self.data else { return };
+        if l.renderer.live() {
+            l.renderer.phase = phase;
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
     fn render_view(&mut self) {
         let Some(avatar) = self.avatar() else { return };
         if self.camera.is_some_and(|c| c.2 != avatar) {
@@ -5094,7 +5119,7 @@ impl GameView {
                 }
             }
         }
-        self.image = make_image(&c.rgba, c.width, c.height, self.scale);
+        self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale));
         self.dirty = false;
     }
 }
@@ -5167,6 +5192,9 @@ impl Render for GameView {
         }
         if self.dirty || self.image.is_none() {
             self.render_view();
+        }
+        if let Some(old) = self.stale.take() {
+            cx.drop_image(old, Some(window));
         }
         if self.choosing && !self.name_focused {
             self.name_focused = true;

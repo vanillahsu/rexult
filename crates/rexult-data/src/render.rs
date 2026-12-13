@@ -16,6 +16,40 @@ pub struct MapRenderer {
     xforms: Vec<[u8; 256]>,
     /// `SPRITES.VGA`（畫面特效）。
     sprites: Vec<Vec<Frame>>,
+    /// 每個外形原本有幾格（不含反射補出來的）。
+    counts: Vec<u8>,
+    /// 動畫時間（0.1 秒一格）；0 = 靜止畫面。
+    pub phase: u32,
+    /// 上次畫出的畫面裡有沒有會動的東西（水、火、動畫物件）。
+    live: std::cell::Cell<bool>,
+}
+
+/// 輪轉的調色盤區段（Exult `rotatecolours`）：水、岩漿、火光、魔法。
+const CYCLES: [(u8, u8); 6] = [(0xfc, 3), (0xf8, 4), (0xf4, 4), (0xf0, 4), (0xe8, 8), (0xe0, 8)];
+
+/// 第 `step` 步時，索引 `i` 要用原調色盤的哪一色。
+fn cycled(i: u8, step: u32) -> u8 {
+    CYCLES.iter().find(|&&(first, n)| i >= first && i - first < n).map_or(i, |&(first, n)| {
+        let n = u32::from(n);
+        first + ((u32::from(i - first) + n - step % n) % n) as u8
+    })
+}
+
+/// 動畫外形在時間 `phase` 要畫第幾格。`(每輪格數, 每格幾個 0.1 秒)`；預設是整組輪播。
+/// 例外取自 Exult `shape_info.txt`（只有蛇島的氣泡和大鐘）。
+fn animated_frame(shape: u16, frame: u8, count: u8, phase: u32) -> u8 {
+    let (cycle, delay) = match (shape, count) {
+        (335, _) => (6, 1),
+        (695, _) => (6, 4),
+        _ => (count, 1),
+    };
+    let (turned, f) = (frame & 32, frame & 31);
+    if count < 2 || cycle == 0 || f >= count {
+        return frame;
+    }
+    let first = f - f % cycle;
+    let len = cycle.min(count - first);
+    turned | (first + ((u32::from(f - first) + phase / delay) % u32::from(len)) as u8)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,9 +188,11 @@ fn order((i, a): (usize, &Placed), (j, b): (usize, &Placed)) -> Option<(usize, u
 
 impl MapRenderer {
     pub fn new(shapes_vga: &Flex, infos: ShapeInfos, palette: Palette) -> Self {
+        let mut counts = Vec::new();
         let shapes = (0..shapes_vga.len().min(1024))
             .map(|i| {
                 let mut v: Vec<Frame> = shapes_vga.get(i).and_then(|r| parse_shape(r).ok()).unwrap_or_default();
+                counts.push(v.len().min(32) as u8);
                 // 影格編號的 bit 5 = 把 (編號 & 31) 的影格沿 NW–SE 對角線反射（Exult 的作法）。
                 // 角色只存了南北兩組，西、東朝向就靠這個反射補出來。
                 if i >= 0x96 && !v.is_empty() && v.len() <= 32 {
@@ -167,7 +203,7 @@ impl MapRenderer {
                 v
             })
             .collect();
-        Self { shapes, infos, palette, xforms: Vec::new(), sprites: Vec::new() }
+        Self { shapes, infos, palette, xforms: Vec::new(), sprites: Vec::new(), counts, phase: 0, live: Default::default() }
     }
 
     /// 載入半透明混色表（`XFORM.TBL`：每筆 256 bytes，把底下的顏色索引換成混色後的索引）。
@@ -396,6 +432,7 @@ impl MapRenderer {
         }
 
         // 4. 先畫相依物件再畫自己（迭代 DFS；state 0=未訪、1=展開中、2=已畫）。
+        let mut moving = false;
         let mut state = vec![0u8; objs.len()];
         let mut stack: Vec<(usize, usize)> = Vec::new();
         for start in 0..objs.len() {
@@ -415,7 +452,15 @@ impl MapRenderer {
                     stack.pop();
                     state[i] = 2;
                     let o = objs[i].obj;
-                    if let Some(f) = self.frame(o.shape, o.frame) {
+                    let mut frame = o.frame;
+                    let count = self.counts.get(o.shape as usize).copied().unwrap_or(0);
+                    if count > 1 && self.infos.get(o.shape).animated {
+                        moving = true;
+                        if self.phase != 0 {
+                            frame = animated_frame(o.shape, o.frame, count, self.phase);
+                        }
+                    }
+                    if let Some(f) = self.frame(o.shape, frame) {
                         let lft = 4 * o.tz as i32;
                         self.blit(&mut under, (w, h), o.shape, f, o.tx as i32 * 8 + 7 - lft - f.xleft - ox, o.ty as i32 * 8 + 7 - lft - f.yabove - oy);
                     }
@@ -431,11 +476,18 @@ impl MapRenderer {
         let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
         for (px, &p) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(&under) {
             if p != TRANSPARENT {
-                let [r, g, b] = self.palette.rgb(p as u8);
+                moving |= (0xe0..=0xfe).contains(&p);
+                let [r, g, b] = self.palette.rgb(cycled(p as u8, self.phase / 2));
                 *px = [r, g, b, 255];
             }
         }
+        self.live.set(moving);
         canvas
+    }
+
+    /// 上次畫出的畫面需不需要跟著時間重畫。
+    pub fn live(&self) -> bool {
+        self.live.get()
     }
 
     /// 全圖縮圖：每個 tile 1 像素（取該圖磚的平均色），用來找座標。
