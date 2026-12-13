@@ -2329,8 +2329,8 @@ fn shy_npcs_still_reach_their_schedule_spot() {
     let reqs = m.request_paths(slot);
     let req = reqs.iter().find(|r| r.idx == i).expect("換時段要移動");
     let goal = req.goal;
-    // 聖者在目的地 20 格外：在活動範圍內，但沒近到要躲。
-    let at = (goal.0 + 20, goal.1 + 20);
+    // 聖者在目的地另一側 20 格外：在活動範圍內，但整條路都沒近到要躲（路從東南邊過來）。
+    let at = (goal.0 - 20, goal.1 - 20);
     let path = col.find_path(req.from, goal, req.z, 400_000);
     assert!(path.is_some(), "{} 沒有路", m.npcs[i].name);
     let mut rand = |_: u32| 0;

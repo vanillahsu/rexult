@@ -236,12 +236,8 @@ impl ScriptWorld for World<'_> {
             n.facing = facing_of(d);
         }
         n.tz = (n.tz as i64 + dz).clamp(0, 15) as u8;
-        n.phase = n.phase.wrapping_add(1) % 4;
-        // 站、右腳、站、左腳。
-        let f = n.facing + [0, 1, 0, 2][n.phase as usize];
-        if self.l.renderer.has_frame(n.shape, f) {
-            n.frame = f;
-        }
+        let r = &self.l.renderer;
+        n.step_pose(&|s, f| r.has_frame(s, f));
         n.draw = None;
         n.path.clear();
         n.path_goal = None;

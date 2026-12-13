@@ -8,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rexult_data::combat::{self, armor_of};
 use rexult_data::flex::Flex;
+use rexult_data::formation;
 use rexult_data::game::GameDir;
 use rexult_data::game::GameKind;
 use rexult_data::items::{self, apply_lists, can_put, contains_shape, flatten, is_hidden, lift_backpack, list_mut, node, split_unstackable, total_weight, Extra, Synced, BOOK_SHAPE};
@@ -16,8 +17,8 @@ use rexult_data::names::{FrameNames, NameSources, MISC_BASE};
 use rexult_data::palette::Palette;
 use rexult_data::render::{MapRenderer, View};
 use rexult_data::spells;
-use rexult_data::state::Item;
 use rexult_data::state::{carried, stored_quality, units, KEY_SHAPE};
+use rexult_data::state::{Item, Npc};
 use rexult_data::text::display_name;
 use rexult_data::walk::Collision;
 use rexult_ui::make_image;
@@ -142,6 +143,11 @@ fn place_on_ground(map: &mut WorldMap, infos: &ShapeInfos, it: Item, tx: u16, ty
 
 /// 沿路徑走時每步的預設間隔。
 const PATH_STEP_MS: u64 = 110;
+/// 按住方向鍵的步速（Exult `get_walking_speed` 的預設值與戰鬥中的值）。
+const KEY_STEP_MS: u64 = 100;
+const KEY_COMBAT_STEP_MS: u64 = 266;
+/// 按下到連續走之前的停頓：輕按一下只走一步。
+const KEY_HOLD_MS: u64 = 200;
 
 /// 由主角指向滑鼠的 8 方向（`dy` 向上為正）：0 北，順時針到 7 西北。
 fn direction(dx: f32, dy: f32) -> usize {
@@ -567,6 +573,10 @@ pub struct GameView {
     pub(crate) calls: Vec<scripts::Call>,
     /// 會特殊能力的怪物的計時（鍵是 NPC 編號）。
     specials: std::collections::HashMap<usize, monsters::Special>,
+    /// 正按著的方向鍵：放開前由 [`Self::avatar_tick`] 固定步速走。
+    key_walk: Option<(i32, i32)>,
+    /// 照隊形走過步、停下來時要站好的隊友。
+    strode: Vec<usize>,
     /// 正在打鬥、暫時不跟隨的隊友。
     party_busy: Vec<usize>,
     /// usecode 執行期間死掉、復活的 NPC，等物品套回後處理。
@@ -824,6 +834,8 @@ impl GameView {
             scripts: Vec::new(),
             calls: Vec::new(),
             specials: Default::default(),
+            key_walk: None,
+            strode: Vec::new(),
             party_busy: Vec::new(),
             deaths: Vec::new(),
             revivals: Vec::new(),
@@ -1090,7 +1102,8 @@ impl GameView {
         }
         let hidden = !self.is_si && self.frozen(cx);
         let Ok(l) = &mut self.data else { return };
-        // 隊伍成員跟著主角：太遠就傳送到身邊，離開 2 格以上就尋路走過去。
+        // 隊伍成員平常照隊形跟著主角的每一步（[`Self::party_step`]）；
+        // 落後超出隊形範圍才尋路追上，太遠就傳送到身邊。
         if let Some(&(ax, ay)) = l.map.npcs.first().map(|a| &a.cur) {
             let az = l.map.npcs[0].tz;
             let col = l.col.clone();
@@ -1113,7 +1126,7 @@ impl GameView {
                     n.tz = az;
                     n.path.clear();
                     n.path_goal = None;
-                } else if d > 2 {
+                } else if d > 7 || n.tz.abs_diff(az) > 2 {
                     let stale = n.path_goal.is_none_or(|g| (g.0 as i32 - ax as i32).abs().max((g.1 as i32 - ay as i32).abs()) > 1) || n.path.is_empty();
                     if stale {
                         match col.find_path_to(n.cur, (ax, ay), n.tz as i32, az as i32, 20_000) {
@@ -1129,7 +1142,7 @@ impl GameView {
                             }
                         }
                     }
-                } else {
+                } else if d <= 6 {
                     n.path.clear();
                     n.path_goal = None;
                 }
@@ -1425,7 +1438,6 @@ impl GameView {
             cx.notify();
             return false;
         }
-        a.walk_frame(dx, dy, &has); // 撞牆也維持面向
         let z = a.tz as i32;
         // 該格站得上去的話回傳新高度（可踏上 1 階、掉下 1 階，與 Exult 相同）；關著的門擋路。
         let lift = |x: i32, y: i32| -> Option<i32> {
@@ -1437,10 +1449,18 @@ impl GameView {
         let diagonal_ok = dx == 0 || dy == 0 || (lift(a.cur.0 as i32 + dx, a.cur.1 as i32).is_some() && lift(a.cur.0 as i32, a.cur.1 as i32 + dy).is_some());
         let target = if diagonal_ok { lift(nx, ny) } else { None };
         let moved = target.is_some();
+        // 走不過去只轉身，不換腳。
+        if moved {
+            a.walk_frame(dx, dy, &has);
+        } else {
+            a.turn(dx, dy);
+            a.stand(&has);
+        }
         let from = (a.cur.0 as i32, a.cur.1 as i32);
         if let Some(nz) = target {
             a.cur = (nx as u16, ny as u16);
             a.tz = nz.clamp(0, 255) as u8;
+            self.party_step((dx, dy), cx);
             self.hatch_eggs((nx, ny, nz), from, cx);
         }
         if let Ok(l) = &mut self.data {
@@ -1449,6 +1469,51 @@ impl GameView {
         self.dirty = true;
         cx.notify();
         moved
+    }
+
+    /// 聖者走了一步：隊友照隊形各走一步（[`formation`]）。
+    fn party_step(&mut self, dir: (i32, i32), cx: &mut Context<Self>) {
+        let party = self.talk.read(cx).party();
+        let Ok(l) = &mut self.data else { return };
+        let riding = l.map.moving_barge().map(|i| l.map.riders(i)).unwrap_or_default();
+        // 打鬥中、劇情操控中、正在尋路追上的人不入列。
+        let members: Vec<usize> = party
+            .iter()
+            .filter_map(|&num| l.map.npcs.iter().position(|n| n.num != 0 && n.num == num))
+            .filter(|&i| {
+                let n = &l.map.npcs[i];
+                n.follow && !n.unused && !n.scripted && !n.out_cold() && n.path.is_empty() && !self.party_busy.contains(&i) && !riding.contains(&i) && !self.walks.iter().any(|w| w.npc == i)
+            })
+            .collect();
+        let spot = |n: &Npc| (i32::from(n.cur.0), i32::from(n.cur.1), i32::from(n.tz));
+        let Some(avatar) = l.map.npcs.first().map(spot) else { return };
+        let spots: Vec<formation::Spot> = members.iter().map(|&i| spot(&l.map.npcs[i])).collect();
+        let taken: Vec<formation::Spot> = l.map.npcs.iter().enumerate().filter(|(i, n)| !n.unused && n.shape != 0 && !members.contains(i)).map(|(_, n)| spot(n)).collect();
+        let closed = &self.closed_doors;
+        let col = &l.col;
+        let lift = |x: i32, y: i32, z: i32| {
+            if x >= 0 && y >= 0 && closed.contains(&(x as u16, y as u16)) {
+                return None;
+            }
+            col.lift_at(x, y, z, 3)
+        };
+        let r = &l.renderer;
+        let has = |s, f| r.has_frame(s, f);
+        for m in formation::follow(avatar, dir, &spots, &taken, &lift) {
+            let Some(&i) = members.get(m.member) else { continue };
+            let n = &mut l.map.npcs[i];
+            let (Ok(x), Ok(y)) = (u16::try_from(m.to.0), u16::try_from(m.to.1)) else { continue };
+            n.cur = (x, y);
+            n.tz = m.to.2.clamp(0, 255) as u8;
+            n.path.clear();
+            n.path_goal = None;
+            n.action = None;
+            n.walk_frame((m.to.0 - m.from.0).signum(), (m.to.1 - m.from.1).signum(), &has);
+            n.led = true;
+            if !self.strode.contains(&i) {
+                self.strode.push(i);
+            }
+        }
     }
 
     /// 滑鼠位置 → 世界像素。
@@ -4314,6 +4379,7 @@ impl GameView {
         self.broken.clear();
         self.ailments.clear();
         self.trod.clear();
+        self.strode.clear();
         self.ending = None;
         self.close_all();
         self.win_off.clear();
@@ -4544,6 +4610,7 @@ impl GameView {
     fn avatar_tick(&mut self, cx: &mut Context<Self>) {
         if self.talking || self.confirm_quit || self.choosing || self.avatar_down() {
             self.right.clear();
+            self.key_walk = None;
             return;
         }
         let now = Instant::now();
@@ -4570,6 +4637,11 @@ impl GameView {
             self.pending_talk = None;
             self.next_step = now + Duration::from_millis(self.speed_for(p));
             self.walk_towards(p, cx);
+            return;
+        }
+        if let Some((dx, dy)) = self.key_walk {
+            self.next_step = now + Duration::from_millis(if self.combat { KEY_COMBAT_STEP_MS } else { KEY_STEP_MS });
+            self.step(dx, dy, false, cx);
             return;
         }
         if let Some(next) = self.path.pop() {
@@ -4621,6 +4693,15 @@ impl GameView {
                     if let Some(a) = l.map.npcs.first_mut() {
                         let r = &l.renderer;
                         a.stand(&|s, f| r.has_frame(s, f));
+                    }
+                    for i in self.strode.drain(..) {
+                        let Some(n) = l.map.npcs.get_mut(i) else { continue };
+                        n.led = false;
+                        // 這期間開打、被劇情接手或改走路徑的，姿勢不動。
+                        if !n.scripted && n.path.is_empty() && !self.party_busy.contains(&i) {
+                            let r = &l.renderer;
+                            n.stand(&|s, f| r.has_frame(s, f));
+                        }
                     }
                     l.map.sync_npc_objects();
                 }
@@ -4839,10 +4920,22 @@ impl GameView {
     }
 }
 
+/// 方向鍵 → 移動方向。
+fn arrow(key: &str) -> Option<(i32, i32)> {
+    match key {
+        "left" => Some((-1, 0)),
+        "right" => Some((1, 0)),
+        "up" => Some((0, -1)),
+        "down" => Some((0, 1)),
+        _ => None,
+    }
+}
+
 impl Render for GameView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !window.is_window_active() {
             self.right.clear();
+            self.key_walk = None;
         }
         if let Some((out, cycles)) = self.talk.update(cx, |t, _| t.take_fade()) {
             self.fade.set(out, cycles);
@@ -5020,6 +5113,11 @@ impl Render for GameView {
                         }),
                     )
                     .on_mouse_down(MouseButton::Right, cx.listener(|t, ev: &MouseDownEvent, _, cx| t.right_down(ev.position, cx)))
+                    .on_key_up(cx.listener(|t, ev: &KeyUpEvent, _, _| {
+                        if arrow(ev.keystroke.key.as_str()).is_some_and(|d| t.key_walk == Some(d)) {
+                            t.key_walk = None;
+                        }
+                    }))
                     .on_key_down(cx.listener(|t, ev: &KeyDownEvent, window, cx| {
                         let k = ev.keystroke.key.as_str();
                         if t.confirm_quit {
@@ -5084,25 +5182,15 @@ impl Render for GameView {
                             return;
                         }
                         match k {
-                            "left" => {
-                                t.path.clear();
-                                t.pending_talk = None;
-                                t.step(-1, 0, true, cx);
-                            }
-                            "right" => {
-                                t.path.clear();
-                                t.pending_talk = None;
-                                t.step(1, 0, true, cx);
-                            }
-                            "up" => {
-                                t.path.clear();
-                                t.pending_talk = None;
-                                t.step(0, -1, true, cx);
-                            }
-                            "down" => {
-                                t.path.clear();
-                                t.pending_talk = None;
-                                t.step(0, 1, true, cx);
+                            "left" | "right" | "up" | "down" => {
+                                // 系統的按鍵重複不用：步速固定，由 `avatar_tick` 接手。
+                                if let Some(d) = arrow(k).filter(|_| !ev.is_held) {
+                                    t.path.clear();
+                                    t.pending_talk = None;
+                                    t.step(d.0, d.1, true, cx);
+                                    t.key_walk = Some(d);
+                                    t.next_step = Instant::now() + Duration::from_millis(KEY_HOLD_MS);
+                                }
                             }
                             "space" | "enter" => t.talk_nearby(cx),
                             "escape" => {

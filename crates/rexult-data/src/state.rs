@@ -119,6 +119,8 @@ pub struct Npc {
     pub opponent: Option<usize>,
     /// 隨身物品（`npc.dat` 之後的 IREG 內容）。
     pub items: Vec<Item>,
+    /// 剛照隊形走了一步：等聖者停下才站好，日程計時器不要中途打回站姿。
+    pub led: bool,
     /// usecode 改過行程或搬過位置：留在原地，到下一個有項目的時段才回到日程。
     pub held: bool,
     /// 走動類行程的中心與狀態。
@@ -795,6 +797,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             follow: false,
             scripted: false,
             held: false,
+            led: false,
             roam: None,
             monster: false,
             opponent: None,
@@ -836,22 +839,34 @@ pub fn read_flag_init(game: &GameDir) -> Result<Vec<u8>> {
 }
 
 impl Npc {
-    /// 走了 `(dx, dy)` 一步：更新面向與走路相位，換上走路影格（沒有該影格就維持原樣）。
+    /// 走一步：轉向移動方向，換下一個走路影格。
     pub fn walk_frame(&mut self, dx: i32, dy: i32, has_frame: &dyn Fn(u16, u8) -> bool) {
-        const CYCLE: [u8; 4] = [1, 0, 2, 0];
-        self.facing = if dy.abs() >= dx.abs() {
-            if dy < 0 {
-                0
-            } else {
-                16
-            }
-        } else if dx > 0 {
-            48
-        } else {
-            32
+        self.turn(dx, dy);
+        self.step_pose(has_frame);
+    }
+
+    /// 面向 `(dx, dy)` 的移動方向。只有四組走路影格，斜走時照 Exult 的 `frames[dir / 2]`：
+    /// 東北用北、東南用東、西南用南、西北用西。
+    pub fn turn(&mut self, dx: i32, dy: i32) {
+        self.facing = match (dx.signum(), dy.signum()) {
+            (0 | 1, -1) => 0,
+            (1, 0 | 1) => 48,
+            (0 | -1, 1) => 16,
+            (-1, 0 | -1) => 32,
+            _ => self.facing,
         };
-        self.phase = (self.phase + 1) % 4;
-        let f = self.facing + CYCLE[self.phase as usize];
+    }
+
+    /// 換下一個走路影格（Exult `Frames_sequence::get_next`）。聖者只在左右兩個跨步影格間交替；
+    /// 其他人在兩次跨步之間穿插站姿。停下後的第一步一定是跨步。
+    pub fn step_pose(&mut self, has_frame: &dyn Fn(u16, u8) -> bool) {
+        let cycle: &[u8] = if self.num == 0 { &[0, 1, 2] } else { &[0, 1, 0, 2, 0] };
+        self.phase += 1;
+        if usize::from(self.phase) >= cycle.len() {
+            self.phase = 1;
+        }
+        self.led = false;
+        let f = self.facing + cycle.get(usize::from(self.phase)).copied().unwrap_or(0);
         if has_frame(self.shape, f) {
             self.frame = f;
         }
@@ -860,6 +875,7 @@ impl Npc {
     /// 回到站姿（沿用最後面向）。
     pub fn stand(&mut self, has_frame: &dyn Fn(u16, u8) -> bool) {
         self.phase = 0;
+        self.led = false;
         if has_frame(self.shape, self.facing) {
             self.frame = self.facing;
         }
@@ -1358,7 +1374,7 @@ impl WorldMap {
             let (dx, dy) = (n.cur.0 as i32 - from.0 as i32, n.cur.1 as i32 - from.1 as i32);
             if dx != 0 || dy != 0 {
                 n.walk_frame(dx, dy, has_frame);
-            } else if n.phase != 0 || (!arrived && n.path.is_empty()) {
+            } else if !n.led && (n.phase != 0 || (!arrived && n.path.is_empty())) {
                 n.stand(has_frame);
             }
             if arrived && n.phase == 0 {
@@ -2090,6 +2106,7 @@ impl WorldMap {
             follow: false,
             scripted: false,
             held: false,
+            led: false,
             roam: None,
             monster: true,
             opponent: None,
@@ -2275,5 +2292,46 @@ mod egg_tests {
         let events = map.check_eggs((100, 100, 0), (99, 100), 12, || 1);
         assert!(matches!(events.as_slice(), [EggEvent::Usecode { fun: 0x500, .. }]), "{events:?}");
         assert_eq!(map.eggs.iter().map(|e| e.hatched).collect::<Vec<_>>(), [true, true, true, false, false]);
+    }
+}
+
+#[cfg(test)]
+mod walk_frame_tests {
+    use super::*;
+    use crate::monsters::MonsterInfo;
+
+    fn walker(num: usize) -> Npc {
+        let mut map = WorldMap::default();
+        map.spawn_monster(String::new(), 721, 0, (10, 10, 0), 0, &MonsterInfo::default());
+        let mut n = map.npcs.swap_remove(map.npcs.len() - 1);
+        n.num = num;
+        n
+    }
+
+    fn frames(n: &mut Npc, steps: usize) -> Vec<u8> {
+        (0..steps)
+            .map(|_| {
+                n.walk_frame(0, -1, &|_, _| true);
+                n.frame
+            })
+            .collect()
+    }
+
+    #[test]
+    fn diagonal_steps_face_like_exult() {
+        let mut n = walker(0);
+        for (dx, dy, facing) in [(0, -1, 0), (1, -1, 0), (1, 0, 48), (1, 1, 48), (0, 1, 16), (-1, 1, 16), (-1, 0, 32), (-1, -1, 32)] {
+            n.walk_frame(dx, dy, &|_, _| true);
+            assert_eq!(n.facing, facing, "({dx}, {dy})");
+        }
+    }
+
+    #[test]
+    fn the_avatar_strides_and_others_pass_through_standing() {
+        assert_eq!(frames(&mut walker(0), 6), [1, 2, 1, 2, 1, 2]);
+        let mut npc = walker(3);
+        assert_eq!(frames(&mut npc, 6), [1, 0, 2, 0, 1, 0]);
+        npc.stand(&|_, _| true);
+        assert_eq!(frames(&mut npc, 1), [1], "停下後第一步就跨出去");
     }
 }

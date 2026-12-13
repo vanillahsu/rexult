@@ -26,6 +26,7 @@ pub mod flex;
 pub mod fli;
 pub mod font;
 pub mod forge;
+pub mod formation;
 pub mod game;
 pub mod intrinsics;
 pub mod items;

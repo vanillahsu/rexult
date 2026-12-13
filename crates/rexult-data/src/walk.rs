@@ -287,6 +287,8 @@ impl Collision {
     fn search(&self, from: (u16, u16), to: (u16, u16), z: i32, goal_z: i32, budget: usize, avoid: &dyn Fn(i32, i32) -> bool) -> Option<Vec<(u16, u16)>> {
         /// 走一格的代價；換高度多一點，免得為了抄近路爬到矮東西上。
         const STEP: i32 = 10;
+        /// 斜走稍貴一點：步數一樣時走直線，不會先斜向一邊再斜回來。
+        const SLANT: i32 = 1;
         const CLIMB: i32 = 3;
         let floor = goal_z.div_euclid(5);
         if from == to && z.div_euclid(5) == floor {
@@ -335,7 +337,7 @@ impl Collision {
                     continue;
                 }
                 let n = (x, y, lift);
-                let nc = cost + STEP + if lift == cur.2 { 0 } else { CLIMB };
+                let nc = cost + STEP + if lift == cur.2 { 0 } else { CLIMB } + if dx != 0 && dy != 0 { SLANT } else { 0 };
                 if g.get(&n).is_none_or(|&old| nc < old) {
                     g.insert(n, nc);
                     came.insert(n, cur);
@@ -417,5 +419,22 @@ mod line_tests {
         assert!(col.find_path((10, 20), (25, 20), 0, 4_000).is_some());
         // 目標在二樓時，只有走到那一層才算。
         assert!(col.find_path_to((10, 20), (25, 20), 0, 5, 4_000).is_none());
+    }
+}
+
+#[cfg(test)]
+mod straight_path_tests {
+    use super::*;
+
+    #[test]
+    fn paths_do_not_weave() {
+        let col = Collision::open();
+        let north = col.find_path((100, 100), (100, 88), 0, 20_000).unwrap_or_default();
+        assert_eq!(north.len(), 12);
+        assert!(north.iter().all(|p| p.0 == 100), "{north:?}");
+        // 要偏一邊時，x 只往那一邊走，不來回。
+        let slant = col.find_path((100, 100), (106, 88), 0, 20_000).unwrap_or_default();
+        assert_eq!(slant.len(), 12);
+        assert!(slant.windows(2).all(|w| w[1].0 >= w[0].0), "{slant:?}");
     }
 }
