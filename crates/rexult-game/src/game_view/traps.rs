@@ -1,7 +1,7 @@
 //! 飛彈蛋（陷阱）：啟動後按間隔發射（Exult `Missile_launcher`）。
 
 use super::*;
-use rexult_data::trap;
+use rexult_data::{field, trap};
 
 /// 一座啟動中的陷阱：蛋的索引，以及離下一發還有幾個 tick。
 pub(super) struct Trap {
@@ -91,6 +91,44 @@ impl GameView {
         }
         self.dirty = true;
         cx.notify();
+    }
+}
+
+impl GameView {
+    /// 站在火焰、鐵蒺藜上會受傷：踏進去當下一次，之後大約每秒一次。
+    /// 只算隊伍和怪物：居民的日程不會閃避營火，算下去會把人燒死。
+    pub(super) fn fields_tick(&mut self, cx: &mut Context<Self>) {
+        let rng = &mut self.rng;
+        let mut roll = |n: u32| next(rng, n);
+        let Ok(l) = &mut self.data else { return };
+        let Some(at) = l.map.npcs.first().map(|a| a.cur) else { return };
+        let mut standing = std::collections::HashSet::new();
+        let mut dead = Vec::new();
+        for i in 0..l.map.npcs.len() {
+            let Some(n) = l.map.npcs.get(i) else { continue };
+            let exposed = i == 0 || n.follow || n.monster;
+            if !exposed || n.unused || n.shape == 0 || n.flags & (1 << 4) != 0 || n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) > 20 {
+                continue;
+            }
+            let Some(kind) = field::under(&l.map, &l.infos, self.is_si, (n.cur.0, n.cur.1, n.tz)) else { continue };
+            standing.insert(i);
+            if self.scorched.contains(&i) && roll(4) != 0 {
+                continue;
+            }
+            let lost = field::damage(kind, n.props[2], &mut roll);
+            let Some(n) = l.map.npcs.get_mut(i) else { continue };
+            n.props[3] -= lost;
+            if i == 0 && lost > 0 {
+                self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {lost} 點傷害（剩 {}）", n.props[3]).into() };
+                cx.notify();
+            } else if i != 0 && lost > 0 && n.is_dying() {
+                dead.push(i);
+            }
+        }
+        self.scorched = standing;
+        for n in dead {
+            self.bury(n, cx);
+        }
     }
 }
 

@@ -476,6 +476,8 @@ pub struct GameView {
     /// 啟動中的陷阱。
     traps: Vec<traps::Trap>,
     missiles: Vec<rexult_data::trap::Missile>,
+    /// 上一個 tick 站在力場上的 NPC。
+    scorched: std::collections::HashSet<usize>,
     /// 照明術剩下的遊戲分鐘。
     light: u32,
     /// `ambient_light`：黑暗中也看得清楚。
@@ -733,6 +735,7 @@ impl GameView {
             bolts: Vec::new(),
             traps: Vec::new(),
             missiles: Vec::new(),
+            scorched: Default::default(),
             light: 0,
             ambient: false,
             time_stop: 0,
@@ -981,6 +984,7 @@ impl GameView {
         if self.dying.is_none() {
             self.foes_tick(cx);
             self.traps_tick();
+            self.fields_tick(cx);
             self.check_avatar_death();
         }
         self.mend_party();
@@ -4082,6 +4086,7 @@ impl GameView {
         self.swept_at = None;
         self.traps.clear();
         self.missiles.clear();
+        self.scorched.clear();
         self.close_all();
         self.win_off.clear();
         let base = match &self.data {

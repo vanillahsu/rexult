@@ -19,6 +19,7 @@ pub mod combat;
 pub mod dialog;
 pub mod effects;
 pub mod egg;
+pub mod field;
 pub mod flex;
 pub mod font;
 pub mod forge;
