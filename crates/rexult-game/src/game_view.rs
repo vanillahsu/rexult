@@ -461,6 +461,8 @@ pub struct GameView {
     talk_retries: u8,
     /// 戰鬥模式：雙擊 NPC 改為攻擊。
     combat: bool,
+    /// 戰鬥中按空白鍵暫停。
+    combat_paused: bool,
     show_spells: bool,
     show_stats: bool,
     /// 法術書目前翻到的圈數（0..9）與是否為 Serpent Isle（gump 編號不同）。
@@ -786,6 +788,7 @@ impl GameView {
             path_ms: PATH_STEP_MS,
             blocked_tries: 0,
             combat: false,
+            combat_paused: false,
             show_spells: false,
             show_stats: false,
             spell_page: 0,
@@ -1017,6 +1020,9 @@ impl GameView {
         }
         if self.talking || self.choosing {
             return; // 對話與選擇性別時世界暫停。
+        }
+        if self.paused() {
+            return;
         }
         self.close_door_behind(cx);
         self.sweep_temporary(cx);
@@ -2071,6 +2077,13 @@ impl GameView {
         self.open.clear();
         self.drag = None;
         self.win_drag = None;
+    }
+
+    /// 開著任何視窗（Exult 的 gump 會暫停遊戲），或戰鬥中按了暫停。劇情進行中不停。
+    fn paused(&self) -> bool {
+        let story = self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless());
+        let gump = self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || !self.open.is_empty();
+        !story && (gump || self.combat && self.combat_paused)
     }
 
     /// 開一個容器視窗；已經開著就拉到最上面。
@@ -5179,6 +5192,7 @@ impl Render for GameView {
                     })))
                     .child(Button::new("combat").label(if self.combat { "戰鬥：開（C）" } else { "戰鬥：關（C）" }).on_click(cx.listener(|t, _, _, cx| {
                         t.combat = !t.combat;
+                        t.combat_paused = false;
                         if t.combat {
                             t.stop_barges();
                         }
@@ -5360,6 +5374,11 @@ impl Render for GameView {
                                     t.next_step = Instant::now() + Duration::from_millis(KEY_HOLD_MS);
                                 }
                             }
+                            "space" if t.combat => {
+                                t.combat_paused = !t.combat_paused;
+                                t.status = if t.combat_paused { "戰鬥暫停（空白鍵繼續）" } else { "戰鬥繼續" }.into();
+                                cx.notify();
+                            }
                             "space" | "enter" => t.talk_nearby(cx),
                             "escape" => {
                                 t.close_all();
@@ -5386,6 +5405,7 @@ impl Render for GameView {
                             }
                             "c" => {
                                 t.combat = !t.combat;
+                                t.combat_paused = false;
                                 if t.combat {
                                     t.stop_barges();
                                 }
