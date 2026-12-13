@@ -26,7 +26,9 @@ fn value_at(x: f32, length: f32, min: i64, max: i64, step: i64) -> i64 {
 
 impl GameView {
     pub(super) fn slider_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (ask, value) = self.talk.read(cx).number()?;
+        // 拆分堆疊物品和 usecode 要數字用同一個拉桿。
+        let split = self.split.as_ref().map(|s| (rexult_data::vm::NumberAsk { min: 0, max: s.max, step: 1, default: s.max }, s.value));
+        let (ask, value) = split.or_else(|| self.talk.read(cx).number())?;
         let k = self.scale as f32;
         let art = &mut self.gump_art;
         let (base, bw, bh, bxl, bya) = art.get(true, SLIDER, 0)?;
@@ -55,15 +57,23 @@ impl GameView {
         let left_edge = self.view_bounds().origin.x + px(track_at.0 + dxl);
         let pick = move |t: &mut Self, x: Pixels, cx: &mut Context<Self>| {
             let v = value_at(f32::from(x - left_edge) / k, length, ask.min, ask.max, ask.step);
-            t.talk.update(cx, |talk, cx| {
-                talk.set_number(v);
-                cx.notify();
-            });
+            match &mut t.split {
+                Some(s) => s.value = ask.clamp(v),
+                None => t.talk.update(cx, |talk, cx| {
+                    talk.set_number(v);
+                    cx.notify();
+                }),
+            }
             cx.notify();
         };
         let step = |key: &'static str| {
             cx.listener(move |t, _: &gpui::ClickEvent, _, cx| {
-                t.talk.update(cx, |talk, cx| talk.key(key, cx));
+                match &mut t.split {
+                    Some(s) => s.value = ask.clamp(s.value + if key == "left" { -1 } else { 1 }),
+                    None => {
+                        t.talk.update(cx, |talk, cx| talk.key(key, cx));
+                    }
+                }
                 cx.notify();
             })
         };
@@ -98,10 +108,13 @@ impl GameView {
                 .child(piece(at(left_x, button_y, lxl, lya), lw, lh, left).id("slider-less").cursor_pointer().on_click(step("left")))
                 .child(piece(at(right_x, button_y, rxl, rya), rw, rh, right).id("slider-more").cursor_pointer().on_click(step("right")))
                 .child(piece((check_x, check_y), cw, ch, check).id("slider-ok").cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
-                    t.talk.update(cx, |talk, cx| {
-                        talk.confirm_number();
-                        cx.notify();
-                    });
+                    match t.split.is_some() {
+                        true => t.finish_split(true, cx),
+                        false => t.talk.update(cx, |talk, cx| {
+                            talk.confirm_number();
+                            cx.notify();
+                        }),
+                    }
                     cx.notify();
                 })))
                 .child(

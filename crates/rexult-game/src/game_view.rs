@@ -222,6 +222,7 @@ mod scripts;
 mod sign;
 mod sleep;
 mod slider;
+mod stacks;
 mod status;
 mod traps;
 mod walks;
@@ -380,6 +381,8 @@ struct Drag {
     start: Point<Pixels>,
     pos: Point<Pixels>,
     active: bool,
+    /// 一疊東西只拿幾個；`None` 是還沒問。
+    amount: Option<u16>,
 }
 
 /// 物件 usecode 的快照：`map[k]` = 快照第 k 個物件在世界裡的（chunk 索引, 位置, 種類）。
@@ -468,6 +471,8 @@ pub struct GameView {
     combat_paused: bool,
     show_spells: bool,
     show_stats: bool,
+    /// 正在決定一疊東西拿幾個。
+    split: Option<stacks::Split>,
     /// 法術書目前翻到的圈數（0..9）與是否為 Serpent Isle（gump 編號不同）。
     spell_page: usize,
     /// 按 Cmd-Q 後顯示「要離開嗎？」。
@@ -796,6 +801,7 @@ impl GameView {
             combat_paused: false,
             show_spells: false,
             show_stats: false,
+            split: None,
             spell_page: 0,
             confirm_quit: false,
             paperdoll: (game.kind == rexult_data::game::GameKind::SerpentIsle).then(|| Arc::new(rexult_data::paperdoll::Paperdoll::serpent_isle())),
@@ -2107,7 +2113,7 @@ impl GameView {
 
     fn paused(&self) -> bool {
         let story = self.story_running();
-        let gump = self.saves_open() || self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || !self.open.is_empty();
+        let gump = self.saves_open() || self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || self.split.is_some() || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
     }
 
@@ -2202,7 +2208,7 @@ impl GameView {
                         } else {
                             t.status = name.clone().into();
                             t.add_label(label_at, name.clone());
-                            t.drag = Some(Drag { src: DragSrc::Item(owner.clone(), n), shape, frame, start: ev.position, pos: ev.position, active: false });
+                            t.drag = Some(Drag { src: DragSrc::Item(owner.clone(), n), shape, frame, start: ev.position, pos: ev.position, active: false, amount: None });
                             cx.notify();
                         }
                     }),
@@ -2378,9 +2384,11 @@ impl GameView {
             if let Some((_, _, h, _, _)) = self.gump_art.get(true, sh, 0) {
                 let origin = (8.0, self.view_h - h - 8.0);
                 if let Some((root, xl, ya)) = self.gump_frame(sh, origin, Win::Stats, cx) {
+                    // 開著隊友的物品視窗時看那位隊友。
+                    let who = self.npc_view.unwrap_or(0);
                     let (name, p, lvl) = {
                         let l = self.data.as_ref().ok();
-                        let a = l.and_then(|l| l.map.npcs.first());
+                        let a = l.and_then(|l| l.map.npcs.iter().find(|n| n.num == who && !n.unused));
                         let p = a.map_or([0i64; 10], |a| a.props);
                         let lvl = combat::level_of(p[8]);
                         (a.map_or(String::new(), |a| a.name.clone()), p, lvl)
@@ -2397,7 +2405,7 @@ impl GameView {
                         );
                     }
                     // 底部的狀態圖示（睡眠、中毒、魅惑、飢餓、保護、詛咒、麻痺）。
-                    let flags = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(0, |a| a.flags);
+                    let flags = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == who && !n.unused)).map_or(0, |a| a.flags);
                     let has = |f: u32| flags >> f & 1 != 0;
                     let atts = [(has(1), 0u8), (has(8), 1), (has(2), 2), (p[9] <= 9, 3), (has(9), 4), (has(3), 5), (has(7), 6)];
                     let mut ax = 29.0f32;
@@ -2970,7 +2978,7 @@ impl GameView {
             self.status = name.into();
             if o.kind == ObjKind::Loose {
                 let mp = self.mouse_pos;
-                self.drag = Some(Drag { src: DragSrc::World(ci, i), shape: o.shape, frame: o.frame, start: mp, pos: mp, active: false });
+                self.drag = Some(Drag { src: DragSrc::World(ci, i), shape: o.shape, frame: o.frame, start: mp, pos: mp, active: false, amount: None });
             }
             return;
         }
@@ -4211,6 +4219,23 @@ impl GameView {
                 return;
             }
         }
+        // 拿走一疊：先問要幾個（放回原來那份清單不用問）。
+        let stacked = l.infos.get(item.shape).class == 3 && item.quantity > 1;
+        let moves = !matches!((&d.src, &dest), (DragSrc::Item(from, _), Some(to)) if from == to);
+        if stacked && moves && d.amount.is_none() {
+            let max = i64::from(item.quantity);
+            self.split = Some(stacks::Split { drag: d, pos, value: max, max });
+            cx.notify();
+            return;
+        }
+        let (si, ammo) = (self.is_si, l.ammo_family.contains_key(&item.shape));
+        let mut item = item;
+        // 只拿一部分：剩下的留在原地。
+        let left = d.amount.filter(|_| stacked && moves).map_or(0, |n| item.quantity.saturating_sub(n));
+        if left > 0 {
+            item.quantity -= left;
+            item.frame = stacks::stack_frame(si, item.shape, item.frame, item.quantity, ammo);
+        }
         // 拿別人的東西（Exult `Dragging_info::drop`）：從地上收走或搬超過兩格、從世界裡的容器拿出來。
         let stolen = item.owned
             && match (&d.src, &dest) {
@@ -4223,6 +4248,19 @@ impl GameView {
         // 放下或拿起的地面位置。
         let mut touched = Vec::new();
         match &d.src {
+            DragSrc::Item(from, n) if left > 0 => {
+                let Some(rest) = self.list_of(from).and_then(|v| v.get_mut(*n)) else { return };
+                rest.quantity = left;
+                rest.frame = stacks::stack_frame(si, rest.shape, rest.frame, left, ammo);
+            }
+            DragSrc::World(ci, i) if left > 0 => {
+                let Ok(l) = &mut self.data else { return };
+                let Some(rest) = l.map.objects[*ci].get_mut(*i) else { return };
+                rest.quality = left.min(127) as u8;
+                rest.frame = stacks::stack_frame(si, rest.shape, rest.frame, left, ammo);
+                touched.push((rest.tx, rest.ty, rest.tz));
+                self.dirty = true;
+            }
             DragSrc::Item(from, n) => {
                 if self.take_item(from, *n).is_none() {
                     return;
@@ -4262,8 +4300,11 @@ impl GameView {
                     _ => format!("放進容器：{name}"),
                 };
                 let is_inv = to == inv_top;
+                let stack = self.data.as_ref().is_ok_and(|l| l.infos.get(item.shape).class == 3);
                 let Some(list) = self.list_of(&to) else { return };
-                list.push(item);
+                if let Some(item) = if stack { stacks::merge_into(list, item, si, ammo) } else { Some(item) } {
+                    list.push(item);
+                }
                 self.status = who.into();
                 if over == Some(Win::Actor) && is_inv && equippable && !self.worn.iter().any(|w| w.1 == d.shape) {
                     let n = self.inventory.len() - 1;
@@ -4273,7 +4314,20 @@ impl GameView {
             None => {
                 let Some((tx, ty)) = ground else { return };
                 if let Ok(l) = &mut self.data {
-                    place_on_ground(&mut l.map, &l.infos, item, tx, ty, az);
+                    // 同一格已經有同一種的一疊就併進去。
+                    let pile = (l.infos.get(item.shape).class == 3).then(|| {
+                        l.map.objects[(ty as usize / 16) * 192 + tx as usize / 16]
+                            .iter_mut()
+                            .find(|o| o.kind == ObjKind::Loose && (o.tx, o.ty, o.tz, o.shape) == (tx, ty, az, item.shape) && u16::from(o.quality & 0x7f) + item.quantity <= stacks::MAX_STACK)
+                    });
+                    match pile.flatten() {
+                        Some(o) => {
+                            let total = u16::from(o.quality & 0x7f).max(1) + item.quantity;
+                            o.quality = total.min(127) as u8;
+                            o.frame = stacks::stack_frame(si, o.shape, o.frame, total, ammo);
+                        }
+                        None => place_on_ground(&mut l.map, &l.infos, item, tx, ty, az),
+                    }
                     touched.push((tx, ty, az));
                     self.dirty = true;
                     self.status = format!("放下了{name}").into();
@@ -5371,6 +5425,14 @@ impl Render for GameView {
                         if k == "q" && ev.keystroke.modifiers.platform {
                             t.confirm_quit = true;
                             cx.notify();
+                            return;
+                        }
+                        if t.split.is_some() {
+                            match k {
+                                "escape" => t.finish_split(false, cx),
+                                "enter" => t.finish_split(true, cx),
+                                _ => {}
+                            }
                             return;
                         }
                         if t.ending.is_some() {
