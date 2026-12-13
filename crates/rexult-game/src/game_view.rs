@@ -178,6 +178,7 @@ fn direction(dx: f32, dy: f32) -> usize {
 
 mod ambient;
 mod autofight;
+mod bash;
 mod death;
 mod doors;
 mod effects;
@@ -489,6 +490,10 @@ pub struct GameView {
     scorched: std::collections::HashSet<usize>,
     /// 等著爆炸的火藥桶。
     blasts: Vec<explosion::Blast>,
+    /// 正在打的門或箱子。
+    bash: Option<bash::Bash>,
+    /// 打壞了、等著倒出內容物的東西。
+    broken: Vec<ContainerKey>,
     /// 環境音輪到第幾次（依序播放的用）。
     ambient_turn: u32,
     /// 下一次環境音還要等幾個 tick。
@@ -766,6 +771,8 @@ impl GameView {
             static_dir: game.static_dir.clone(),
             scorched: Default::default(),
             blasts: Vec::new(),
+            bash: None,
+            broken: Vec::new(),
             ambient_turn: 0,
             ambient_wait: 0,
             ambient_source: 0,
@@ -1036,6 +1043,7 @@ impl GameView {
         }
         self.wear_off();
         self.ambient_tick();
+        self.bash_tick(cx);
         // 死亡流程中敵人不再追打（Exult 不打死者）。
         if self.dying.is_none() {
             self.foes_tick(cx);
@@ -2678,6 +2686,9 @@ impl GameView {
             }
             return;
         }
+        if self.start_bash(o, &name, cx) {
+            return;
+        }
         let dist = (o.tx as i32 - ax as i32).abs().max((o.ty as i32 - ay as i32).abs());
         let locked = self.locked(o.shape);
         if locked && !uc {
@@ -4215,6 +4226,8 @@ impl GameView {
         self.missiles.clear();
         self.scorched.clear();
         self.blasts.clear();
+        self.bash = None;
+        self.broken.clear();
         self.ailments.clear();
         self.ending = None;
         self.close_all();

@@ -166,7 +166,7 @@ impl GameView {
     }
 }
 
-fn next(rng: &mut u64, n: u32) -> u32 {
+pub(super) fn next(rng: &mut u64, n: u32) -> u32 {
     *rng ^= *rng << 13;
     *rng ^= *rng >> 7;
     *rng ^= *rng << 17;

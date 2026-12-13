@@ -1,7 +1,8 @@
 //! 火藥桶爆炸（Exult `Explosion_effect`）：爆炸圖、桶子消失、傷到周圍的人，並引爆旁邊的桶子。
-//! 弓箭與法術的爆裂效果、炸壞門和其他物件還沒做。
+//! 炸得壞的門和箱子一併打壞（見 `rexult_data::breakable`）。弓箭與法術的爆裂效果還沒做。
 
 use super::*;
+use rexult_data::breakable;
 use rexult_data::combat;
 use rexult_data::effects::Sprite;
 
@@ -88,6 +89,22 @@ impl GameView {
                 }
             }
         }
+        // 炸得壞的門和箱子。
+        let mut broken = Vec::new();
+        for cy in span(at.1) {
+            for cx in span(at.0) {
+                for o in l.map.objects.get_mut(cy as usize * 192 + cx as usize).into_iter().flatten() {
+                    if o.shape == KEG || o.kind == rexult_data::map::ObjKind::Npc || !near(o.tx, o.ty, o.tz) {
+                        continue;
+                    }
+                    if breakable::strike(l.infos.get(o.shape).class, o, 0, points, &mut roll) {
+                        broken.push(scripts::Call { function: breakable::DESTROY_USECODE, at: (o.tx, o.ty, o.tz), shape: o.shape, frame: o.frame, event: breakable::WEAPON_EVENT, npc: None });
+                    }
+                }
+            }
+        }
+        self.broken.extend(broken.iter().map(|c| (c.at.0, c.at.1, c.at.2, c.shape)));
+        self.calls.extend(broken);
         if l.infos.get(KEG).solid {
             l.col = Arc::new(Collision::build(&l.map, &l.infos));
         }
