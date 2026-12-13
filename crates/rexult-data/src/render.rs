@@ -454,7 +454,8 @@ impl MapRenderer {
                     let o = objs[i].obj;
                     let mut frame = o.frame;
                     let count = self.counts.get(o.shape as usize).copied().unwrap_or(0);
-                    if count > 1 && self.infos.get(o.shape).animated {
+                    // 人物的影格是姿勢和走路，不照動畫旗標輪播。
+                    if count > 1 && o.kind != ObjKind::Npc && self.infos.get(o.shape).animated {
                         moving = true;
                         if self.phase != 0 {
                             frame = animated_frame(o.shape, o.frame, count, self.phase);

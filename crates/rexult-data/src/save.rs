@@ -799,7 +799,12 @@ mod schedule_tests {
             world: Some(world.clone()),
             ..Default::default()
         };
-        assert_eq!(SaveData::from_bytes(&data.to_bytes()).ok().and_then(|b| b.world), Some(world));
+        assert_eq!(SaveData::from_bytes(&data.to_bytes()).ok().and_then(|b| b.world), Some(world.clone()));
+        // 還沒有「改過的蛋」的存檔（世界段少了結尾的數量）照樣讀得回世界狀態。
+        let none = SaveData { world: Some(WorldState { eggs: Vec::new(), ..world.clone() }), ..data.clone() };
+        let mut bytes = none.to_bytes();
+        bytes.truncate(bytes.len() - 4);
+        assert_eq!(SaveData::from_bytes(&bytes).ok().and_then(|b| b.world), none.world);
         // 沒有這一段的舊存檔照樣讀得回來。
         let old = SaveData { world: None, ..data };
         assert_eq!(SaveData::from_bytes(&old.to_bytes()).ok().map(|b| b.world), Some(None));

@@ -8,7 +8,7 @@
 //! 會累積在事件佇列，用 [`Vm::drain_events`] 取出。
 //!
 //! 只實作對話需要的 intrinsic；其他一律回傳 0 並記錄在 [`Vm::unimplemented`]。
-//! 尚不支援：32 位元 usecode、class／method 相關指令、`CALLO`（原函式）、腳本（`execute_usecode_array`）。
+//! 尚不支援：32 位元 usecode、class／method 相關指令、`CALLO`（原函式）。
 
 use crate::game::GameKind;
 use crate::map::ShapeInfos;
@@ -3748,6 +3748,20 @@ mod tests {
         assert_eq!(vm.weapon_of(0), 0);
         vm.worn.insert(0, vec![(slot::NECK, 955, 0), (slot::BOTH, 623, 0)]);
         assert_eq!(vm.weapon_of(0), 623);
+    }
+
+    #[test]
+    fn npc_nearby_needs_to_be_on_screen_and_able_to_act() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        let at = |x: i64, flags: u64| NpcInfo { pos: (x, 100, 0), flags, ..Default::default() };
+        vm.npcs.extend([at(100, 0), at(102, 0), at(400, 0), at(101, 1 << 1)]);
+        let id = (0..256).find(|&i| GameKind::BlackGate.intrinsic_name(i) == Some("npc_nearby")).unwrap_or(0);
+        let mut near = |n: i32| {
+            vm.stack.push(Value::Ptr(n));
+            vm.call_intrinsic(id, 1).int()
+        };
+        assert_eq!((near(1), near(2), near(3)), (1, 0, 0));
     }
 
     #[test]
