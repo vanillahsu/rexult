@@ -18,6 +18,7 @@ pub mod bodies;
 pub mod book;
 pub mod breakable;
 pub mod combat;
+pub mod craft;
 pub mod dialog;
 pub mod dungeon;
 pub mod effects;

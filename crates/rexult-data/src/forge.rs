@@ -18,7 +18,7 @@ const PUMPS: u8 = 12;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Forge {
-    step: u8,
+    pub(crate) step: u8,
     count: u8,
 }
 
@@ -50,7 +50,7 @@ fn object(objects: &mut [Vec<FixedObject>], at: (u16, u16), shape: u16) -> Optio
     objects.get_mut(chunk_index(at.0, at.1))?.iter_mut().find(|o| (o.tx, o.ty) == at && o.shape == shape)
 }
 
-fn set_frame(objects: &mut [Vec<FixedObject>], at: (u16, u16), shape: u16, frame: u8) {
+pub(crate) fn set_frame(objects: &mut [Vec<FixedObject>], at: (u16, u16), shape: u16, frame: u8) {
     if let Some(o) = object(objects, at, shape) {
         o.frame = frame;
     }
@@ -85,7 +85,7 @@ fn blank_frame(objects: &mut [Vec<FixedObject>], near: (u16, u16), frame: u8) {
 }
 
 /// 走到 `obj` 旁的站位（`obj + off`；走不到就停在物件旁邊）。開始走回傳 `true`。
-fn approach(n: &mut Npc, col: &Collision, closed: &HashSet<(u16, u16)>, obj: (u16, u16), off: (i32, i32)) -> bool {
+pub(crate) fn approach(n: &mut Npc, col: &Collision, closed: &HashSet<(u16, u16)>, obj: (u16, u16), off: (i32, i32)) -> bool {
     let spot = ((obj.0 as i32 + off.0).clamp(0, 3071) as u16, (obj.1 as i32 + off.1).clamp(0, 3071) as u16);
     if n.cur == spot {
         return false;

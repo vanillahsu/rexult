@@ -1455,7 +1455,7 @@ impl WorldMap {
                 }
                 continue;
             }
-            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
+            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
                 n.roam = None;
                 continue;
             };
@@ -1647,8 +1647,17 @@ impl WorldMap {
                 }
                 continue;
             }
-            // 烘焙、縫紉只在原地做事。
-            if matches!(kind, 18 | 19) {
+            if matches!(kind, 18 | 21) {
+                let mut progress = roam.forge;
+                // 器具不齊就原地伸手。
+                let tick = crate::craft::step(n, &mut progress, center, &mut self.objects, col, closed, rand).unwrap_or(forge::Tick { pause: 8, swinging: true, bowing: false });
+                if let Some(roam) = &mut n.roam {
+                    (roam.forge, roam.pause, roam.swinging, roam.bowing) = (progress, tick.pause, tick.swinging, tick.bowing);
+                }
+                continue;
+            }
+            // 縫紉只在原地做事。
+            if kind == 19 {
                 roam.pause = 4 + rand(4) as u8;
                 continue;
             }
@@ -1816,8 +1825,8 @@ impl WorldMap {
         const DIRS: [u8; 4] = [0, 48, 16, 32];
         let Some(kind) = n.action else { return };
         // 耕作、採礦、吃草的只在停下來做事時播動作。
-        let idle = matches!(kind, 6 | 8 | 13 | 17) && n.roam.is_some_and(|r| !r.swinging);
-        let f = if kind == 13 && n.roam.is_some_and(|r| r.bowing) {
+        let idle = matches!(kind, 6 | 8 | 13 | 17 | 18 | 21) && n.roam.is_some_and(|r| !r.swinging);
+        let f = if matches!(kind, 13 | 18 | 21) && n.roam.is_some_and(|r| r.bowing) {
             n.facing + 11
         } else if idle {
             n.facing
@@ -2123,7 +2132,7 @@ pub enum EggEvent {
 /// 怪物蛋指定的行程裡會讓怪物自己走動的（來回踱步、跳舞、耕作、顧店、採礦、跟隨、閒逛、漫遊、
 /// 吃草、怕生、玩耍、巡邏）。
 pub fn moves_about(schedule: u8) -> bool {
-    matches!(schedule, 1 | 2 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 17 | 20 | 22 | 23 | 25 | 27 | 28 | 29 | 31)
+    matches!(schedule, 1 | 2 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 17 | 18 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 31)
 }
 
 impl WorldMap {
