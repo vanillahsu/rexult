@@ -101,6 +101,26 @@ impl GameView {
     }
 
     /// 讓 `npc` 喊 `range` 裡的一句。
+    /// 傳道與端盤子的人偶爾講話（Exult `Preach_schedule`／`Waiter_schedule` 的台詞）。
+    pub(super) fn schedule_chatter(&mut self) {
+        if self.rand(40) != 0 {
+            return;
+        }
+        let Ok(l) = &self.data else { return };
+        let Some(at) = l.map.npcs.first().map(|a| a.cur) else { return };
+        let speaker = l.map.npcs.iter().enumerate().skip(1).find_map(|(i, n)| {
+            let lines = match n.action {
+                Some(28) => (0x03, 0x07),
+                Some(23) => (0x1b, 0x1f),
+                _ => return None,
+            };
+            (!n.unused && !n.follow && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 10).then_some((i, lines))
+        });
+        if let Some((i, lines)) = speaker {
+            self.shout(i, lines);
+        }
+    }
+
     pub(super) fn shout(&mut self, npc: usize, (first, last): (usize, usize)) {
         let i = first + self.rand((last - first + 1) as u32) as usize;
         let Ok(l) = &self.data else { return };

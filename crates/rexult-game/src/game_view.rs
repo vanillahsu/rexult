@@ -1202,6 +1202,7 @@ impl GameView {
         if let Some(n) = approaching {
             self.hail(n, cx);
         }
+        self.schedule_chatter();
         self.proximity(cx);
     }
 

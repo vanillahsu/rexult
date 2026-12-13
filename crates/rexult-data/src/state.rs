@@ -1451,7 +1451,7 @@ impl WorldMap {
                 }
                 continue;
             }
-            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 25 | 29)) else {
+            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
                 n.roam = None;
                 continue;
             };
@@ -1499,11 +1499,12 @@ impl WorldMap {
                 continue;
             }
             // 跟著聖者（Exult `Hound_schedule`）與怕生（`Shy_schedule`）：隨聖者的位置反應，不等走完。
-            if matches!(kind, 9 | 20) {
+            // 31 = 跟著聖者走（Exult `Follow_avatar_schedule`）。
+            if matches!(kind, 9 | 20 | 31) {
                 // 還在趕往日程地點、聖者又沒近到要理會時，不要插手（插手會讓背景算好的路徑作廢）。
                 let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
                 let transit = n.roam.is_none() && n.path_goal.is_some_and(|g| g != n.cur);
-                if transit && d > if kind == 9 { 20 } else { 10 } {
+                if transit && d > if kind == 20 { 10 } else { 20 } {
                     continue;
                 }
                 let roam = n.roam.get_or_insert(Roam {
@@ -1523,7 +1524,17 @@ impl WorldMap {
                     continue;
                 }
                 let open = |p: &[(u16, u16)]| p.iter().all(|t| !closed.contains(t));
-                let path = if kind == 9 {
+                let path = if kind == 31 {
+                    roam.pause = 1;
+                    if d <= 3 {
+                        continue;
+                    }
+                    let z = near_z.unwrap_or(n.tz) as i32;
+                    col.find_path_to(n.cur, near, n.tz as i32, z, 4_000).map(|mut p| {
+                        p.truncate(p.len().saturating_sub(2));
+                        p
+                    })
+                } else if kind == 9 {
                     roam.pause = 2 + rand(3) as u8;
                     if d <= EARSHOT && proximity_odds(kind).is_some_and(|o| rand(o) + 1 == o) {
                         self.barkers.push(i);
@@ -1688,6 +1699,10 @@ impl WorldMap {
                 // 跳舞：到定點後多跳一會（動作由 `anim_for` 播）。
                 4 => 6 + rand(6) as u8,
                 25 => 1 + rand(3) as u8,
+                // 傳道的站得久、侍者端完一桌停一下。
+                28 => 10 + rand(10) as u8,
+                23 => 4 + rand(8) as u8,
+                27 => 1 + rand(4) as u8,
                 _ => 2 + rand(8) as u8,
             };
             if kind == 25 {
@@ -1722,6 +1737,9 @@ impl WorldMap {
                 }
                 _ => {
                     let d = match kind {
+                        28 => 3,
+                        27 => 5,
+                        23 => 6,
                         4 => 4,
                         7 => 3,
                         25 => 10,
@@ -1739,6 +1757,8 @@ impl WorldMap {
             let limit = match kind {
                 12 => 144,
                 4 => 7,
+                27 | 28 => 7,
+                23 => 10,
                 25 => i32::MAX,
                 7 => 7,
                 _ => 16,
@@ -2081,7 +2101,7 @@ pub enum EggEvent {
 /// 怪物蛋指定的行程裡會讓怪物自己走動的（來回踱步、跳舞、耕作、顧店、採礦、跟隨、閒逛、漫遊、
 /// 吃草、怕生、玩耍、巡邏）。
 pub fn moves_about(schedule: u8) -> bool {
-    matches!(schedule, 1 | 2 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 17 | 20 | 25 | 29)
+    matches!(schedule, 1 | 2 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 17 | 20 | 22 | 23 | 25 | 27 | 28 | 29 | 31)
 }
 
 impl WorldMap {
