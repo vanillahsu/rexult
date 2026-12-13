@@ -169,6 +169,7 @@ fn direction(dx: f32, dy: f32) -> usize {
 
 mod autofight;
 mod death;
+mod doors;
 mod effects;
 mod fade;
 mod monsters;
@@ -471,6 +472,10 @@ pub struct GameView {
     camera: Option<Camera>,
     /// `wizard_eye` 剩下的 tick 數：這段時間方向鍵與右鍵移動的是視線。
     wizard_eye: u32,
+    /// 路徑上開過、還沒關的門。
+    opened_doors: Vec<doors::OpenedDoor>,
+    /// 按住右鍵走路中（上一步有走成）。
+    striding: bool,
     /// 念力法術指定的函式：下次被呼叫時算雙擊。
     telekinesis: Option<u16>,
     /// 水晶球影像的快取：（中心, 倍率）→ 圖。
@@ -707,6 +712,8 @@ impl GameView {
             time_stop: 0,
             camera: None,
             wizard_eye: 0,
+            opened_doors: Vec::new(),
+            striding: false,
             telekinesis: None,
             area_art: None,
             pending_attacks: Default::default(),
@@ -820,6 +827,7 @@ impl GameView {
         if self.talking || self.choosing {
             return; // 對話與選擇性別時世界暫停。
         }
+        self.close_door_behind(cx);
         if self.opening.is_none() {
             // 重新開始時不重播當下正在跑的 script。
             self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
@@ -1194,6 +1202,8 @@ impl GameView {
                 }
             }
         }
+        // 同一層樓的門（開著的門板也擋路）。
+        let closed = l.map.npcs.first().map(|a| l.map.door_tiles_near(&l.infos, (a.cur.0, a.cur.1, a.tz), 2)).unwrap_or_default();
         // 其他角色佔的格子（主角不能穿過去）。
         let others: Vec<(u16, u16, u8)> = l.map.npcs.iter().filter(|n| n.num != 0 && !n.unused && n.shape != 0).map(|n| n.display_pos()).collect();
         let Some(a) = l.map.npcs.first_mut() else { return false };
@@ -1222,7 +1232,6 @@ impl GameView {
             return false;
         }
         a.walk_frame(dx, dy, &has); // 撞牆也維持面向
-        let closed = &self.closed_doors;
         let z = a.tz as i32;
         // 該格站得上去的話回傳新高度（可踏上 1 階、掉下 1 階，與 Exult 相同）；關著的門擋路。
         let lift = |x: i32, y: i32| -> Option<i32> {
@@ -2131,7 +2140,8 @@ impl GameView {
     fn walk_to(&mut self, goal: (u16, u16)) -> bool {
         let Ok(l) = &self.data else { return false };
         let Some(a) = l.map.npcs.first() else { return false };
-        match l.col.find_path(a.cur, goal, a.tz as i32, 120_000) {
+        let avoid = l.map.door_path_blocks(&l.infos, (a.cur.0, a.cur.1, a.tz), 64);
+        match l.col.find_path_avoiding(a.cur, goal, a.tz as i32, 120_000, &avoid) {
             Some(mut p) => {
                 p.reverse();
                 self.path = p;
@@ -3801,6 +3811,7 @@ impl GameView {
         }
         (self.light, self.ambient, self.time_stop, self.camera) = (0, false, 0, None);
         self.wizard_eye = 0;
+        self.opened_doors.clear();
         self.telekinesis = None;
         l.map.npcs.iter_mut().for_each(|n| n.opponent = None);
         l.map.restore_shapes();
@@ -3960,6 +3971,7 @@ impl GameView {
     /// 右鍵放開：單擊停下，雙擊尋路走過去。
     fn right_up(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(release) = self.right.up(pos, Instant::now()) else { return };
+        self.striding = false;
         self.path.clear();
         self.pending_talk = None;
         if let Release::Path(p) = release {
@@ -4020,15 +4032,19 @@ impl GameView {
     /// 按住右鍵時朝滑鼠走一步（Exult `start_actor_alt`）：量化成 8 個方向，被擋住試鄰向；
     /// 三個方向都不行時，若擋路的是隊友就請他讓開，否則停下。
     fn walk_towards(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let (dx, dy) = self.mouse_offset(pos);
+        self.walk_dir(direction(dx, -dy), cx);
+    }
+
+    /// 朝 `dir` 走一步。
+    fn walk_dir(&mut self, dir: usize, cx: &mut Context<Self>) {
         // 0 北 1 東北 2 東 3 東南 4 南 5 西南 6 西 7 西北（與 Exult 的 `Get_direction_NoWrap` 相同）。
         const D: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
-        let (dx, dy) = self.mouse_offset(pos);
-        let dir = direction(dx, -dy);
         let Ok(l) = &self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
         let (ax, ay, tz) = (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32);
         let others: Vec<(u16, u16, u8)> = l.map.npcs.iter().filter(|n| n.num != 0 && !n.unused && n.shape != 0).map(|n| n.display_pos()).collect();
-        let closed = &self.closed_doors;
+        let closed = l.map.door_tiles_near(&l.infos, (a.cur.0, a.cur.1, a.tz), 2);
         let col = &l.col;
         let wall = |x: i32, y: i32| (x >= 0 && y >= 0 && closed.contains(&(x as u16, y as u16))) || col.lift_at(x, y, tz, 3).is_none();
         let blk = |x: i32, y: i32| wall(x, y) || others.iter().any(|p| p.0 as i32 == x && p.1 as i32 == y && (p.2 as i32 - tz).abs() <= 2);
@@ -4037,8 +4053,17 @@ impl GameView {
             blk(ax + mx, ay + my) || (mx != 0 && my != 0 && (blk(ax + mx, ay) || blk(ax, ay + my)))
         };
         // 三個方向都不行就照原方向走：擋路的若是隊友，`step` 會請他讓開；否則停下。
+        let straight_blocked = blocked(dir);
         let d = mouse::choose_dir(dir, blocked).unwrap_or(dir);
-        if !self.step(D[d].0, D[d].1, false, cx) {
+        // 走著走著撞上沒鎖的門就打開（Exult 按住右鍵時走的是一段路徑，途中會開門；
+        // 站在門前才按則只會停住）。
+        if straight_blocked && self.striding && self.open_door_ahead(D[dir].0, D[dir].1, cx) {
+            return;
+        }
+        self.striding = self.step(D[d].0, D[d].1, false, cx);
+        if self.striding {
+            self.close_door_behind(cx);
+        } else {
             if let Ok(l) = &mut self.data {
                 if let Some(a) = l.map.npcs.first_mut() {
                     let r = &l.renderer;
@@ -4122,6 +4147,17 @@ impl GameView {
             self.next_step = now + Duration::from_millis(self.path_ms);
             if self.step(dx, dy, false, cx) {
                 self.blocked_tries = 0;
+                self.close_door_behind(cx);
+            } else if self.open_door_ahead(dx, dy, cx) {
+                // 開了門之後門板換了位置，照原目的地重算路徑。
+                let goal = self.path.first().copied().unwrap_or(next);
+                let speed = self.path_ms;
+                if !self.walk_to(goal) {
+                    self.path.clear();
+                }
+                self.path_ms = speed;
+                self.next_step = now + Duration::from_millis(300);
+                return;
             } else if self.blocked_tries < 3 && !self.pending_talk.is_some_and(|n| self.in_talk_range(n)) {
                 // Exult 的 `Path_walking_actor_action`：被擋住先等一下再試，三次都不行才放棄。
                 self.blocked_tries += 1;

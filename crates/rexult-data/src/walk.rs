@@ -4,7 +4,7 @@
 
 use crate::map::{ObjKind, ShapeInfos, WorldMap, TILES_PER_SIDE};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// NPC 身高（lift 單位）：與物件的 z 範圍重疊才算擋住。
 const NPC_HEIGHT: i32 = 3;
@@ -269,6 +269,15 @@ impl Collision {
 
     /// 同 [`Self::find_path`]，但終點在 `goal_z` 那一層（經樓梯換樓層）。
     pub fn find_path_to(&self, from: (u16, u16), to: (u16, u16), z: i32, goal_z: i32, budget: usize) -> Option<Vec<(u16, u16)>> {
+        self.search(from, to, z, goal_z, budget, &|_, _| false)
+    }
+
+    /// 同 [`Self::find_path`]，但不走 `avoid` 裡的格子（終點除外）。
+    pub fn find_path_avoiding(&self, from: (u16, u16), to: (u16, u16), z: i32, budget: usize, avoid: &HashSet<(u16, u16)>) -> Option<Vec<(u16, u16)>> {
+        self.search(from, to, z, z, budget, &|x, y| x >= 0 && y >= 0 && avoid.contains(&(x as u16, y as u16)))
+    }
+
+    fn search(&self, from: (u16, u16), to: (u16, u16), z: i32, goal_z: i32, budget: usize, avoid: &dyn Fn(i32, i32) -> bool) -> Option<Vec<(u16, u16)>> {
         /// 走一格的代價；換高度多一點，免得為了抄近路爬到矮東西上。
         const STEP: i32 = 10;
         const CLIMB: i32 = 3;
@@ -308,9 +317,14 @@ impl Collision {
             }
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
                 let (x, y) = (cur.0 + dx, cur.1 + dy);
+                if (x, y) != goal && avoid(x, y) {
+                    continue;
+                }
                 // 終點被擋著（椅子、床）時維持原高度踏上去。
                 let Some(lift) = self.lift_at(x, y, cur.2, NPC_HEIGHT).or(((x, y) == goal).then_some(cur.2)) else { continue };
-                if dx != 0 && dy != 0 && (self.lift_at(cur.0 + dx, cur.1, cur.2, NPC_HEIGHT).is_none() || self.lift_at(cur.0, cur.1 + dy, cur.2, NPC_HEIGHT).is_none()) {
+                // 斜走時兩側也要能過（走路時會檢查，避開的格子同樣不能擦過）。
+                let side = |x: i32, y: i32| !avoid(x, y) && self.lift_at(x, y, cur.2, NPC_HEIGHT).is_some();
+                if dx != 0 && dy != 0 && !(side(cur.0 + dx, cur.1) && side(cur.0, cur.1 + dy)) {
                     continue;
                 }
                 let n = (x, y, lift);
@@ -355,6 +369,20 @@ mod line_tests {
         col.solid.insert((13, 11), vec![(0, 2)]);
         assert!(col.clear_line((10, 10), (16, 13), 0, &open));
         assert!(!col.clear_line((10, 10), (16, 13), 0, &|x, y| (x, y) == (13, 12) || (x, y) == (13, 11)));
+    }
+
+    #[test]
+    fn paths_go_around_avoided_tiles() {
+        let bits = vec![0u64; (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64)];
+        let col = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        // 直線上擋一排，終點即使在清單裡也到得了。
+        let avoid: HashSet<(u16, u16)> = (18..=22).map(|y| (12, y)).chain([(15, 20)]).collect();
+        let path = col.find_path_avoiding((10, 20), (15, 20), 0, 4_000, &avoid).unwrap();
+        assert_eq!(path.last(), Some(&(15, 20)));
+        assert!(path.iter().take(path.len() - 1).all(|p| !avoid.contains(p)));
+        // 斜走不擦過避開的格子：右邊那格被避開，就不能斜著走到右下。
+        let corner: HashSet<(u16, u16)> = [(11, 20)].into();
+        assert_eq!(col.find_path_avoiding((10, 20), (11, 21), 0, 4_000, &corner).unwrap(), vec![(10, 21), (11, 21)]);
     }
 
     #[test]

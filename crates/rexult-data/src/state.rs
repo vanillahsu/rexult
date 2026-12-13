@@ -1907,6 +1907,38 @@ impl WorldMap {
         set
     }
 
+    /// 擋住聖者的門格子：只算附近、同一層樓的門（樓上的門不擋樓下的路）。
+    pub fn door_tiles_near(&self, infos: &crate::map::ShapeInfos, (x, y, z): (u16, u16, u8), r: i32) -> std::collections::HashSet<(u16, u16)> {
+        let mut set = std::collections::HashSet::new();
+        for (ci, i) in self.doors_near(infos, x, y, r) {
+            let o = &self.objects[ci][i];
+            if o.tz.abs_diff(z) < 5 {
+                set.extend(Self::door_footprint(infos, o));
+            }
+        }
+        set
+    }
+
+    /// 聖者規劃路徑時要繞開的門格子（Exult `check_blocking`）：上鎖的門、開著的門板整個避開，
+    /// 沒鎖的關著的門只能走中間、不走兩端。
+    pub fn door_path_blocks(&self, infos: &crate::map::ShapeInfos, (x, y, z): (u16, u16, u8), r: i32) -> std::collections::HashSet<(u16, u16)> {
+        let mut set = std::collections::HashSet::new();
+        for (ci, i) in self.doors_near(infos, x, y, r) {
+            let o = &self.objects[ci][i];
+            // 只看同一層樓的門。
+            if o.tz.abs_diff(z) >= 5 {
+                continue;
+            }
+            let tiles = Self::door_footprint(infos, o);
+            match (tiles.first(), tiles.last()) {
+                (Some(&a), Some(&b)) if o.frame.is_multiple_of(4) && tiles.len() > 2 => set.extend([a, b]),
+                _ if !o.frame.is_multiple_of(4) => set.extend(tiles),
+                _ => {}
+            }
+        }
+        set
+    }
+
     /// 以 (chunk 索引, 物件索引) 找出附近（Chebyshev 距離 <= `r`）的門。
     pub fn doors_near(&self, infos: &crate::map::ShapeInfos, x: u16, y: u16, r: i32) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
