@@ -1606,6 +1606,21 @@ impl GameView {
         self.drag = None;
     }
 
+    /// 換下一種像素放大方式，做好的影像都丟掉重做。
+    fn cycle_scaling(&mut self, cx: &mut Context<Self>) {
+        use rexult_ui::scale;
+        let mode = scale::mode().next();
+        scale::set_mode(mode);
+        self.gump_art.cache.clear();
+        self.cursor_art.cache.clear();
+        self.sign_art.clear_cache();
+        self.area_art = None;
+        self.talk.update(cx, |t, _| t.refresh_images());
+        self.status = format!("畫質：{}", mode.name()).into();
+        self.dirty = true;
+        cx.notify();
+    }
+
     /// Esc、施法時：全部關掉。
     fn close_all(&mut self) {
         self.show_inventory = false;
@@ -4696,6 +4711,7 @@ impl Render for GameView {
                             }
                             "f5" => t.save_game(cx),
                             "f9" => t.load_game(cx),
+                            "v" => t.cycle_scaling(cx),
                             "h" => {
                                 t.show_help = !t.show_help;
                                 cx.notify();
@@ -4735,6 +4751,7 @@ impl Render for GameView {
                             "方向鍵：移動　空白鍵：與附近的人對話",
                             "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
                             "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂開關　F5/F9：存檔/讀檔",
+                            "V：切換畫質（原始像素／銳利放大／平滑放大）",
                         ];
                         d.child(
                             v_flex()

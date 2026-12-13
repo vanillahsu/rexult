@@ -70,6 +70,11 @@ impl SignArt {
         out
     }
 
+    pub(super) fn clear_cache(&mut self) {
+        self.cache = None;
+        self.book_cache = None;
+    }
+
     fn draw(&self, (gump, text, serpentine, scale): &(u16, Vec<String>, bool, u32), si: bool) -> Option<Vec<Line>> {
         let ((ax, ay, aw, ah), font_no) = layout(si, *gump, *serpentine);
         let palette = self.palette.as_ref()?;

@@ -158,6 +158,13 @@ impl TalkView {
         self.vm_stale = true;
     }
 
+    /// 放大方式換了：重做留著的影像。
+    pub fn refresh_images(&mut self) {
+        if self.avatar_face.is_some() {
+            self.avatar_face = self.face_image(0, 0);
+        }
+    }
+
     /// 遊戲內嵌：隱藏清單，永遠套用譯文（有的話），並以遊戲時間開始對話。
     pub fn start_in_game(&mut self, npc: usize, hour: i64) {
         if !self.compact {

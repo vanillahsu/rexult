@@ -71,6 +71,7 @@ fn main() {
     let (patch, names) = load_translation(&game);
     let signs = load_sign_captions(&find_file(&format!("translations/{}.signs.zh-TW.json", game.kind.code())));
     let title = game.kind.title().to_string();
+    rexult_ui::scale::set_mode(rexult_ui::scale::Mode::Sharp);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", game_view::Quit, None)]);
