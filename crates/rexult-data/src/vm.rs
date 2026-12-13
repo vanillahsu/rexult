@@ -3369,19 +3369,44 @@ impl Vm {
                 let owners = self.owners_of(&p(0));
                 Value::Int(self.count_of(&owners, p(1).int(), p(3).int(), p(2).int()))
             }
-            "add_cont_items" | "add_party_items" => {
-                let o = if name == "add_cont_items" { 1 } else { 0 };
-                let (qty, shape, quality, frame) = (p(o).int(), p(o + 1).int(), p(o + 2).int(), p(o + 3).int());
-                let owner = if o == 0 { Some(Ok(0)) } else { self.npc_of(&p(0)).map(Ok).or_else(|| self.obj_of(&p(0)).map(Err)) };
+            // add_cont_items 回傳「放不下的數量」（Exult）：沒有容量限制，放得進就是 0。
+            // 回傳非零的話，蛇島的傳送風暴會以為沒放成，同一件東西再發給主角和隊伍。
+            "add_cont_items" => {
+                let owner = self.npc_of(&p(0)).map(Ok).or_else(|| self.obj_of(&p(0)).map(Err));
                 if let Some(list) = owner.and_then(|w| self.list_mut_of(w)) {
-                    add_items(list, qty, shape, frame, quality);
+                    add_items(list, p(1).int(), p(2).int(), p(4).int(), p(3).int());
                 }
-                Value::Int(1)
+                Value::Int(0)
             }
+            // add_party_items 回傳拿到東西的隊員。
+            "add_party_items" => {
+                let (qty, shape) = (p(0).int(), p(1).int());
+                match self.list_mut_of(Ok(0)) {
+                    Some(list) if qty > 0 && shape >= 0 => {
+                        add_items(list, qty, shape, p(3).int(), p(2).int());
+                        Value::Array(vec![Value::Ptr(0)])
+                    }
+                    _ => Value::Array(Vec::new()),
+                }
+            }
+            // remove_cont_items 有多少拿多少、回傳拿掉的數量；全隊版本不夠就不動，回傳成敗。數量 -359 是全部。
             "remove_cont_items" | "remove_party_items" => {
                 let o = if name == "remove_cont_items" { 1 } else { 0 };
-                let owners = if o == 0 { self.party_owners() } else { self.owners_of(&p(0)) };
-                Value::Int(self.remove_of(&owners, p(o).int(), p(o + 1).int(), p(o + 3).int(), p(o + 2).int()) as i64)
+                let whole_party = o == 0 || p(0).int() == -357;
+                let owners = if whole_party { self.party_owners() } else { self.owners_of(&p(0)) };
+                let (shape, quality, frame) = (p(o + 1).int(), p(o + 2).int(), p(o + 3).int());
+                let have = self.count_of(&owners, shape, frame, quality);
+                let want = match p(o).int() {
+                    -359 => have,
+                    n => n.max(0),
+                };
+                let take = if whole_party { want } else { want.min(have) };
+                let done = take > 0 && self.remove_of(&owners, take, shape, frame, quality);
+                Value::Int(match (done, whole_party) {
+                    (false, _) => 0,
+                    (true, true) => 1,
+                    (true, false) => take,
+                })
             }
             "get_skin_colour" => Value::Int(0),
             // is_readied(npc, 欄位, shape, frame)
@@ -3540,6 +3565,27 @@ mod tests {
         out.extend_from_slice(&(body.len() as u16).to_le_bytes());
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn container_items_report_what_exult_reports() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        let mut call = |name: &str, args: &[i64]| {
+            let id = (0..1024).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some(name)).unwrap();
+            args.iter().rev().for_each(|&a| vm.pushi(a));
+            let r = vm.call_intrinsic(id, args.len());
+            (r, vm.inv.iter().filter(|i| i.0 == 419).map(|i| i.2).sum::<u16>())
+        };
+        // 加成功＝放不下 0 件；不能回傳非零，否則傳送風暴會再發一份。
+        assert_eq!(call("add_cont_items", &[-356, 2, 419, -359, -359]), (Value::Int(0), 2));
+        assert_eq!(call("add_party_items", &[1, 419, -359, -359]), (Value::Array(vec![Value::Ptr(0)]), 3));
+        assert_eq!(call("remove_cont_items", &[-356, 5, 419, -359, -359]), (Value::Int(3), 0));
+        assert_eq!(call("remove_cont_items", &[-356, 1, 419, -359, -359]), (Value::Int(0), 0));
+        call("add_cont_items", &[-356, 4, 419, -359, -359]);
+        assert_eq!(call("remove_party_items", &[5, 419, -359, -359]), (Value::Int(0), 4));
+        assert_eq!(call("remove_party_items", &[-359, 419, -359, -359]), (Value::Int(1), 0));
     }
 
     #[test]
