@@ -599,7 +599,7 @@ fn original_door_usecode_opens_and_closes() {
     for list in &m.objects {
         for o in list.iter().filter(|o| o.kind != ObjKind::Npc) {
             if (o.tx as i64 - ax).abs() < 60 && (o.ty as i64 - ay).abs() < 60 {
-                snap.push(WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                snap.push(WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false, temporary: false });
             }
         }
     }
@@ -660,11 +660,20 @@ fn usecode_eggs_run() {
             for list in &m.objects {
                 for o in list.iter().filter(|o| o.kind != ObjKind::Npc) {
                     if (o.tx as i64 - e.tx as i64).abs() < 30 && (o.ty as i64 - e.ty as i64).abs() < 30 {
-                        snap.push(WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                        snap.push(WorldObj {
+                            shape: o.shape,
+                            frame: o.frame,
+                            quality: 0,
+                            pos: (o.tx as i64, o.ty as i64, o.tz as i64),
+                            removed: false,
+                            created: false,
+                            placed: false,
+                            temporary: false,
+                        });
                     }
                 }
             }
-            snap.push(WorldObj { shape: e.shape, frame: e.frame, quality: 0, pos: (e.tx as i64, e.ty as i64, e.tz as i64), removed: false, created: false, placed: false });
+            snap.push(WorldObj { shape: e.shape, frame: e.frame, quality: 0, pos: (e.tx as i64, e.ty as i64, e.tz as i64), removed: false, created: false, placed: false, temporary: false });
             let item = snap.len() - 1;
             vm.load_objects(snap);
             vm.start(e.data2 as u32, Vm::obj_ref(item), 3, &[]).unwrap();
@@ -753,7 +762,7 @@ fn shape_usecode_runs_on_inventory_items() {
                 continue;
             }
             total += 1;
-            vm.load_objects(vec![WorldObj { shape: shape as u16, frame: 0, quality: 1, pos: (1079, 2214, 0), removed: false, created: false, placed: false }]);
+            vm.load_objects(vec![WorldObj { shape: shape as u16, frame: 0, quality: 1, pos: (1079, 2214, 0), removed: false, created: false, placed: false, temporary: false }]);
             vm.start(shape, Vm::obj_ref(0), 1, &[]).unwrap();
             let mut guard = 0;
             let r = loop {
@@ -918,7 +927,7 @@ fn spell_usecode_runs() {
                 continue;
             }
             have += 1;
-            vm.load_objects(vec![WorldObj { shape: 1, frame: 0, quality: 0, pos: (1080, 2215, 0), removed: false, created: false, placed: false }]);
+            vm.load_objects(vec![WorldObj { shape: 1, frame: 0, quality: 0, pos: (1080, 2215, 0), removed: false, created: false, placed: false, temporary: false }]);
             vm.start(id, Value::Ptr(0), 1, &[]).unwrap();
             let mut guard = 0;
             loop {
@@ -1177,7 +1186,7 @@ fn stable_key_unlocks_chest_and_keeps_contents() {
     let items = m.contents.get(&old).cloned().expect("箱子裡有東西");
     let mut vm = Vm::for_game(&g, None).unwrap();
     vm.inv = vec![(641, 0, 253, 0)];
-    let w = |shape, frame, quality, x: u16, y: u16, z: u8| WorldObj { shape, frame, quality, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false };
+    let w = |shape, frame, quality, x: u16, y: u16, z: u8| WorldObj { shape, frame, quality, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false, temporary: false };
     vm.load_objects(vec![w(641, 0, 253, 1068, 2197, 0), w(chest.shape, chest.frame, chest.quality, chest.tx, chest.ty, chest.tz)]);
     vm.start(641, Vm::obj_ref(0), 1, &[]).unwrap();
     assert_eq!(vm.run(), Stop::Target);
@@ -1331,7 +1340,7 @@ fn key_unlocks_matching_chest() {
         let Ok(g) = GameDir::detect(root, None) else { continue };
         let usecode = std::fs::read(g.file("USECODE").unwrap()).unwrap();
         for (key_quality, expect) in [(5, 800), (6, 522)] {
-            let obj = |shape, quality| WorldObj { shape, frame: 0, quality, pos: (100, 100, 0), removed: false, created: false, placed: false };
+            let obj = |shape, quality| WorldObj { shape, frame: 0, quality, pos: (100, 100, 0), removed: false, created: false, placed: false, temporary: false };
             let mut vm = Vm::new(g.kind, &usecode);
             vm.load_objects(vec![obj(522, 5), obj(641, key_quality)]);
             vm.inv = vec![(641, 0, key_quality as u16, 0)];
@@ -1351,7 +1360,7 @@ fn sealed_box_unseals_on_use() {
     let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
     let usecode = std::fs::read(g.file("USECODE").unwrap()).unwrap();
     let mut vm = Vm::new(g.kind, &usecode);
-    vm.load_objects(vec![WorldObj { shape: 798, frame: 0, quality: 0, pos: (100, 100, 0), removed: false, created: false, placed: false }]);
+    vm.load_objects(vec![WorldObj { shape: 798, frame: 0, quality: 0, pos: (100, 100, 0), removed: false, created: false, placed: false, temporary: false }]);
     vm.start(0x31e, Vm::obj_ref(0), 1, &[]).unwrap();
     assert!(matches!(vm.run(), Stop::Done(_)));
     assert_eq!(vm.objs[0].shape, 799);
@@ -1416,7 +1425,7 @@ fn lamp_light_is_translucent() {
     r.set_xforms(&Flex::open(g.file("XFORM.TBL").unwrap()).unwrap());
     let view = View { tx: 1080, ty: 2210, w: 12, h: 10, lift_cutoff: 5, layers: ALL_LAYERS };
     let before = r.render(&m, view).rgba;
-    m.objects[(2215 / 16) * 192 + 1087 / 16].push(FixedObject { kind: ObjKind::Loose, tx: 1087, ty: 2215, tz: 0, shape: 440, frame: 5, quality: 0 });
+    m.objects[(2215 / 16) * 192 + 1087 / 16].push(FixedObject { kind: ObjKind::Loose, tx: 1087, ty: 2215, tz: 0, shape: 440, frame: 5, quality: 0, temporary: false });
     let after = r.render(&m, view).rgba;
     let changed: Vec<&[u8]> = after.chunks_exact(4).zip(before.chunks_exact(4)).filter(|(a, b)| a != b).map(|(a, _)| a).collect();
     assert!(changed.len() > 200, "光暈要看得到：{}", changed.len());
@@ -1439,7 +1448,7 @@ fn gavel_makes_the_parrot_talk() {
         .iter()
         .flatten()
         .filter(|o| o.kind != ObjKind::Npc && (o.tx as i64 - 968).abs() < 12 && (o.ty as i64 - 2133).abs() < 12)
-        .map(|o| WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false })
+        .map(|o| WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false, temporary: false })
         .collect();
     let find = |frame| snap.iter().position(|o| o.shape == 675 && o.frame == frame).unwrap();
     let (gavel, parrot) = (find(0), find(10));
@@ -1726,7 +1735,7 @@ fn resurrect_spell_revives_the_body_owner() {
             vm.npcs[1].flags |= 1 << FLAG_DEAD;
             assert!(!vm.party_list().contains(&1));
         }
-        vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (10, 10, 0), removed: false, created: false, placed: false }]);
+        vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (10, 10, 0), removed: false, created: false, placed: false, temporary: false }]);
         vm.start(0x684, Value::Ptr(0), 1, &[]).unwrap();
         assert!(matches!(vm.run(), Stop::Target));
         vm.provide_target(Some(0), None);
@@ -1750,7 +1759,7 @@ fn healer_resurrects_a_companion() {
     vm.npcs[1].flags |= (1 << FLAG_IN_PARTY) | (1 << FLAG_DEAD);
     vm.npcs[0].pos = (10, 10, 0);
     vm.inv = vec![(644, 0, 900, 0)];
-    vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (11, 10, 0), removed: false, created: false, placed: false }]);
+    vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (11, 10, 0), removed: false, created: false, placed: false, temporary: false }]);
     vm.start_conversation(17).unwrap();
     let mut asked = false;
     let mut revived = false;
@@ -1810,7 +1819,7 @@ fn black_gate_avatar_death() {
         vm.npcs[0].pos = (900, 1100, 0);
         vm.npcs[0].props[3] = -10;
         vm.set_flag(0x57, left_trinsic);
-        vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (901, 1100, 0), removed: false, created: false, placed: false }]);
+        vm.load_objects(vec![WorldObj { shape, frame, quality: 1, pos: (901, 1100, 0), removed: false, created: false, placed: false, temporary: false }]);
         vm.start(0x60e, Value::Ptr(0), event, &[]).unwrap();
         assert!(matches!(vm.run(), Stop::Done(_)));
         (vm.drain_events(), vm.npcs[0].props[3], vm.npcs[0].props[0])
@@ -1951,7 +1960,7 @@ fn bed_usecode_naps_heals_and_passes_time() {
             vm.npcs[0].props[0] = 20;
             vm.npcs[0].props[3] = 3;
             vm.npcs[0].props[9] = 20; // 不餓才會回血
-            vm.load_objects(vec![WorldObj { shape: 1011, frame: 0, quality: 0, pos: (901, 1100, 0), removed: false, created: false, placed: false }]);
+            vm.load_objects(vec![WorldObj { shape: 1011, frame: 0, quality: 0, pos: (901, 1100, 0), removed: false, created: false, placed: false, temporary: false }]);
             let item = if bed { Vm::obj_ref(0) } else { Value::Ptr(0) };
             vm.start(f, item, 1, &[]).unwrap();
             let stop = vm.run();
@@ -2540,7 +2549,7 @@ fn original_carpet_usecode_starts_flying() {
         .iter()
         .flatten()
         .filter(|o| o.kind != ObjKind::Npc && b.contains(o.tx as i32, o.ty as i32))
-        .map(|o| WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false })
+        .map(|o| WorldObj { shape: o.shape, frame: o.frame, quality: 0, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false, temporary: false })
         .collect();
     let part = snap.iter().position(|o| o.shape == 840).unwrap();
     let mut vm = Vm::for_game(&g, None).unwrap();
@@ -2660,7 +2669,7 @@ fn path_marks_stay_invisible_even_when_created_at_runtime() {
     let view = View { tx: 560, ty: 2560, w: 40, h: 25, lift_cutoff: 255, layers: ALL_LAYERS };
     let before = r.render(&map, view).rgba;
     // 劇情 usecode 當場生出的標記（SI 的火環）。
-    let mark = FixedObject { kind: ObjKind::Loose, tx: 580, ty: 2572, tz: 0, shape: PATH_MARK_SHAPE, frame: 0, quality: 0 };
+    let mark = FixedObject { kind: ObjKind::Loose, tx: 580, ty: 2572, tz: 0, shape: PATH_MARK_SHAPE, frame: 0, quality: 0, temporary: false };
     map.objects[mark.ty as usize / 16 * CHUNKS_PER_SIDE + mark.tx as usize / 16].push(mark);
     assert!(r.render(&map, view).rgba == before);
     assert!((0..16).all(|dy| (0..16).all(|dx| !r.object_hit(&mark, mark.tx as i32 * 8 + dx - 8, mark.ty as i32 * 8 + dy - 8))));

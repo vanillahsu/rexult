@@ -699,6 +699,7 @@ fn read_ireg(
                     shape,
                     frame,
                     quality: if class == 3 { qbyte & 0x7f } else { qbyte },
+                    temporary: false,
                 });
             }
         }
@@ -1027,7 +1028,7 @@ impl WorldMap {
                 if z >= lift_cutoff || (x as i32 - tx).abs() > 12 || (y as i32 - ty).abs() > 12 {
                     return None;
                 }
-                let o = FixedObject { kind: ObjKind::Npc, tx: x, ty: y, tz: z, shape: n.shape, frame: n.frame, quality: 0 };
+                let o = FixedObject { kind: ObjKind::Npc, tx: x, ty: y, tz: z, shape: n.shape, frame: n.frame, quality: 0, temporary: false };
                 hit(&o).then_some((n.num, (z, y, x)))
             })
             .max_by_key(|&(_, (z, y, x))| (z, x as u32 + y as u32))
@@ -1894,7 +1895,7 @@ impl WorldMap {
             let (tx, ty, tz) = n.display_pos();
             let (cx, cy) = (tx as usize / 16, ty as usize / 16);
             if cx < CHUNKS_PER_SIDE && cy < CHUNKS_PER_SIDE {
-                self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality: 0 });
+                self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality: 0, temporary: false });
                 placed += 1;
             }
         }

@@ -56,6 +56,8 @@ pub struct FixedObject {
     pub frame: u8,
     /// IREG 的品質欄位（鑰匙編號、數量…）；固定地景為 0。
     pub quality: u8,
+    /// 暫時物件（usecode 物件旗標 18）：聖者走遠就消失。
+    pub temporary: bool,
 }
 
 /// 每個 shape 的 3D 尺寸與旗標。
@@ -155,6 +157,7 @@ pub fn pick_key(o: &FixedObject, has_usecode: bool) -> (u8, bool, bool, u16, u16
 /// 巡邏路徑標記。劇情 usecode 也會當場生出它來當特效的定位點；和 Exult 一樣，遊戲中一律看不見。
 pub const PATH_MARK_SHAPE: u16 = 607;
 
+#[derive(Default)]
 pub struct WorldMap {
     /// `chunk_ids[cy * 192 + cx]` → 地形編號。
     pub chunk_ids: Vec<u16>,
@@ -252,6 +255,7 @@ impl WorldMap {
                         shape: e[2] as u16 | ((e[3] & 3) as u16) << 8,
                         frame: e[3] >> 2,
                         quality: 0,
+                        temporary: false,
                     });
                 }
             }
@@ -278,6 +282,7 @@ impl WorldMap {
                                 shape: t.shape,
                                 frame: t.frame,
                                 quality: 0,
+                                temporary: false,
                             });
                         }
                     }
@@ -328,7 +333,66 @@ impl WorldMap {
         }
     }
 
+    /// 聖者從 `old` 走到 `new`（tile）時，清掉落到附近範圍外的暫時物件（Exult `emulate_cache`）：
+    /// 原本在前後兩 chunk 以內、現在不在的那些 chunk。回傳清掉的東西。
+    pub fn cull_temporary(&mut self, old: (u16, u16), new: (u16, u16)) -> Vec<FixedObject> {
+        let chunk = |p: (u16, u16)| (p.0 as usize / 16 % CHUNKS_PER_SIDE, p.1 as usize / 16 % CHUNKS_PER_SIDE);
+        let (old, new) = (chunk(old), chunk(new));
+        let mut gone = Vec::new();
+        if old == new {
+            return gone;
+        }
+        let near = |a: (usize, usize), b: (usize, usize)| {
+            let axis = |a: usize, b: usize| a.abs_diff(b).min(CHUNKS_PER_SIDE - a.abs_diff(b));
+            axis(a.0, b.0) <= 2 && axis(a.1, b.1) <= 2
+        };
+        // 世界是環狀的：以 CHUNKS_PER_SIDE 取餘數。
+        let around = |c: usize| (0..5).map(move |d| (c + CHUNKS_PER_SIDE + d - 2) % CHUNKS_PER_SIDE);
+        for cy in around(old.1) {
+            for cx in around(old.0) {
+                if near((cx, cy), new) {
+                    continue;
+                }
+                let Some(list) = self.objects.get_mut(cy * CHUNKS_PER_SIDE + cx) else { continue };
+                list.retain(|o| {
+                    let cull = o.temporary && o.kind != ObjKind::Npc;
+                    if cull {
+                        gone.push(*o);
+                    }
+                    !cull
+                });
+            }
+        }
+        for o in &gone {
+            let key = (o.tx, o.ty, o.tz, o.shape);
+            self.contents.remove(&key);
+            self.books.remove(&key);
+            self.owned.remove(&key);
+        }
+        gone
+    }
+
     pub fn object_count(&self) -> usize {
         self.objects.iter().map(Vec::len).sum()
+    }
+}
+
+#[cfg(test)]
+mod cull_tests {
+    use super::{FixedObject, ObjKind, WorldMap, CHUNKS_PER_SIDE};
+
+    #[test]
+    fn temporary_objects_vanish_once_left_behind() {
+        let mut map = WorldMap { objects: vec![Vec::new(); CHUNKS_PER_SIDE * CHUNKS_PER_SIDE], ..Default::default() };
+        let at = |tx: u16, temporary: bool| FixedObject { kind: ObjKind::Loose, tx, ty: 1600, tz: 0, shape: 895, frame: 0, quality: 0, temporary };
+        for o in [at(1600, true), at(1600, false), at(1650, true)] {
+            map.objects[o.ty as usize / 16 * CHUNKS_PER_SIDE + o.tx as usize / 16].push(o);
+        }
+        // 同一個 chunk 內移動、或仍在兩 chunk 以內：都還在。
+        assert!(map.cull_temporary((1600, 1600), (1601, 1600)).is_empty());
+        assert!(map.cull_temporary((1600, 1600), (1632, 1600)).is_empty());
+        // 走到 chunk 103：chunk 100 落在範圍外，chunk 103 的那件還在。
+        assert_eq!(map.cull_temporary((1632, 1600), (1650, 1600)), vec![at(1600, true)]);
+        assert_eq!(map.object_count(), 2);
     }
 }

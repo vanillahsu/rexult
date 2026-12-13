@@ -74,6 +74,7 @@ fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_
                     removed: false,
                     created: false,
                     placed: false,
+                    temporary: o.temporary,
                 });
             }
         }
@@ -111,7 +112,7 @@ fn place_on_ground(map: &mut WorldMap, infos: &ShapeInfos, it: Item, tx: u16, ty
         map.owned.insert((tx, ty, tz, shape));
     }
     for _ in 0..(if stack { 1 } else { units(shape, q).max(1) }) {
-        map.objects[ci].push(FixedObject { kind: ObjKind::Loose, tx, ty, tz, shape, frame, quality });
+        map.objects[ci].push(FixedObject { kind: ObjKind::Loose, tx, ty, tz, shape, frame, quality, temporary: false });
     }
     if let Some(c) = it.circles {
         map.books.insert((tx, ty, tz, shape), c);
@@ -502,6 +503,8 @@ pub struct GameView {
     rng: u64,
     /// 進行中的物件 usecode（快照與對應的世界位置）。
     session: Option<ObjSession>,
+    /// 上一次清暫時物件時聖者的位置；`None` = 剛開局或讀檔，下一次只記不清。
+    swept_at: Option<(u16, u16)>,
     save_path: std::path::PathBuf,
     /// 這一步啟動、等 `step` 結束後再執行的 usecode 蛋。
     pending_eggs: Vec<(u16, (u16, u16, u8), u16, u8)>,
@@ -713,6 +716,7 @@ impl GameView {
             pushed: None,
             bag_rects: Vec::new(),
             win_off: Default::default(),
+            swept_at: None,
             z: Vec::new(),
             next_win: 0,
             win_drag: None,
@@ -845,6 +849,27 @@ impl GameView {
         }
     }
 
+    /// 走遠後清掉暫時物件（劇情的火焰之類）。usecode 對話或拖拉地上東西時先不清：它們記著物件在清單裡的位置。
+    fn sweep_temporary(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() || matches!(self.drag, Some(Drag { src: DragSrc::World(..), .. })) {
+            return;
+        }
+        let Some(now) = self.avatar() else { return };
+        let Some(before) = self.swept_at.replace(now) else { return };
+        let Ok(l) = &mut self.data else { return };
+        let gone = l.map.cull_temporary(before, now);
+        if gone.is_empty() {
+            return;
+        }
+        if gone.iter().any(|o| l.infos.get(o.shape).solid) {
+            l.col = Arc::new(Collision::build(&l.map, &l.infos));
+            self.closed_doors = l.map.closed_door_tiles(&l.infos);
+        }
+        self.open.retain(|o| !matches!(o.r.root, Root::World(k) if gone.iter().any(|g| (g.tx, g.ty, g.tz, g.shape) == k)));
+        self.dirty = true;
+        cx.notify();
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
         // 視窗沒在重畫（被遮住）時也要出聲。
         self.play_speech(cx);
@@ -852,6 +877,7 @@ impl GameView {
             return; // 對話與選擇性別時世界暫停。
         }
         self.close_door_behind(cx);
+        self.sweep_temporary(cx);
         if self.opening.is_none() {
             // 重新開始時不重播當下正在跑的 script。
             self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
@@ -1433,7 +1459,16 @@ impl GameView {
                     removed.push(k);
                 }
                 let (x, y, z) = (t.cur.0, t.cur.1, t.tz);
-                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(rexult_data::map::FixedObject { kind: rexult_data::map::ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: 0 });
+                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(rexult_data::map::FixedObject {
+                    kind: rexult_data::map::ObjKind::Loose,
+                    tx: x,
+                    ty: y,
+                    tz: z,
+                    shape,
+                    frame,
+                    quality: 0,
+                    temporary: false,
+                });
             }
             if let Some(k) = spend {
                 if self.inventory[k].quantity > 1 {
@@ -2569,7 +2604,16 @@ impl GameView {
                         item_idx = base.len();
                     }
                     map.push((cj, j, o.kind));
-                    base.push(WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                    base.push(WorldObj {
+                        shape: o.shape,
+                        frame: o.frame,
+                        quality: o.quality,
+                        pos: (o.tx as i64, o.ty as i64, o.tz as i64),
+                        removed: false,
+                        created: false,
+                        placed: false,
+                        temporary: o.temporary,
+                    });
                 }
             }
         }
@@ -2627,7 +2671,16 @@ impl GameView {
                         continue;
                     }
                     map.push((cj, j, o.kind));
-                    base.push(WorldObj { shape: o.shape, frame: o.frame, quality: o.quality, pos: (o.tx as i64, o.ty as i64, o.tz as i64), removed: false, created: false, placed: false });
+                    base.push(WorldObj {
+                        shape: o.shape,
+                        frame: o.frame,
+                        quality: o.quality,
+                        pos: (o.tx as i64, o.ty as i64, o.tz as i64),
+                        removed: false,
+                        created: false,
+                        placed: false,
+                        temporary: o.temporary,
+                    });
                 }
             }
         }
@@ -2642,6 +2695,7 @@ impl GameView {
             removed: false,
             created: false,
             placed: false,
+            temporary: false,
         });
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         let hour = (self.clock / 60) as i64;
@@ -2873,7 +2927,7 @@ impl GameView {
             map.push((0, 0, ObjKind::Npc));
             // usecode 蛋的 quality 是 data1 低位元組（Exult `Usecode_egg`），傳送陷阱靠它找目的地。
             let quality = l.map.eggs.iter().find(|g| (g.tx, g.ty, g.tz, g.shape, g.data2) == (x, y, z, shape, fun)).map_or(0, |g| g.data1 & 0xff) as i64;
-            base.push(WorldObj { shape, frame, quality: quality as _, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false });
+            base.push(WorldObj { shape, frame, quality: quality as _, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false, temporary: false });
             base.len() - 1
         };
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
@@ -3227,7 +3281,7 @@ impl GameView {
                     continue;
                 }
                 let (x, y) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16);
-                let new = FixedObject { kind, tx: x, ty: y, tz: o.pos.2.clamp(0, 255) as u8, shape: o.shape, frame: o.frame, quality: o.quality };
+                let new = FixedObject { kind, tx: x, ty: y, tz: o.pos.2.clamp(0, 255) as u8, shape: o.shape, frame: o.frame, quality: o.quality, temporary: o.temporary };
                 if let Some(old) = l.map.objects[ci].get(i) {
                     moved.push(((old.tx, old.ty, old.tz, old.shape), (new.tx, new.ty, new.tz, new.shape)));
                 }
@@ -3240,7 +3294,10 @@ impl GameView {
             } else if o.created && o.placed && !o.removed {
                 solid_changed |= blocks(o.shape);
                 let (x, y) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16);
-                add.push((chunk_of(x, y), FixedObject { kind: rexult_data::map::ObjKind::Loose, tx: x, ty: y, tz: o.pos.2.clamp(0, 255) as u8, shape: o.shape, frame: o.frame, quality: o.quality }));
+                add.push((
+                    chunk_of(x, y),
+                    FixedObject { kind: rexult_data::map::ObjKind::Loose, tx: x, ty: y, tz: o.pos.2.clamp(0, 255) as u8, shape: o.shape, frame: o.frame, quality: o.quality, temporary: o.temporary },
+                ));
             }
         }
         l.map.rekey_contents(&moved);
@@ -3953,6 +4010,7 @@ impl GameView {
         self.path.clear();
         self.pending_talk = None;
         self.session = None;
+        self.swept_at = None;
         self.close_all();
         self.win_off.clear();
         let base = match &self.data {

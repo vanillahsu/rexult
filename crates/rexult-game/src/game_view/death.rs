@@ -54,7 +54,7 @@ impl GameView {
                     .find(|&(x, y)| !l.map.objects[(y as usize / 16) * 192 + x as usize / 16].iter().any(|o| (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape)))
                     .unwrap_or((x, y));
                 let frame = if l.renderer.has_frame(shape, frame | facing) { frame | facing } else { frame };
-                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(FixedObject { kind: ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: number });
+                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(FixedObject { kind: ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: number, temporary: false });
                 if !items.is_empty() {
                     l.map.contents.entry((x, y, z, shape)).or_default().extend(items);
                 }

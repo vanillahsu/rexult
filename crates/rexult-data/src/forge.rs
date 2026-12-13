@@ -71,7 +71,7 @@ fn place_blank(objects: &mut [Vec<FixedObject>], near: (u16, u16), to: (u16, u16
         let i = list.iter().position(|o| (o.tx, o.ty) == at && o.shape == BLANK)?;
         Some(list.remove(i))
     });
-    let mut blank = found.unwrap_or(FixedObject { kind: ObjKind::Loose, tx: 0, ty: 0, tz: 0, shape: BLANK, frame: 0, quality: 0 });
+    let mut blank = found.unwrap_or(FixedObject { kind: ObjKind::Loose, tx: 0, ty: 0, tz: 0, shape: BLANK, frame: 0, quality: 0, temporary: false });
     (blank.tx, blank.ty, blank.tz) = to;
     if let Some(list) = objects.get_mut(chunk_index(to.0, to.1)) {
         list.push(blank);

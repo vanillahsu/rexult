@@ -689,6 +689,8 @@ pub struct WorldObj {
     pub created: bool,
     /// 新建物件是否已用 `update_last_created` 放進世界。
     pub placed: bool,
+    /// 暫時物件（物件旗標 18）。
+    pub temporary: bool,
 }
 
 /// 查地圖用的資料（遊戲端在執行前給）：擋路物、各 shape 的大小、哪些是武器。
@@ -746,6 +748,8 @@ pub const FLAG_DEAD: u32 = 4;
 const BARGE_SHAPE: u16 = 961;
 /// 飛毯能不能降落。
 /// 念出語音字幕的 usecode 函式（Exult `SpeechUsecode`）。
+/// 物件旗標：暫時物件（Exult `Obj_flags::is_temporary`）。
+const FLAG_TEMPORARY: i64 = 18;
 const SPEECH_TEXT: u32 = 0x614;
 const FLAG_OKAY_TO_LAND: i64 = 21;
 pub const FLAG_IN_PARTY: u32 = 6;
@@ -1127,7 +1131,7 @@ impl Vm {
         let mut out = Vec::new();
         for (at, it) in list.iter().enumerate() {
             if it.2 > 0 && matches_item(it, shape, frame, quality) {
-                self.objs.push(WorldObj { shape: it.0, frame: it.1, quality: item_quality(it), pos, removed: false, created: false, placed: false });
+                self.objs.push(WorldObj { shape: it.0, frame: it.1, quality: item_quality(it), pos, removed: false, created: false, placed: false, temporary: false });
                 self.transient.insert(self.objs.len() - 1, (owner, at));
                 out.push(Self::obj_ref(self.objs.len() - 1));
             }
@@ -1267,7 +1271,7 @@ impl Vm {
         let i = match self.objs.iter().position(|o| o.shape == BARGE_SHAPE && !o.removed && o.pos == pos) {
             Some(i) => i,
             None => {
-                self.objs.push(WorldObj { shape: BARGE_SHAPE, frame: 0, quality: 0, pos, removed: false, created: false, placed: true });
+                self.objs.push(WorldObj { shape: BARGE_SHAPE, frame: 0, quality: 0, pos, removed: false, created: false, placed: true, temporary: false });
                 self.objs.len() - 1
             }
         };
@@ -1413,7 +1417,7 @@ impl Vm {
             }
         }
         for (frame, &(dx, dy)) in offsets.iter().enumerate() {
-            self.objs.push(WorldObj { shape: 988, frame: frame as u8, quality: 0, pos: (x + dx, y + dy, z), removed: false, created: true, placed: true });
+            self.objs.push(WorldObj { shape: 988, frame: frame as u8, quality: 0, pos: (x + dx, y + dy, z), removed: false, created: true, placed: true, temporary: false });
         }
     }
 
@@ -2578,11 +2582,17 @@ impl Vm {
                 if let Some(on) = self.barge_flag(&p(0), f) {
                     return Value::Int(on as i64);
                 }
+                if let (Some(i), FLAG_TEMPORARY) = (self.obj_of(&p(0)), f) {
+                    return Value::Int(self.objs[i].temporary as i64);
+                }
                 Value::Int(self.npc_of(&p(0)).is_some_and(|n| (0..64).contains(&f) && self.npcs[n].flags >> f & 1 != 0) as i64)
             }
             "set_item_flag" | "clear_item_flag" => {
                 let f = p(1).int();
                 self.drive(&p(0), f, name == "set_item_flag");
+                if let (Some(i), FLAG_TEMPORARY) = (self.obj_of(&p(0)), f) {
+                    self.objs[i].temporary = name == "set_item_flag";
+                }
                 if let (Some(n), true) = (self.npc_of(&p(0)), (0..64).contains(&f)) {
                     if name == "set_item_flag" {
                         self.npcs[n].flags |= 1 << f;
@@ -3086,7 +3096,7 @@ impl Vm {
             }
             "create_new_object" | "create_new_object2" => {
                 let shape = p(0).int().clamp(0, 0x3ff) as u16;
-                self.objs.push(WorldObj { shape, frame: 0, quality: 0, pos: (0, 0, 0), removed: false, created: true, placed: false });
+                self.objs.push(WorldObj { shape, frame: 0, quality: 0, pos: (0, 0, 0), removed: false, created: true, placed: false, temporary: false });
                 let i = self.objs.len() - 1;
                 self.last_created = Some(i);
                 Value::Ptr(OBJ_BASE + i as i32)
@@ -3640,7 +3650,7 @@ mod tests {
         let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
         vm.npcs.push(NpcInfo { pos: (12, 12, 0), ..Default::default() });
         add_items(&mut vm.inv, 1, 700, 0, 0);
-        let obj = |shape: u16, x: i64| WorldObj { shape, frame: 0, quality: 0, pos: (x, 12, 0), removed: false, created: false, placed: false };
+        let obj = |shape: u16, x: i64| WorldObj { shape, frame: 0, quality: 0, pos: (x, 12, 0), removed: false, created: false, placed: false, temporary: false };
         vm.load_objects(vec![obj(700, 12), obj(700, 90), obj(701, 12)]);
         let carried = vm.items_of(Ok(0), 700, -359, -359);
         assert_eq!(carried.len(), 1);
@@ -3727,7 +3737,7 @@ mod tests {
         vm.show_map(9);
         assert_eq!(vm.drain_events(), vec![Event::Picture(Picture::Sprite { shape: 22, locate: false })]);
         // 天象儀：舊行星拿掉、太陽（影格 8 以上）留著，再排 8 顆。
-        let obj = |shape, frame, x| WorldObj { shape, frame, quality: 0, pos: (x, 50, 2), removed: false, created: false, placed: true };
+        let obj = |shape, frame, x| WorldObj { shape, frame, quality: 0, pos: (x, 50, 2), removed: false, created: false, placed: true, temporary: false };
         vm.objs = vec![obj(765, 0, 50), obj(988, 3, 52), obj(988, 8, 53)];
         vm.set_orrery(&Value::Array(vec![Value::Int(50), Value::Int(50), Value::Int(2)]), 0);
         assert!(vm.objs[1].removed && !vm.objs[2].removed);

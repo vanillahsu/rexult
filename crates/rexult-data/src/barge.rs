@@ -184,7 +184,7 @@ impl WorldMap {
         let Some(&b) = self.barges.get(i) else { return moved };
         let (x, y, z) = place(b.pos.0 as i32, b.pos.1 as i32, b.pos.2 as i32, (b.xtiles as i32, b.ytiles as i32));
         let new = (clamp(x), clamp(y), z.clamp(0, 15) as u8);
-        let old = chunk_of(&FixedObject { kind: ObjKind::Loose, tx: b.pos.0, ty: b.pos.1, tz: b.pos.2, shape: 0, frame: 0, quality: 0 });
+        let old = chunk_of(&FixedObject { kind: ObjKind::Loose, tx: b.pos.0, ty: b.pos.1, tz: b.pos.2, shape: 0, frame: 0, quality: 0, temporary: false });
         if let Some(k) = self.objects[old].iter().position(|o| (o.tx, o.ty, o.tz) == b.pos && infos.get(o.shape).class == CLASS) {
             let o = self.objects[old].remove(k);
             let o = FixedObject { tx: new.0, ty: new.1, tz: new.2, ..o };

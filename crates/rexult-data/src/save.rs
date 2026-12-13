@@ -325,8 +325,10 @@ impl SaveData {
         }
         w.u32(self.objects.len() as u32);
         for o in &self.objects {
+            // 3 = 暫時的鬆散物件（舊存檔沒有）。
             w.u8(match o.kind {
                 ObjKind::Fixed => 0,
+                ObjKind::Loose if o.temporary => 3,
                 ObjKind::Loose => 1,
                 ObjKind::Npc => 2,
             });
@@ -502,12 +504,13 @@ impl SaveData {
             }
             s.objects.reserve(n);
             for _ in 0..n {
-                let kind = match r.u8()? {
+                let tag = r.u8()?;
+                let kind = match tag {
                     0 => ObjKind::Fixed,
-                    1 => ObjKind::Loose,
+                    1 | 3 => ObjKind::Loose,
                     _ => ObjKind::Npc,
                 };
-                s.objects.push(FixedObject { kind, tx: r.u16()?, ty: r.u16()?, tz: r.u8()?, shape: r.u16()?, frame: r.u8()?, quality: r.u8()? });
+                s.objects.push(FixedObject { kind, tx: r.u16()?, ty: r.u16()?, tz: r.u8()?, shape: r.u16()?, frame: r.u8()?, quality: r.u8()?, temporary: tag == 3 });
             }
             for _ in 0..r.u32()? {
                 let key = (r.u16()?, r.u16()?, r.u8()?, r.u16()?);
@@ -632,6 +635,14 @@ impl SaveData {
 mod schedule_tests {
     use super::*;
     use crate::state::ScheduleEntry;
+
+    #[test]
+    fn keeps_temporary_objects_temporary() {
+        let at = |temporary| FixedObject { kind: ObjKind::Loose, tx: 7, ty: 8, tz: 0, shape: 895, frame: 1, quality: 0, temporary };
+        let data = SaveData { objects: vec![at(true), at(false)], ..Default::default() };
+        let back = SaveData::from_bytes(&data.to_bytes()).ok();
+        assert_eq!(back.map(|b| b.objects), Some(data.objects));
+    }
 
     #[test]
     fn keeps_replaced_schedules() {
