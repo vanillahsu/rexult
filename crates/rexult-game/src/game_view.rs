@@ -215,6 +215,7 @@ mod explosion;
 mod fade;
 mod guards;
 mod hunger;
+mod keys;
 mod monsters;
 mod picture;
 mod sailing;
@@ -5561,6 +5562,12 @@ impl Render for GameView {
                                 t.close_all();
                                 cx.notify();
                             }
+                            "s" if ev.keystroke.modifiers.control => t.save_game(cx),
+                            "r" if ev.keystroke.modifiers.control => t.load_game(cx),
+                            "w" => t.use_carried(keys::WATCH, cx),
+                            "x" => t.use_carried(keys::SEXTANT, cx),
+                            "b" => t.toggle_spells(cx),
+                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => t.show_member(k.parse::<usize>().map_or(0, |n| n - 1), cx),
                             "o" => t.toggle_saves(cx),
                             "f5" => t.save_game(cx),
                             "f9" => t.load_game(cx),
@@ -5569,7 +5576,7 @@ impl Render for GameView {
                                 t.show_help = !t.show_help;
                                 cx.notify();
                             }
-                            "p" => {
+                            "p" | "z" => {
                                 t.show_stats = !t.show_stats;
                                 cx.notify();
                             }
@@ -5606,6 +5613,7 @@ impl Render for GameView {
                             "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
                             "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位",
                             "V：切換畫質（原始像素／銳利放大／平滑放大）",
+                            "1–8：聖者與隊友的物品　B：法術書　Z：狀態　W：懷錶　X：六分儀　Ctrl-S/R：快速存讀檔",
                         ];
                         d.child(
                             v_flex()
