@@ -1644,7 +1644,7 @@ impl GameView {
         if self.avatar_down() {
             return;
         }
-        use rexult_data::monsters::slot::*;
+        use rexult_data::monsters::slot::{clashes, NAMES, NONE};
         let Some((shape, frame, quality)) = self.inventory.get(n).map(|i| (i.shape, i.frame, i.quality)) else { return };
         let name = self.object_name(shape, frame, Some(quality), 1);
         // 同款有好幾件時，要穿的那件排到最前面（`worn` 只記 shape，取第一件）。
@@ -1657,11 +1657,7 @@ impl GameView {
             self.worn.retain(|w| w.1 != shape);
             self.status = format!("脫下了{name}").into();
         } else {
-            self.worn.retain(|w| match sl {
-                BOTH => !matches!(w.0, LHAND | RHAND | BOTH),
-                LHAND | RHAND => w.0 != sl && w.0 != BOTH,
-                _ => w.0 != sl,
-            });
+            self.worn.retain(|w| !clashes(sl, w.0));
             self.worn.retain(|w| w.1 != shape);
             self.worn.push((sl, shape));
             // 容器不換位置：開著的袋子視窗是用索引記的。
@@ -1847,7 +1843,7 @@ impl GameView {
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64
             + if d > 1 { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
-        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, t.items.iter().map(|i| i.shape)) };
+        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, t.items.iter().filter(|i| !i.stowed).map(|i| i.shape)) };
         let bonus = if d > 1 { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
         let mut rolls = dice.into_iter();
         let Some(dealt) = combat::strike(skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| rolls.next().unwrap_or(0) % n.max(1)) else {
@@ -3970,32 +3966,45 @@ impl GameView {
             cx.notify();
             return;
         }
-        let Some(it) = self.take_item(from, n) else { return };
+        let Some(mut it) = self.take_item(from, n) else { return };
+        it.stowed = false;
         self.status = format!("拿了{}", self.object_name(it.shape, it.frame, Some(it.quality), 1)).into();
         self.inventory.push(it);
         cx.notify();
     }
 
-    /// 隊友的物品裡哪些「穿著」：每個欄位取第一件符合 `READY.DAT` 的（沒有記錄他實際穿什麼，所以這樣推算）。
+    /// 隊友的物品裡哪些「穿著」：玩家沒收起來的東西裡，每個欄位取第一件符合 `READY.DAT` 的。
     fn npc_worn(&self, items: &[Item]) -> Vec<(u8, usize)> {
-        use rexult_data::monsters::slot::*;
+        use rexult_data::monsters::slot::{clashes, NONE};
         let Ok(l) = &self.data else { return Vec::new() };
         let mut used: Vec<(u8, usize)> = Vec::new();
         for (n, it) in items.iter().enumerate() {
             let sl = l.ready.get(&it.shape).copied().unwrap_or(NONE);
-            if sl == NONE {
+            if sl == NONE || it.stowed {
                 continue;
             }
-            let conflict = used.iter().any(|&(u, _)| match sl {
-                BOTH => matches!(u, LHAND | RHAND | BOTH),
-                LHAND | RHAND => u == sl || u == BOTH,
-                _ => u == sl,
-            });
-            if !conflict {
+            if !used.iter().any(|&(u, _)| clashes(sl, u)) {
                 used.push((sl, n));
             }
         }
         used
+    }
+
+    /// 讓隊友穿上清單中第 `at` 件：同欄位的其他東西收起來。不能穿的就留在包裡。
+    fn npc_wear(&mut self, num: usize, at: usize) {
+        use rexult_data::monsters::slot::{clashes, NONE};
+        let Ok(l) = &mut self.data else { return };
+        let Some(n) = l.map.npcs.iter_mut().find(|n| n.num == num) else { return };
+        let Some(sl) = n.items.get(at).map(|i| l.ready.get(&i.shape).copied().unwrap_or(NONE)) else { return };
+        for (k, it) in n.items.iter_mut().enumerate() {
+            let other = l.ready.get(&it.shape).copied().unwrap_or(NONE);
+            if k == at {
+                it.stowed = sl == NONE;
+            } else if sl != NONE && other != NONE && clashes(sl, other) {
+                it.stowed = true;
+            }
+        }
+        self.dirty = true;
     }
 
     /// 主角與各 NPC 身上穿戴的東西 `(欄位碼, shape, frame)`，給 usecode 查。
@@ -4203,6 +4212,7 @@ impl GameView {
         }
         let (si, ammo) = (self.is_si, l.ammo_family.contains_key(&item.shape));
         let mut item = item;
+        item.stowed = false;
         // 只拿一部分：剩下的留在原地。
         let left = d.amount.filter(|_| stacked && moves).map_or(0, |n| item.quantity.saturating_sub(n));
         if left > 0 {
@@ -4213,6 +4223,17 @@ impl GameView {
             match &d.src {
                 // 原地放下：只處理穿脫。
                 DragSrc::Item(from, n) if from == to => {
+                    if let (Root::Npc(num), true) = (&from.root, from.path.is_empty()) {
+                        let worn = self.npc_worn(self.list(from)).iter().any(|w| w.1 == *n);
+                        if over == Some(Win::Npc) && !worn {
+                            self.npc_wear(*num, *n);
+                        } else if over == Some(Win::NpcPack) && worn {
+                            if let Some(it) = self.list_of(from).and_then(|v| v.get_mut(*n)) {
+                                it.stowed = true;
+                                self.dirty = true;
+                            }
+                        }
+                    }
                     if *from == inv_top {
                         let worn = self.worn.iter().any(|w| w.1 == d.shape);
                         if (over == Some(Win::Pack) && worn) || (over == Some(Win::Actor) && equippable && !worn) {
@@ -4235,6 +4256,14 @@ impl GameView {
             if let Some(shape) = self.container_shape(to) {
                 if !can_put(shape, self.list(to), item.shape, &l.volumes) {
                     self.status = format!("{}放不下{name}", self.item_name(shape)).into();
+                    return;
+                }
+            }
+            if let Root::Npc(num) = to.root {
+                let theirs = matches!(&d.src, DragSrc::Item(r, _) if r.root == to.root);
+                let full = l.map.npcs.iter().find(|x| x.num == num).is_some_and(|n| total_weight(&n.items, &l.weights) + items::weight(&item, &l.weights) > n.props[0] * 2 * 10);
+                if !theirs && full {
+                    self.status = "太重了，拿不動".into();
                     return;
                 }
             }
@@ -4309,6 +4338,8 @@ impl GameView {
                 };
                 let is_inv = to == inv_top;
                 let stack = self.data.as_ref().is_ok_and(|l| l.infos.get(item.shape).class == 3);
+                // 放到隊友的背包上是收著，放到他身上的格子是穿上。
+                item.stowed = matches!(to.root, Root::Npc(_)) && over == Some(Win::NpcPack);
                 let Some(list) = self.list_of(&to) else { return };
                 // 併進去的那一疊可能不在清單最後面，穿上時要指到它。
                 let at = match if stack { stacks::merge_into(list, item, si, ammo) } else { Err(item) } {
@@ -4319,6 +4350,9 @@ impl GameView {
                     }
                 };
                 self.status = who.into();
+                if let (Root::Npc(num), true, Some(Win::Npc)) = (&to.root, to.path.is_empty(), over) {
+                    self.npc_wear(*num, at);
+                }
                 if over == Some(Win::Actor) && is_inv && equippable && !self.worn.iter().any(|w| w.1 == d.shape) {
                     self.toggle_equip(at, cx);
                 }
@@ -4451,6 +4485,14 @@ impl GameView {
         let talk = self.talk.read(cx);
         sd.world = Some(rexult_data::save::WorldState {
             eggs: Vec::new(),
+            stowed: l
+                .map
+                .npcs
+                .iter()
+                .take(l.base_npcs)
+                .filter(|n| n.num > 0)
+                .flat_map(|n| n.items.iter().enumerate().filter(|(_, i)| i.stowed).filter_map(|(k, _)| Some((n.num as u16, u16::try_from(k).ok()?))))
+                .collect(),
             day: self.day,
             timers: talk.timers(),
             ids: talk.npc_ids(l.base_npcs),
@@ -4624,6 +4666,13 @@ impl GameView {
             for (num, items) in ni {
                 if let Some(n) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == *num as usize) {
                     n.items = items.clone();
+                }
+            }
+        }
+        if let (Some(world), Ok(l)) = (&sd.world, &mut self.data) {
+            for &(num, at) in &world.stowed {
+                if let Some(it) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == usize::from(num)).and_then(|n| n.items.get_mut(usize::from(at))) {
+                    it.stowed = true;
                 }
             }
         }

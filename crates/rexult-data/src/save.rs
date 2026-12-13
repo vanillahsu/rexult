@@ -78,6 +78,8 @@ pub struct WorldState {
     pub music: Option<(u16, bool)>,
     /// 改過的蛋：`(索引, 啟動條件, 範圍)`。
     pub eggs: Vec<(u32, u8, u8)>,
+    /// 隊友收在包裡不穿的東西（NPC 編號, 清單中的位置）。
+    pub stowed: Vec<(u16, u16)>,
 }
 
 /// 進行中的事。
@@ -186,6 +188,11 @@ fn write_world(w: &mut W, s: &WorldState) {
         w.u8(criteria);
         w.u8(distance);
     }
+    w.u32(s.stowed.len() as u32);
+    for &(num, at) in &s.stowed {
+        w.u16(num);
+        w.u16(at);
+    }
 }
 
 fn read_world(r: &mut R) -> Option<WorldState> {
@@ -210,6 +217,9 @@ fn read_world(r: &mut R) -> Option<WorldState> {
     // 舊存檔到這裡就結束。
     for _ in 0..r.u32().unwrap_or(0) {
         s.eggs.push((r.u32()?, r.u8()?, r.u8()?));
+    }
+    for _ in 0..r.u32().unwrap_or(0) {
+        s.stowed.push((r.u16()?, r.u16()?));
     }
     Some(s)
 }
@@ -353,7 +363,7 @@ fn read_items(r: &mut R, depth: usize) -> Option<Vec<Item>> {
         let (shape, frame, quantity) = (r.u16()?, r.u8()?, r.u16()?);
         let circles = if shape & 0x8000 != 0 { Some(r.take(9)?.try_into().ok()?) } else { None };
         let quality = if shape & 0x4000 != 0 { r.u8()? } else { 0 };
-        v.push(Item { shape: shape & 0x1fff, frame, quantity, children: read_items(r, depth + 1)?, circles, quality, owned: shape & 0x2000 != 0 });
+        v.push(Item { shape: shape & 0x1fff, frame, quantity, children: read_items(r, depth + 1)?, circles, quality, owned: shape & 0x2000 != 0, stowed: false });
     }
     Some(v)
 }
@@ -778,6 +788,7 @@ mod schedule_tests {
             combat: true,
             music: Some((12, true)),
             eggs: vec![(3, 2, 5)],
+            stowed: vec![(1, 0), (4, 7)],
         };
         let data = SaveData {
             worn: Some(Vec::new()),
@@ -800,11 +811,13 @@ mod schedule_tests {
             ..Default::default()
         };
         assert_eq!(SaveData::from_bytes(&data.to_bytes()).ok().and_then(|b| b.world), Some(world.clone()));
-        // 還沒有「改過的蛋」的存檔（世界段少了結尾的數量）照樣讀得回世界狀態。
-        let none = SaveData { world: Some(WorldState { eggs: Vec::new(), ..world.clone() }), ..data.clone() };
-        let mut bytes = none.to_bytes();
-        bytes.truncate(bytes.len() - 4);
-        assert_eq!(SaveData::from_bytes(&bytes).ok().and_then(|b| b.world), none.world);
+        // 舊版的世界段結尾少了「收起的東西」，更舊的連「改過的蛋」也沒有，照樣讀得回來。
+        let none = SaveData { world: Some(WorldState { eggs: Vec::new(), stowed: Vec::new(), ..world.clone() }), ..data.clone() };
+        for missing in [4, 8] {
+            let mut bytes = none.to_bytes();
+            bytes.truncate(bytes.len() - missing);
+            assert_eq!(SaveData::from_bytes(&bytes).ok().and_then(|b| b.world), none.world);
+        }
         // 沒有這一段的舊存檔照樣讀得回來。
         let old = SaveData { world: None, ..data };
         assert_eq!(SaveData::from_bytes(&old.to_bytes()).ok().map(|b| b.world), Some(None));

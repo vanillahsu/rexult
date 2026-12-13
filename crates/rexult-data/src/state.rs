@@ -65,12 +65,14 @@ pub struct Item {
     pub quality: u8,
     /// 別人的東西：Exult 沒有 `okay_to_take` 旗標的物品，有人看到你拿會報官。
     pub owned: bool,
+    /// 隊友的東西：玩家放在包裡、不穿戴的。沒標記的照 `READY.DAT` 推算。
+    pub stowed: bool,
 }
 
 impl Item {
     /// 沒有內容物的一件（或一疊）東西。
     pub fn new(shape: u16, frame: u8, quantity: u16) -> Self {
-        Self { shape, frame, quantity, children: Vec::new(), circles: None, quality: 0, owned: false }
+        Self { shape, frame, quantity, children: Vec::new(), circles: None, quality: 0, owned: false, stowed: false }
     }
 }
 
@@ -698,7 +700,7 @@ fn read_ireg(
         }
         if in_container {
             if let Some(items) = items.as_deref_mut() {
-                items.push(Item { shape, frame, quantity, children: kids, circles, quality: stored_quality(class, shape, qbyte), owned });
+                items.push(Item { shape, frame, quantity, children: kids, circles, quality: stored_quality(class, shape, qbyte), owned, stowed: false });
             }
         } else if !kids.is_empty() {
             if let Some(contents) = contents.as_deref_mut() {

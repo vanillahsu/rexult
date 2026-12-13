@@ -458,7 +458,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let prot = match t {
             0 => avatar_armor,
             _ if victim.monster => victim.props[6],
-            _ => armor_of(field.armor, victim.items.iter().map(|i| i.shape)),
+            _ => armor_of(field.armor, victim.items.iter().filter(|i| !i.stowed).map(|i| i.shape)),
         };
         let defence = defence_of(victim);
         let d = distance(pos, tpos);
@@ -467,7 +467,14 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let (skill, dexterity) = (effective(n, 4), effective(n, 1));
         n.swing = n.swing.saturating_sub(1);
         // 身上傷害最高的武器；沒有就看這個外形本身是不是武器（怪物的爪牙）。
-        let weapon_shape = n.items.iter().filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape))).max().map(|w| w.1).or_else(|| field.weapons.contains_key(&n.shape).then_some(n.shape));
+        let weapon_shape = n
+            .items
+            .iter()
+            .filter(|it| !it.stowed)
+            .filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape)))
+            .max()
+            .map(|w| w.1)
+            .or_else(|| field.weapons.contains_key(&n.shape).then_some(n.shape));
         // 射得到（射程內、中間沒有牆）就站定了射。
         let shot = (d > 1).then(|| ranged_attack(n.monster.then_some(n.shape), &n.items, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
             d <= (s.range as i32).min(RANGE) && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))

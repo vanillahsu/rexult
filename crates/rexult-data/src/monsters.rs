@@ -112,7 +112,7 @@ pub struct RangedAttack {
 /// 敵人能不能遠程攻擊：先找身上有彈藥（或不需彈藥）且傷害最高的遠程或投擲武器，
 /// 沒有就看 `natural`（怪物自己的 shape；一般 NPC 傳 `None`，同 Exult 只有 `Monster_actor` 有天生武器）。
 pub fn ranged_attack(natural: Option<u16>, items: &[Item], shots: &HashMap<u16, WeaponShot>, damage: &HashMap<u16, u8>, families: &HashMap<u16, u16>) -> Option<RangedAttack> {
-    let carried = items.iter().filter_map(|i| {
+    let carried = items.iter().filter(|i| !i.stowed).filter_map(|i| {
         // 投擲武器（長矛、飛刀）要射程夠遠才算；不消耗。
         let s = shots.get(&i.shape).filter(|s| s.uses == 3 || (s.uses == 2 && s.range > 3))?;
         let ammo = match u16::try_from(s.ammo) {
@@ -367,6 +367,13 @@ pub mod slot {
     pub const CLOAK: u8 = 13;
     pub const GLOVES: u8 = 14;
     pub const EARRINGS: u8 = 15;
+    /// 兩個欄位能不能同時穿（雙手的佔掉左右手）。
+    pub fn clashes(a: u8, b: u8) -> bool {
+        match (a, b) {
+            (BOTH, x) | (x, BOTH) => matches!(x, LHAND | RHAND | BOTH),
+            _ => a == b,
+        }
+    }
     pub const NAMES: [&str; 16] = ["背包", "頭", "頸", "身體", "腿", "腳", "左手", "右手", "雙手", "左指", "右指", "腰帶", "箭袋", "披風", "手套", "耳環"];
 }
 

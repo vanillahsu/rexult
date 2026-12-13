@@ -208,7 +208,7 @@ impl GameView {
             // 穿戴記錄指的是該外形的第一件（蛇島的靴子靠影格分種類）。
             self.worn.iter().filter_map(|w| self.inventory.iter().find(|it| it.shape == w.1)).any(|it| swamp_boots(self.is_si, it.shape, it.frame))
         } else {
-            n.items.iter().any(|it| swamp_boots(self.is_si, it.shape, it.frame))
+            n.items.iter().any(|it| !it.stowed && swamp_boots(self.is_si, it.shape, it.frame))
         };
         if !booted && self.afflict(i, POISONED, cx) && i == 0 {
             self.status = "你踩進沼澤，中毒了".into();
