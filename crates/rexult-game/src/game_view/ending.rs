@@ -2,8 +2,9 @@
 //! 黑門播 `ENDGAME.DAT` 的動畫與語音、`ENDSCORE.XMI` 的配樂；字幕和結語是自己寫的中文摘要，
 //! 不收原版文字。原版播完接製作名單再離開遊戲，這裡是回到世界。
 //! 蛇島的結局與片頭播 `INTRO.DAT`（時間表照 Exult `SI_Game::end_game`）；片頭只挑主要畫面，
-//! 不是逐格重現。黑門的片頭（逐格用圖形拼的）還沒做。
+//! 不是逐格重現。黑門的片頭是用圖形拼的，畫面在 `bg_intro`。
 
+use super::bg_intro::{self as bg, Art};
 use super::*;
 use rexult_data::fli::{self, Fli};
 use std::time::Instant;
@@ -24,10 +25,12 @@ struct Cue {
     song: Option<usize>,
     /// 動畫一格幾毫秒。
     frame_ms: u64,
+    /// 黑門片頭的哪一段（`bg_intro`）。
+    art: Option<u8>,
 }
 
 const fn cue(fli: Option<(usize, usize, usize)>, ms: u64, caption: &'static str) -> Cue {
-    Cue { fli, ms, caption, speech: None, song: None, frame_ms: FRAME_MS }
+    Cue { fli, ms, caption, speech: None, song: None, frame_ms: FRAME_MS, art: None }
 }
 
 const WON: &[Cue] = &[
@@ -86,6 +89,20 @@ const SERPENT_INTRO: &[Cue] = &[
     scene(7, 0, 60, 100, 6_100, ""),
     cue(None, 0, "按一下開始"),
 ];
+const fn art(scene: u8, ms: u64) -> Cue {
+    Cue { art: Some(scene), ..cue(None, ms, "") }
+}
+
+/// 黑門片頭：不列顛王呈獻、蝴蝶、守護者現身、電腦桌前、月之門。
+const BLACK_INTRO: &[Cue] = &[
+    art(bg::PRESENTS, 4_000),
+    Cue { song: Some(0), ..art(bg::BUTTERFLY, 13_000) },
+    Cue { song: Some(2), ..art(bg::APPEAR, 7_500) },
+    Cue { speech: Some(0), ..art(bg::SPEAK, 47_500) },
+    Cue { song: Some(1), ..art(bg::DESK, 7_000) },
+    art(bg::MOONGATE, 17_000),
+    cue(None, 0, "按一下開始"),
+];
 const LOST: &[Cue] = &[cue(None, 0, "守護者降臨，不列顛尼亞淪陷。\n按一下回到世界。")];
 
 /// 目前貼上畫面的那一格：（動畫, 格, 倍率）。
@@ -100,9 +117,14 @@ pub(super) struct Ending {
     flis: Vec<Option<Fli>>,
     voices: Vec<Vec<u8>>,
     score: Vec<u8>,
+    /// 一首一個檔案的配樂（黑門片頭）；空的就用 `score` 裡的第幾首。
+    songs: Vec<Vec<u8>>,
     /// 結束後要接回去的曲子。
     resume: Option<usize>,
     shown: Option<Shown>,
+    art: Option<Art>,
+    /// 片頭：看完回到取名畫面，不是通關。
+    intro: bool,
 }
 
 impl GameView {
@@ -115,17 +137,36 @@ impl GameView {
         self.begin_show(cues, data, score, cx);
     }
 
-    /// 蛇島片頭（取名畫面上的按鈕）。
+    /// 片頭（取名畫面上的按鈕）。
     pub(super) fn begin_intro(&mut self, cx: &mut Context<Self>) {
-        self.begin_show(SERPENT_INTRO, "INTRO.DAT", "R_SINTRO.XMI", cx);
+        if self.is_si {
+            self.begin_show(SERPENT_INTRO, "INTRO.DAT", "R_SINTRO.XMI", cx);
+        } else {
+            let art = Art::new(self.static_file("ENDSHAPE.FLX"), self.static_file("INTROPAL.DAT"));
+            // 守護者的語音是整個檔案一段。
+            let (voice, score) = (self.static_file("INTROSND.DAT"), self.static_file("INTRORDM.DAT"));
+            // INTRORDM.DAT 是 FLEX，每一首一個項目。
+            let score = rexult_data::flex::Flex::from_bytes(score).ok();
+            self.begin_show(BLACK_INTRO, "", "", cx);
+            if let Some(e) = &mut self.ending {
+                e.art = art;
+                e.voices = vec![voice];
+                e.songs = score.map(|f| f.raw_entries().map(|s| s.map(<[u8]>::to_vec).unwrap_or_default()).collect()).unwrap_or_default();
+            }
+        }
+        if let Some(e) = &mut self.ending {
+            e.intro = true;
+        }
+    }
+
+    /// 遊戲資料夾裡的檔案（不分大小寫）；沒有就是空的。
+    fn static_file(&self, name: &str) -> Vec<u8> {
+        let path = std::fs::read_dir(&self.static_dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))));
+        path.and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
     }
 
     fn begin_show(&mut self, cues: &'static [Cue], data: &str, score: &str, cx: &mut Context<Self>) {
-        let read = |name: &str| {
-            let path = std::fs::read_dir(&self.static_dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
-            std::fs::read(path).ok()
-        };
-        let data = read(data).unwrap_or_default();
+        let data = self.static_file(data);
         let sections = fli::sections(&data);
         let mut flis: Vec<Option<Fli>> = sections.iter().filter(|s| &s.0 == b"FLIC").map(|s| Fli::parse(s.1)).collect();
         // 沒帶調色盤的動畫沿用前一段的。
@@ -137,11 +178,11 @@ impl GameView {
             }
         }
         let voices = sections.iter().filter(|s| &s.0 == b"VOCF").map(|s| s.1.to_vec()).collect();
-        let score = read(score).unwrap_or_default();
+        let score = self.static_file(score);
         let resume = self.music.current;
         self.music.stop();
         self.music.hush();
-        self.ending = Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, resume, shown: None });
+        self.ending = Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, songs: Vec::new(), resume, shown: None, art: None, intro: false });
         cx.notify();
     }
 
@@ -152,13 +193,15 @@ impl GameView {
         if e.at + 1 < e.cues.len() {
             (e.at, e.since, e.started) = (e.cues.len() - 1, Instant::now(), false);
         } else {
-            let resume = e.resume;
+            let (resume, intro) = (e.resume, e.intro);
             self.ending = None;
             self.music.stop();
             if let Some(t) = resume {
                 self.music.play(t as i64, true);
             }
-            self.status = "遊戲通關；要從頭再玩可以按「重新開始」".into();
+            if !intro {
+                self.status = "遊戲通關；要從頭再玩可以按「重新開始」".into();
+            }
         }
         cx.notify();
     }
@@ -174,7 +217,10 @@ impl GameView {
         }
         if !std::mem::replace(&mut e.started, true) {
             if let Some(n) = cue.song {
-                self.music.play_score(&e.score, n);
+                match e.songs.get(n) {
+                    Some(song) => self.music.play_score(song, 0),
+                    None => self.music.play_score(&e.score, n),
+                }
             }
             if let Some(v) = cue.speech.and_then(|n| e.voices.get(n)) {
                 self.music.speak_voc(v);
@@ -214,6 +260,21 @@ impl GameView {
                 }
             }
         }
+        if let (Some(scene), Some(art)) = (cue.art, e.art.as_mut()) {
+            let tick = e.since.elapsed().as_millis() as u64 / bg::STEP_MS;
+            let key = (100 + usize::from(scene), tick as usize, self.scale);
+            if e.shown.as_ref().is_none_or(|s| s.0 != key) {
+                let px = art.compose(scene, tick * bg::STEP_MS);
+                if let Some(image) = rexult_ui::make_image(&px, bg::WIDTH as u32, bg::HEIGHT as u32, self.scale) {
+                    if let Some((_, old)) = e.shown.replace((key, image)) {
+                        cx.drop_image(old, Some(window));
+                    }
+                }
+            }
+            if let Some((_, image)) = &e.shown {
+                layer = layer.child(div().absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h)).child(img(image.clone()).w(px(w)).h(px(h))));
+            }
+        }
         if !cue.caption.is_empty() {
             let text = div().flex().flex_col().items_center().text_color(rgb(0xf0e0b0)).text_size(px(9.0 * k)).children(cue.caption.lines().map(|l| div().child(l)));
             let area = div().absolute().left(px(0.0)).right(px(0.0)).flex().justify_center();
@@ -228,11 +289,11 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOST, SERPENT_INTRO, WON, WON_SERPENT};
+    use super::{BLACK_INTRO, LOST, SERPENT_INTRO, WON, WON_SERPENT};
 
     #[test]
     fn every_ending_stops_at_a_screen_the_player_closes() {
-        for cues in [WON, WON_SERPENT, LOST, SERPENT_INTRO] {
+        for cues in [WON, WON_SERPENT, LOST, SERPENT_INTRO, BLACK_INTRO] {
             assert_eq!(cues.last().map(|c| c.ms), Some(0));
             assert!(cues.iter().rev().skip(1).all(|c| c.ms > 0));
         }

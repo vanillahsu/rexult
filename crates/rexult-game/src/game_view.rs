@@ -206,6 +206,7 @@ fn direction(dx: f32, dy: f32) -> usize {
 mod ambient;
 mod autofight;
 mod bash;
+mod bg_intro;
 mod death;
 mod doors;
 mod effects;
@@ -5653,9 +5654,7 @@ impl Render for GameView {
                                     .child(div().w(px(260.0)).child(Input::new(&self.name_input)))
                                     .child(h_flex().gap_6().child(pick("male", "以男性開始", false, cx)).child(pick("female", "以女性開始", true, cx)))
                                     .child(div().id("choose-load").cursor_pointer().text_sm().child("讀取存檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
-                                    .when(self.is_si, |d| {
-                                        d.child(div().id("choose-intro").cursor_pointer().text_sm().child("看片頭（點一下略過）").on_click(cx.listener(|t, _, _, cx| t.begin_intro(cx))))
-                                    }),
+                                    .child(div().id("choose-intro").cursor_pointer().text_sm().child("看片頭（點一下略過）").on_click(cx.listener(|t, _, _, cx| t.begin_intro(cx)))),
                             ),
                         )
                     })
