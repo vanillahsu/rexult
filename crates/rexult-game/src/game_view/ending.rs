@@ -1,7 +1,8 @@
 //! 通關結局（usecode `run_endgame`，流程照 Exult `BG_Game::end_game`）。
 //! 黑門播 `ENDGAME.DAT` 的動畫與語音、`ENDSCORE.XMI` 的配樂；字幕和結語是自己寫的中文摘要，
 //! 不收原版文字。原版播完接製作名單再離開遊戲，這裡是回到世界。
-//! 蛇島的原版結局是另一套素材，這裡只顯示結語。
+//! 蛇島的結局與片頭播 `INTRO.DAT`（時間表照 Exult `SI_Game::end_game`）；片頭只挑主要畫面，
+//! 不是逐格重現。黑門的片頭（逐格用圖形拼的）還沒做。
 
 use super::*;
 use rexult_data::fli::{self, Fli};
@@ -19,12 +20,14 @@ struct Cue {
     caption: &'static str,
     /// `ENDGAME.DAT` 裡第幾段語音。
     speech: Option<usize>,
-    /// `ENDSCORE.XMI` 裡第幾首。
+    /// 配樂檔裡第幾首。
     song: Option<usize>,
+    /// 動畫一格幾毫秒。
+    frame_ms: u64,
 }
 
 const fn cue(fli: Option<(usize, usize, usize)>, ms: u64, caption: &'static str) -> Cue {
-    Cue { fli, ms, caption, speech: None, song: None }
+    Cue { fli, ms, caption, speech: None, song: None, frame_ms: FRAME_MS }
 }
 
 const WON: &[Cue] = &[
@@ -40,7 +43,49 @@ const WON: &[Cue] = &[
     cue(None, 10_000, ""),
     cue(None, 0, "通關\n不列顛尼亞暫時安全了。\n按一下回到世界。"),
 ];
-const WON_SERPENT: &[Cue] = &[cue(None, 0, "通關\n蛇之島的故事到此告一段落。\n按一下回到世界。")];
+/// 整段重複播。
+const LOOP: usize = usize::MAX;
+
+/// 用第 `n` 段動畫的第 `from`～`to` 格，一格 `frame_ms`。
+const fn scene(n: usize, from: usize, to: usize, frame_ms: u64, ms: u64, caption: &'static str) -> Cue {
+    Cue { frame_ms, ..cue(Some((n, from, to)), ms, caption) }
+}
+
+const fn voiced(speech: usize, c: Cue) -> Cue {
+    Cue { speech: Some(speech), ..c }
+}
+
+// 字幕只描述畫面，不翻譯原版台詞。
+const WON_SERPENT: &[Cue] = &[
+    Cue { song: Some(0), ..scene(9, 0, LOOP, 75, 6_350, "") },
+    scene(10, 0, 87, 95, 8_350, "大地之蛇現身"),
+    voiced(7, scene(10, 88, 155, 95, 6_470, "失衡的力量歸於平衡")),
+    voiced(8, scene(9, 0, LOOP, 75, 10_300, "各個世界免於毀滅")),
+    scene(9, 0, LOOP, 75, 8_330, "杜普雷的犧牲沒有白費"),
+    voiced(9, scene(11, 0, LOOP, 75, 7_900, "大蛇向聖者道別")),
+    voiced(10, scene(11, 0, LOOP, 75, 1_200, "")),
+    scene(13, 0, LOOP, 75, 6_500, "守護者找上門來"),
+    voiced(11, scene(13, 0, LOOP, 75, 7_100, "他不甘心計畫再次落空")),
+    voiced(12, scene(12, 0, LOOP, 75, 7_750, "聖者獨自漂浮在虛空中")),
+    voiced(13, scene(13, 0, 59, 75, 4_500, "一隻巨手伸了過來")),
+    voiced(14, scene(13, 60, 120, 75, 7_000, "新的恩怨就此開始")),
+    cue(None, 0, "通關\n蛇之島的故事到此告一段落。\n按一下回到世界。"),
+];
+
+/// 蛇島片頭：城堡、謁見廳、啟航、穿過蛇柱。
+const SERPENT_INTRO: &[Cue] = &[
+    Cue { song: Some(0), ..scene(0, 0, 0, 100, 3_000, "") },
+    voiced(0, scene(1, 0, 2, 200, 6_000, "不列顛王的城堡")),
+    voiced(1, scene(2, 0, 25, 120, 3_500, "")),
+    voiced(2, scene(2, 26, 55, 120, 7_500, "")),
+    voiced(3, scene(2, 56, 80, 120, 3_200, "")),
+    voiced(4, scene(3, 0, 60, 100, 6_500, "")),
+    voiced(5, scene(4, 0, LOOP, 100, 19_500, "守護者現身")),
+    voiced(6, scene(5, 0, 60, 120, 7_500, "啟航，前往蛇之島")),
+    scene(6, 0, 60, 120, 7_300, ""),
+    scene(7, 0, 60, 100, 6_100, ""),
+    cue(None, 0, "按一下開始"),
+];
 const LOST: &[Cue] = &[cue(None, 0, "守護者降臨，不列顛尼亞淪陷。\n按一下回到世界。")];
 
 /// 目前貼上畫面的那一格：（動畫, 格, 倍率）。
@@ -51,7 +96,8 @@ pub(super) struct Ending {
     at: usize,
     since: Instant,
     started: bool,
-    flis: Vec<Fli>,
+    /// 依動畫在檔案裡的順序；解不開的留空位。
+    flis: Vec<Option<Fli>>,
     voices: Vec<Vec<u8>>,
     score: Vec<u8>,
     /// 結束後要接回去的曲子。
@@ -61,20 +107,37 @@ pub(super) struct Ending {
 
 impl GameView {
     pub(super) fn begin_ending(&mut self, won: bool, cx: &mut Context<Self>) {
-        let cues = match (won, self.is_si) {
-            (false, _) => LOST,
-            (true, true) => WON_SERPENT,
-            (true, false) => WON,
+        let (cues, data, score): (_, &str, &str) = match (won, self.is_si) {
+            (false, _) => (LOST, "", ""),
+            (true, true) => (WON_SERPENT, "INTRO.DAT", "R_SEND.XMI"),
+            (true, false) => (WON, "ENDGAME.DAT", "ENDSCORE.XMI"),
         };
+        self.begin_show(cues, data, score, cx);
+    }
+
+    /// 蛇島片頭（取名畫面上的按鈕）。
+    pub(super) fn begin_intro(&mut self, cx: &mut Context<Self>) {
+        self.begin_show(SERPENT_INTRO, "INTRO.DAT", "R_SINTRO.XMI", cx);
+    }
+
+    fn begin_show(&mut self, cues: &'static [Cue], data: &str, score: &str, cx: &mut Context<Self>) {
         let read = |name: &str| {
             let path = std::fs::read_dir(&self.static_dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
             std::fs::read(path).ok()
         };
-        let data = if cues.len() > 1 { read("ENDGAME.DAT").unwrap_or_default() } else { Vec::new() };
+        let data = read(data).unwrap_or_default();
         let sections = fli::sections(&data);
-        let flis = sections.iter().filter(|s| &s.0 == b"FLIC").filter_map(|s| Fli::parse(s.1)).collect();
+        let mut flis: Vec<Option<Fli>> = sections.iter().filter(|s| &s.0 == b"FLIC").map(|s| Fli::parse(s.1)).collect();
+        // 沒帶調色盤的動畫沿用前一段的。
+        let mut last = None;
+        for fli in flis.iter_mut().flatten() {
+            match last {
+                Some(palette) if fli.palette == [[0; 3]; 256] => fli.palette = palette,
+                _ => last = Some(fli.palette),
+            }
+        }
         let voices = sections.iter().filter(|s| &s.0 == b"VOCF").map(|s| s.1.to_vec()).collect();
-        let score = if cues.len() > 1 { read("ENDSCORE.XMI").unwrap_or_default() } else { Vec::new() };
+        let score = read(score).unwrap_or_default();
         let resume = self.music.current;
         self.music.stop();
         self.music.hush();
@@ -134,10 +197,10 @@ impl GameView {
             }),
         );
         if let Some((n, from, to)) = cue.fli {
-            if let Some(fli) = e.flis.get(n) {
-                let step = (e.since.elapsed().as_millis() as u64 / FRAME_MS) as usize;
+            if let Some(fli) = e.flis.get(n).and_then(Option::as_ref) {
+                let step = (e.since.elapsed().as_millis() as u64 / cue.frame_ms.max(1)) as usize;
                 // 尾格給 `usize::MAX` 的整段循環播放。
-                let frame = if to == usize::MAX { step % fli.frames.len().max(1) } else { (from + step).min(to).min(fli.frames.len().saturating_sub(1)) };
+                let frame = if to == LOOP { step % fli.frames.len().max(1) } else { (from + step).min(to).min(fli.frames.len().saturating_sub(1)) };
                 let key = (n, frame, self.scale);
                 if e.shown.as_ref().is_none_or(|s| s.0 != key) {
                     if let Some(image) = fli.rgba(frame).and_then(|px| rexult_ui::make_image(&px, fli.width as u32, fli.height as u32, self.scale)) {
@@ -165,11 +228,11 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOST, WON, WON_SERPENT};
+    use super::{LOST, SERPENT_INTRO, WON, WON_SERPENT};
 
     #[test]
     fn every_ending_stops_at_a_screen_the_player_closes() {
-        for cues in [WON, WON_SERPENT, LOST] {
+        for cues in [WON, WON_SERPENT, LOST, SERPENT_INTRO] {
             assert_eq!(cues.last().map(|c| c.ms), Some(0));
             assert!(cues.iter().rev().skip(1).all(|c| c.ms > 0));
         }

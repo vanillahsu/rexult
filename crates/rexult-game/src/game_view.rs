@@ -5456,7 +5456,7 @@ impl Render for GameView {
                     .children(self.book_ui(cx))
                     .children(self.picture_ui(cx))
                     .children(self.ending_ui(window, cx))
-                    .when(self.choosing, |d| {
+                    .when(self.choosing && self.ending.is_none(), |d| {
                         let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {
                             div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))
                         };
@@ -5474,7 +5474,10 @@ impl Render for GameView {
                                     .child(div().text_xl().font_weight(FontWeight::BOLD).child("聖者，你叫什麼名字？"))
                                     .child(div().w(px(260.0)).child(Input::new(&self.name_input)))
                                     .child(h_flex().gap_6().child(pick("male", "以男性開始", false, cx)).child(pick("female", "以女性開始", true, cx)))
-                                    .child(div().id("choose-load").cursor_pointer().text_sm().child("讀取存檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx)))),
+                                    .child(div().id("choose-load").cursor_pointer().text_sm().child("讀取存檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
+                                    .when(self.is_si, |d| {
+                                        d.child(div().id("choose-intro").cursor_pointer().text_sm().child("看片頭（點一下略過）").on_click(cx.listener(|t, _, _, cx| t.begin_intro(cx))))
+                                    }),
                             ),
                         )
                     })
