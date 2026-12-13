@@ -2158,7 +2158,7 @@ impl GameView {
             out.push((Win::Actor, root.children(kids).into_any_element()));
         }
         // 背包 gump（主角 gump 左邊）：其餘的物品。
-        let rest: Vec<usize> = (0..self.inventory.len()).filter(|n| !shown_in_actor.contains(n) && !is_hidden(self.inventory[*n].shape)).collect();
+        let rest = self.pack_list(&shown_in_actor);
         let (bg, area, check) = container_gump(801, self.is_si);
         let (bw, bxl) = self.gump_art.get(true, bg, 0).map_or((260.0, 0.0), |a| (a.1, a.3));
         let pack_x = actor_x - aw.min(260.0) * 0.0 - bw - 12.0 + bxl;
@@ -3347,6 +3347,18 @@ impl GameView {
 
     fn is_container(&self, shape: u16) -> bool {
         self.data.as_ref().is_ok_and(|l| l.infos.get(shape).class == 6)
+    }
+
+    /// 背包視窗列出的東西：`shown`（已穿在主角身上的）、隱藏物件與主背包本身除外。
+    fn pack_list(&self, shown: &std::collections::HashSet<usize>) -> Vec<usize> {
+        let top = ContRef::top(Root::Inv);
+        (0..self.inventory.len()).filter(|&n| !shown.contains(&n) && !is_hidden(self.inventory[n].shape) && !self.is_main_pack(&top, n)).collect()
+    }
+
+    /// 工具列上的背包件數。
+    fn pack_count(&self) -> usize {
+        let worn = self.worn.iter().filter_map(|&(_, sh)| self.inventory.iter().position(|i| i.shape == sh)).collect();
+        self.pack_list(&worn).len()
     }
 
     /// 主角或隊友身上第一個背包（801）：它的內容在開局時已提到最上層。
@@ -4609,7 +4621,7 @@ impl Render for GameView {
                     .child(Button::new("spells").label("法術（S）").on_click(cx.listener(|t, _, _, cx| {
                         t.toggle_spells(cx);
                     })))
-                    .child(Button::new("inv").label(format!("背包（I）{}", self.inventory.iter().filter(|i| !is_hidden(i.shape)).count())).on_click(cx.listener(|t, _, _, cx| {
+                    .child(Button::new("inv").label(format!("背包（I）{}", self.pack_count())).on_click(cx.listener(|t, _, _, cx| {
                         t.show_inventory = !t.show_inventory;
                         cx.notify();
                     })))
