@@ -25,6 +25,19 @@ use rexult_ui::talk_view::{CloseTalk, TalkView};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// usecode 把身上的東西換了外形（點火把：595 → 701）時，穿戴記錄跟著換。
+fn follow_reshaped(worn: &mut [(u8, u16)], old: &[Item], new: &[Item]) {
+    if old.len() != new.len() {
+        return;
+    }
+    for w in worn {
+        // 穿戴記錄指的是該外形的第一件。
+        if let Some(n) = old.iter().position(|i| i.shape == w.1).and_then(|k| new.get(k)) {
+            w.1 = n.shape;
+        }
+    }
+}
+
 /// 每個計時點（250ms）前進的遊戲分鐘數：一個 3 小時時段約 45 秒。
 const MINUTES_PER_TICK: u32 = 1;
 /// 與 NPC 對話的最遠距離（tile）。
@@ -1440,6 +1453,25 @@ impl GameView {
     fn avatar_prot(&self) -> i64 {
         let Ok(l) = &self.data else { return 0 };
         armor_of(&l.armor, self.worn_shapes().into_iter())
+    }
+
+    /// 聖者周圍的亮度：隊伍身上點著的東西，加上附近地上的燈和火。
+    fn light_around(&self, l: &Loaded, (ax, ay): (u16, u16), lift_cutoff: u8) -> u32 {
+        use rexult_data::light::{brightness, strength};
+        let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+        let lit = |shape: u16, frame: u8, x: u16, y: u16| strength(brightness(kind, shape, frame), x.abs_diff(ax), y.abs_diff(ay));
+        // 聖者只算拿著、穿著的；掛在腰帶上的不算（Exult `refigure_gear`）。
+        let mine: u32 =
+            self.worn.iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT).filter_map(|w| self.inventory.iter().find(|i| i.shape == w.1)).map(|i| lit(i.shape, i.frame, ax, ay)).sum();
+        let party: u32 = l.map.npcs.iter().skip(1).filter(|n| n.follow && !n.unused).flat_map(|n| n.items.iter().map(|i| lit(i.shape, i.frame, n.cur.0, n.cur.1))).sum();
+        let (cx, cy) = (ax as usize / 16, ay as usize / 16);
+        let ground: u32 = (cy.saturating_sub(2)..=(cy + 2).min(191))
+            .flat_map(|y| (cx.saturating_sub(2)..=(cx + 2).min(191)).map(move |x| y * 192 + x))
+            .flat_map(|c| l.map.objects.get(c).into_iter().flatten())
+            .filter(|o| o.kind != rexult_data::map::ObjKind::Npc && o.tz < lift_cutoff)
+            .map(|o| lit(o.shape, o.frame, o.tx, o.ty))
+            .sum();
+        mine + party + ground
     }
 
     /// 仍在背包裡的穿戴物 shape。
@@ -3261,7 +3293,10 @@ impl GameView {
         }
         for (home, list) in homes.into_iter().zip(lists) {
             match home {
-                Home::Inv => self.inventory = list.items,
+                Home::Inv => {
+                    follow_reshaped(&mut self.worn, &self.inventory, &list.items);
+                    self.inventory = list.items;
+                }
                 Home::Npc(n) => l.map.npcs[n].items = list.items,
                 Home::Cont(key) => {
                     if !list.items.is_empty() {
@@ -3449,6 +3484,11 @@ impl GameView {
                             // 只寫回這件物件本身被改過的欄位：usecode 可能另外經背包清單改了它。
                             let before = &sess.base[k];
                             if o.shape != before.shape {
+                                let was = list[last].shape;
+                                // 穿戴記錄指的是該外形的第一件。
+                                if parent.is_empty() && list.iter().position(|i| i.shape == was) == Some(last) {
+                                    self.worn.iter_mut().filter(|w| w.1 == was).for_each(|w| w.1 = o.shape);
+                                }
                                 list[last].shape = o.shape;
                             }
                             if o.frame != before.frame {
@@ -4699,8 +4739,14 @@ impl GameView {
         } else {
             (m - 18 * 60) as f32 / 120.0
         };
-        // 有光源時夜色淡很多。
-        let night = if self.light > 0 || self.ambient { night * 0.2 } else { night };
+        // 光明法術、或身邊有火把與燈時夜色淡很多。
+        let night = if self.light > 0 || self.ambient {
+            night * 0.2
+        } else if night > 0.0 {
+            night * rexult_data::light::darkness(self.light_around(l, avatar, view.lift_cutoff))
+        } else {
+            night
+        };
         if night > 0.0 {
             let (kr, kg, kb) = (1.0 - 0.5 * night, 1.0 - 0.45 * night, 1.0 - 0.2 * night);
             for px in c.rgba.as_chunks_mut::<4>().0 {

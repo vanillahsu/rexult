@@ -29,6 +29,7 @@ pub mod forge;
 pub mod game;
 pub mod intrinsics;
 pub mod items;
+pub mod light;
 pub mod map;
 pub mod monsters;
 pub mod names;
