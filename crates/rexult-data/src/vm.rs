@@ -403,6 +403,8 @@ pub enum Event {
     },
     /// 附近的人起來打聖者（`attack_avatar`）。
     AttackAvatar,
+    /// 念出一段語音（`U7SPEECH.SPC`／`SISPEECH.SPC` 的項目）。
+    Speech(usize),
     /// 叫衛兵來抓聖者。
     CallGuards,
     /// 盤問中的衛兵收手。
@@ -743,6 +745,8 @@ pub const FLAG_DEAD: u32 = 4;
 /// 船本體的 shape。
 const BARGE_SHAPE: u16 = 961;
 /// 飛毯能不能降落。
+/// 念出語音字幕的 usecode 函式（Exult `SpeechUsecode`）。
+const SPEECH_TEXT: u32 = 0x614;
 const FLAG_OKAY_TO_LAND: i64 = 21;
 pub const FLAG_IN_PARTY: u32 = 6;
 pub const FLAG_MET: u32 = 28;
@@ -813,6 +817,9 @@ pub struct Vm {
     pub music: Option<(i64, bool)>,
     /// usecode 要求的天氣；遊戲取走後清掉。
     pub set_weather: Option<i64>,
+    /// 最近一次要念的語音（`get_speech_track`），以及是否要接著叫字幕函式。
+    speech_track: i64,
+    speech_due: bool,
     /// 目前天氣（`get_weather` 回傳）；由遊戲填入。
     pub weather: i64,
     /// 世界容器（快照索引）的內容物；遊戲在執行前填入，結束後讀回。
@@ -875,6 +882,8 @@ impl Vm {
             stacks: Default::default(),
             music: None,
             set_weather: None,
+            speech_track: 0,
+            speech_due: false,
             weather: 0,
             cont: Default::default(),
             transient: Default::default(),
@@ -2202,6 +2211,11 @@ impl Vm {
                 if op == 0x38 {
                     self.push(r);
                 }
+                // 語音的字幕是另一個函式（Exult `do_speech`）：等回傳值放好再進去。
+                if std::mem::take(&mut self.speech_due) {
+                    self.call_function(SPEECH_TEXT, 1, Some(Value::Int(0)), false);
+                    return Step::Continue;
+                }
                 if self.awaiting_choice {
                     return Step::Stop(Stop::Choice);
                 }
@@ -3319,7 +3333,18 @@ impl Vm {
                 Value::Undef
             }
             // 與畫面、音效、移動、日程排程相關：對話流程不需要，安靜地忽略。
-            "play_sound_effect" | "play_sound_effect2" | "set_time_palette" | "set_light" | "start_blocking_speech" | "run_endgame" | "start_speech" | "get_speech_track" => Value::Int(1),
+            "play_sound_effect" | "play_sound_effect2" | "set_time_palette" | "set_light" | "run_endgame" => Value::Int(1),
+            "start_speech" | "start_blocking_speech" => {
+                let Ok(track) = usize::try_from(p(0).int()) else {
+                    self.events.push(Event::RemoveFace { shape: -1 });
+                    return Value::Int(0);
+                };
+                self.speech_track = track as i64;
+                self.speech_due = true;
+                self.events.push(Event::Speech(track));
+                Value::Int(1)
+            }
+            "get_speech_track" => Value::Int(self.speech_track),
             "set_weather" => {
                 self.set_weather = Some(p(0).int());
                 Value::Int(1)

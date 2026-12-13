@@ -838,7 +838,16 @@ impl GameView {
         self.data.as_ref().ok()?.map.npcs.first().map(|a| a.cur)
     }
 
+    /// usecode 要念的語音。
+    fn play_speech(&mut self, cx: &mut Context<Self>) {
+        if let Some(track) = self.talk.update(cx, |t, _| t.take_speech()) {
+            self.music.speak(track);
+        }
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) {
+        // 視窗沒在重畫（被遮住）時也要出聲。
+        self.play_speech(cx);
         if self.talking || self.choosing {
             return; // 對話與選擇性別時世界暫停。
         }
@@ -4457,6 +4466,7 @@ impl Render for GameView {
         if self.fade.animating() {
             window.request_animation_frame();
         }
+        self.play_speech(cx);
         let dark = self.fade.level();
         let cursor = self.cursor_overlay(window.is_window_active(), cx);
         if let Err(e) = &self.data {
@@ -4750,7 +4760,7 @@ impl Render for GameView {
                             "右鍵：按住朝滑鼠方向走（越遠越快）；雙擊走到該處",
                             "方向鍵：移動　空白鍵：與附近的人對話",
                             "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
-                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂開關　F5/F9：存檔/讀檔",
+                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：存檔/讀檔",
                             "V：切換畫質（原始像素／銳利放大／平滑放大）",
                         ];
                         d.child(

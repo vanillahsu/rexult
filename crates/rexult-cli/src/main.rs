@@ -480,6 +480,7 @@ fn run() -> R<()> {
                         | Event::Bolt { .. }
                         | Event::AttackAvatar
                         | Event::CallGuards
+                        | Event::Speech(_)
                         | Event::StopArresting
                         | Event::Clone { .. }
                         | Event::WizardEye { .. }

@@ -1,14 +1,43 @@
 //! 音樂播放：`ADLIBMUS.DAT` 的曲目經 [`rexult_audio`] 的 OPL 模擬器合成，再由 cpal 送到喇叭。
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rexult_audio::{opl::RATE, synth, xmidi::Xmidi};
+use rexult_audio::{opl::RATE, synth, voc, xmidi::Xmidi};
 use rexult_data::flex::Flex;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+const SPEECH_GAIN: f32 = 0.6;
+
+/// 播放中的語音：取樣與目前位置。
+struct Speaking {
+    voice: voc::Voice,
+    pos: f64,
+}
+
+impl Speaking {
+    /// 把語音疊到 `out`（`channels` 聲道、每秒 `rate` 格）；播完回傳 `false`。
+    fn mix(&mut self, out: &mut [f32], channels: usize, rate: f64) -> bool {
+        let step = self.voice.rate as f64 / rate;
+        for frame in out.chunks_mut(channels.max(1)) {
+            let i = self.pos as usize;
+            let Some(&a) = self.voice.samples.get(i) else { return false };
+            let b = self.voice.samples.get(i + 1).copied().unwrap_or(a);
+            // 原版語音錄得比合成音樂大聲很多。
+            let v = (a + (b - a) * (self.pos - i as f64) as f32) * SPEECH_GAIN;
+            for s in frame {
+                *s = (*s + v).clamp(-1.0, 1.0);
+            }
+            self.pos += step;
+        }
+        true
+    }
+}
+
 pub struct Music {
     player: Arc<Mutex<synth::Player>>,
     songs: Option<Flex>,
+    speech: Option<Flex>,
+    voice: Arc<Mutex<Option<Speaking>>>,
     _stream: Option<cpal::Stream>,
     pub current: Option<usize>,
     pub muted: bool,
@@ -24,14 +53,16 @@ impl Music {
         let timbres = u7.unwrap_or_else(|| find("XMIDI.AD").and_then(|p| std::fs::read(p).ok()).map(|b| synth::parse_timbres(&b)).unwrap_or_default());
         let player = Arc::new(Mutex::new(synth::Player::new(timbres)));
         let songs = find("ADLIBMUS.DAT").and_then(|p| Flex::open(p).ok());
-        let (stream, status) = match Self::open_stream(player.clone()) {
+        let speech = find("U7SPEECH.SPC").or_else(|| find("SISPEECH.SPC")).and_then(|p| Flex::open(p).ok());
+        let voice = Arc::new(Mutex::new(None));
+        let (stream, status) = match Self::open_stream(player.clone(), voice.clone()) {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("沒有音訊輸出：{e}")),
         };
-        Music { player, songs, _stream: stream, current: None, muted: false, status }
+        Music { player, songs, speech, voice, _stream: stream, current: None, muted: false, status }
     }
 
-    fn open_stream(player: Arc<Mutex<synth::Player>>) -> Result<cpal::Stream, String> {
+    fn open_stream(player: Arc<Mutex<synth::Player>>, voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
         let host = cpal::default_host();
         let dev = host.default_output_device().ok_or("找不到輸出裝置")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
@@ -62,6 +93,11 @@ impl Music {
                 pos += step;
                 for c in 0..channels {
                     out[f * channels + c] = v;
+                }
+            }
+            if let Ok(mut voice) = voice.lock() {
+                if voice.as_mut().is_some_and(|s| !s.mix(out, channels, rate)) {
+                    *voice = None;
                 }
             }
         };
@@ -111,6 +147,17 @@ impl Music {
         Ok(stream)
     }
 
+    /// 念出第 `num` 段語音（會蓋掉正在念的）；沒有這一段或靜音時不出聲。
+    pub fn speak(&mut self, num: usize) {
+        if self.muted {
+            return;
+        }
+        let Some(voice) = self.speech.as_ref().and_then(|s| s.get(num)).and_then(voc::parse) else { return };
+        if let Ok(mut v) = self.voice.lock() {
+            *v = Some(Speaking { voice, pos: 0.0 });
+        }
+    }
+
     /// 播放曲號 `track`（`ADLIBMUS.DAT` 的項目編號）；255 或不存在 = 停止。
     pub fn play(&mut self, track: i64, repeat: bool) {
         if self.muted && track != 255 {
@@ -156,6 +203,11 @@ impl Music {
     }
 
     pub fn set_muted(&mut self, m: bool) {
+        if m {
+            if let Ok(mut v) = self.voice.lock() {
+                *v = None;
+            }
+        }
         self.muted = m;
         if m {
             let cur = self.current;
@@ -164,5 +216,23 @@ impl Music {
         } else if let Some(t) = self.current {
             self.play(t as i64, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{voc, Speaking, SPEECH_GAIN};
+
+    #[test]
+    fn speech_is_resampled_over_the_music_and_ends() {
+        let mut s = Speaking { voice: voc::Voice { samples: vec![0.0, 0.5], rate: 1 }, pos: 0.0 };
+        let mut out = [0.1f32; 4];
+        // 輸出速率是語音的兩倍、雙聲道。
+        assert!(s.mix(&mut out, 2, 2.0));
+        let mid = 0.1 + 0.25 * SPEECH_GAIN;
+        assert_eq!(out, [0.1, 0.1, mid, mid]);
+        let mut rest = [0.0f32; 8];
+        assert!(!s.mix(&mut rest, 2, 2.0));
+        assert_eq!(rest[4..], [0.0; 4]);
     }
 }

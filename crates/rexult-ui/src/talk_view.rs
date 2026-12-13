@@ -79,6 +79,7 @@ pub struct TalkView {
     reading: Option<OpenBook>,
     /// 蓋住畫面的地圖或水晶球影像。
     picture: Option<Picture>,
+    speech: Option<usize>,
     faces: Option<Flex>,
     palette: Option<Palette>,
     patch: Option<Vec<u8>>,
@@ -131,6 +132,7 @@ impl TalkView {
             sign: None,
             reading: None,
             picture: None,
+            speech: None,
             faces,
             palette,
             patch: None,
@@ -554,6 +556,11 @@ impl TalkView {
         self.vm.as_mut().ok().and_then(|vm| vm.music.take())
     }
 
+    /// 要念的語音。
+    pub fn take_speech(&mut self) -> Option<usize> {
+        self.speech.take()
+    }
+
     /// usecode 排定／中止的 script（依發生順序），交給遊戲世界分步播放。
     /// 尚未套用的畫面淡出／淡入。
     pub fn take_fade(&mut self) -> Option<(bool, i64)> {
@@ -787,6 +794,8 @@ impl TalkView {
                 | Event::Sprite { .. }
                 | Event::Lightning
                 | Event::Quake { .. }) => self.scripts.push(e),
+                // 語音和字幕一起出來，由遊戲立刻播。
+                Event::Speech(track) => self.speech = Some(track),
                 // 淡出淡入不等對話結束。
                 Event::Fade { out, cycles } => self.fade = Some((out, cycles)),
             }
