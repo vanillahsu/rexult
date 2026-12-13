@@ -17,6 +17,11 @@ pub struct Ambient {
 }
 
 impl Ambient {
+    /// 一直響著的聲音（Exult `set_looping`：只有一個音效、機率 100%）。
+    pub fn looping(&self) -> bool {
+        self.range == 1 && self.chance == 100
+    }
+
     /// 第 `turn` 次要播哪一個；`roll` 是隨機挑時用的亂數。
     pub fn pick(&self, turn: u32, roll: u32) -> u16 {
         let k = if self.random { roll } else { turn };
@@ -134,6 +139,9 @@ mod tests {
     fn tables_are_sorted_and_clocks_alternate() {
         assert!(BLACK_GATE.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(SERPENT_ISLE.windows(2).all(|w| w[0].0 < w[1].0));
+        // 噴泉一直響；時鐘不是。
+        assert_eq!(of(GameKind::BlackGate, 893).map(|a| a.looping()), Some(true));
+        assert_eq!(of(GameKind::BlackGate, 252).map(|a| a.looping()), Some(false));
         let clock = of(GameKind::BlackGate, 252);
         assert_eq!(clock.map(|a| (a.pick(0, 9), a.pick(1, 9), a.pick(2, 9))), Some((17, 18, 17)));
     }

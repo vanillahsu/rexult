@@ -119,6 +119,8 @@ pub struct Player {
     channel_fx: [Option<Arc<tvfx::Timbre>>; 16],
     /// 佔用同一編號 OPL 聲部的 TVFX。
     effects: [Option<tvfx::Voice>; 9],
+    /// TVFX 照音色寫的長度撐著，不套一次性音效的上限。
+    hold: bool,
     /// TVFX 的 60Hz 計時。
     effect_acc: f64,
     song: Option<Xmidi>,
@@ -147,6 +149,7 @@ impl Player {
             channel_fx: Default::default(),
             effects: Default::default(),
             effect_acc: 0.0,
+            hold: false,
             song: None,
             pos: 0,
             time: 0.0,
@@ -177,13 +180,18 @@ impl Player {
         self.start_effect(0, -1, 0, timbre);
     }
 
+    /// 之後起音的 TVFX 要不要一直撐著（環境音用）。
+    pub fn set_hold(&mut self, hold: bool) {
+        self.hold = hold;
+    }
+
     /// 還有聲音要算（序列沒走完，或 TVFX 還沒放完）。
     pub fn busy(&self) -> bool {
         self.playing || self.effects.iter().any(Option::is_some)
     }
 
     fn start_effect(&mut self, v: usize, ch: i8, note: u8, timbre: Arc<tvfx::Timbre>) {
-        let voice = tvfx::Voice::new(timbre);
+        let voice = tvfx::Voice::new(timbre, self.hold);
         // AIL 的驅動打開深度的震音與抖音。
         self.write(0xbd, 0xc0);
         for (reg, val) in voice.registers(v, OPADD[v]) {

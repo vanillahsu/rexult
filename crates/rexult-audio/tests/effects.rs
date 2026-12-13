@@ -54,3 +54,30 @@ fn serpent_isle_effects_sound_and_stop() {
         .collect();
     check("serpentisle", &results, &[]);
 }
+
+/// 環境音（噴泉、流水）要一直響到被停掉，不套一次性音效的 5 秒上限。
+#[test]
+fn looping_sources_keep_sounding() {
+    let still_busy = |p: &mut synth::Player| {
+        let mut buf = vec![0i16; RATE as usize];
+        (0..12).for_each(|_| p.render(&mut buf));
+        p.busy() && buf.iter().any(|s| s.unsigned_abs() > 50)
+    };
+    if let Ok(flex) = Flex::open("/Library/Application Support/Exult/blackgate/static/ADLIBSFX.DAT") {
+        let mut p = synth::Player::new(Default::default());
+        p.set_hold(true);
+        p.play_effect(Arc::new(flex.get(48).and_then(tvfx::Timbre::from_effect_file).unwrap()));
+        assert!(still_busy(&mut p), "blackgate");
+    }
+    let dir = "/Library/Application Support/Exult/serpentisle/static";
+    if let Ok(flex) = Flex::open(format!("{dir}/ADLIBSFX.DAT")) {
+        let ad = std::fs::read(format!("{dir}/XMIDI.AD")).unwrap();
+        for num in [50, 109] {
+            let mut p = synth::Player::new(synth::parse_timbres(&ad));
+            p.set_effect_library(synth::parse_effects(&ad));
+            p.set_hold(true);
+            p.play(rexult_audio::xmidi::Xmidi::parse(flex.get(num).unwrap()).unwrap(), true);
+            assert!(still_busy(&mut p), "serpentisle {num}");
+        }
+    }
+}

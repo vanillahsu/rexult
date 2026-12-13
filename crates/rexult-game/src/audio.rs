@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const SPEECH_GAIN: f32 = 0.6;
-/// 環境音最大聲時的主音量（比其他音效小）。
-const AMBIENT_GAIN: f32 = 0.4;
+/// 貼著聲源時的主音量（和其他音效相同）。
+const AMBIENT_GAIN: f32 = 0.6;
 
 /// 播放中的語音：取樣與目前位置。
 struct Speaking {
@@ -59,8 +59,9 @@ impl Effects {
         Some(Effects::Sequences { flex, instruments: synth::parse_timbres(&ad), library: Box::new(synth::parse_effects(&ad)) })
     }
 
-    /// 在 `player` 上播第 `num` 號。
-    fn play(&self, num: usize, player: &mut synth::Player) {
+    /// 在 `player` 上播第 `num` 號；`looping` 的一直響到被停掉。
+    fn play(&self, num: usize, player: &mut synth::Player, looping: bool) {
+        player.set_hold(looping);
         match self {
             Effects::Timbres(flex) => {
                 if let Some(t) = flex.get(num).and_then(tvfx::Timbre::from_effect_file) {
@@ -68,8 +69,10 @@ impl Effects {
                 }
             }
             Effects::Sequences { flex, .. } => {
-                if let Some(song) = flex.get(num).and_then(sfx::parse) {
-                    player.play(song, false);
+                // 循環的保留序列原本的迴圈和音長。
+                let parse = if looping { Xmidi::parse } else { sfx::parse };
+                if let Some(song) = flex.get(num).and_then(parse) {
+                    player.play(song, looping);
                 }
             }
         }
@@ -259,7 +262,7 @@ impl Music {
         let Ok(num) = usize::try_from(num) else { return };
         self.swinging = false;
         if let Ok(mut p) = self.effect_player.lock() {
-            e.play(num, &mut p);
+            e.play(num, &mut p, false);
         }
     }
 
@@ -271,12 +274,12 @@ impl Music {
         })
     }
 
-    /// 播一個環境音。
-    pub fn ambient(&mut self, num: i64) {
+    /// 播一個環境音；`looping` 的一直響到 [`Self::hush_ambient`]。
+    pub fn ambient(&mut self, num: i64, looping: bool) {
         let Some(e) = self.effects.as_ref().filter(|_| !self.muted) else { return };
         let Ok(num) = usize::try_from(num) else { return };
         if let Ok(mut p) = self.ambient_player.lock() {
-            e.play(num, &mut p);
+            e.play(num, &mut p, looping);
         }
     }
 

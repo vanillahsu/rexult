@@ -18,8 +18,8 @@ const WS: usize = 7;
 
 /// 每次取指令最多連做幾個（防止原地跳轉）。
 const COMMAND_CAP: usize = 10;
-/// 一次性音效最長撐幾個 tick 就放開。環境音（瀑布、火把）寫的是十幾分鐘，Exult 靠離開聲源停掉，
-/// 這裡沒有聲源可離開。
+/// 一次性音效最長撐幾個 tick 就放開。環境音（瀑布、火把）寫的是十幾分鐘，要等離開聲源才停；
+/// 劇情裡直接播它們時沒有聲源可離開。
 const MAX_HOLD: u32 = 60 * 5;
 /// 放開後最多再響多久。
 const MAX_TAIL: u32 = 60 * 3;
@@ -103,8 +103,10 @@ pub struct Voice {
 }
 
 impl Voice {
-    pub fn new(timbre: std::sync::Arc<Timbre>) -> Self {
-        let duration = (u32::from(timbre.duration()) + 1).min(MAX_HOLD);
+    /// `hold`：照音色寫的長度撐著（有聲源的環境音，由呼叫端停掉）。
+    pub fn new(timbre: std::sync::Arc<Timbre>, hold: bool) -> Self {
+        let cap = if hold { u32::MAX } else { MAX_HOLD };
+        let duration = (u32::from(timbre.duration()) + 1).min(cap);
         let mut v = Voice { timbre, params: Default::default(), fbc: 0, ksltl: [0; 2], avekm: [0x20; 2], block: 0x28, duration, released: false, age: 0 };
         for p in 0..8 {
             v.params[p].value = v.timbre.entry(p).0;
@@ -192,12 +194,12 @@ impl Voice {
         }
         if self.released {
             let quiet = self.params[V0].value < 0x400 && self.params[V1].value < 0x400;
-            return !quiet && self.age < MAX_HOLD + MAX_TAIL;
+            return !quiet && self.age < MAX_TAIL;
         }
         self.duration = self.duration.saturating_sub(1);
         if self.duration == 0 {
             self.released = true;
-            self.age = MAX_HOLD;
+            self.age = 0;
             self.phase();
         }
         true
@@ -269,7 +271,7 @@ mod tests {
     fn steps_through_commands_and_releases() {
         let t = Timbre::from_effect_file(&block(3)).map(Arc::new);
         let Some(t) = t else { panic!("讀不出音色") };
-        let mut v = Voice::new(t);
+        let mut v = Voice::new(t, false);
         let freq = |v: &Voice| v.params[F].value;
         assert_eq!(freq(&v), 0x4000);
         assert!(v.tick());

@@ -33,8 +33,8 @@ impl GameView {
         };
         let animated = l.infos.get(shape).animated;
         let cycle = (0..32u8).rev().find(|&f| l.renderer.has_frame(shape, f)).map_or(1, |f| u32::from(f) + 1);
-        let near = 1.0 - f32::from(d) / f32::from(REACH + 1);
-        let volume = near * f32::from(a.volume) / 100.0;
+        // 表裡的音量百分比是配 Exult 的數位音效包用的；原版音色本身已有大小之分，這裡只依距離衰減。
+        let volume = 1.0 - f32::from(d) / f32::from(REACH + 1);
         // 最近的聲源換了種類：舊的不必等它播完。
         if self.ambient_source != a.sfx {
             self.ambient_source = a.sfx;
@@ -45,11 +45,11 @@ impl GameView {
             return;
         }
         // 有動畫的物件每輪動畫出聲一次（Exult `Frame_animator`）；沒動畫的接著播。
-        if animated {
+        if animated && !a.looping() {
             self.ambient_wait = (cycle * FRAME_MS).div_ceil(TICK_MS).min(255) as u8;
         }
         let num = a.pick(self.ambient_turn, self.rand(1000));
         self.ambient_turn = self.ambient_turn.wrapping_add(1);
-        self.music.ambient(i64::from(num));
+        self.music.ambient(i64::from(num), a.looping());
     }
 }
