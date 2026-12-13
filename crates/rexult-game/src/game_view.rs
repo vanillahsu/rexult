@@ -224,6 +224,7 @@ pub(crate) struct Loaded {
     /// 各武器出手的音效。
     weapon_sfx: std::collections::HashMap<u16, u16>,
     ammo_family: std::collections::HashMap<u16, u16>,
+    powers: std::collections::HashMap<u16, u8>,
     equip: Vec<Vec<rexult_data::monsters::Gear>>,
     /// shape → 可裝備的欄位（`READY.DAT`）。
     ready: std::collections::HashMap<u16, u8>,
@@ -640,6 +641,7 @@ impl GameView {
             let armor = rexult_data::monsters::read_armor(game).unwrap_or_default();
             let ready = rexult_data::monsters::read_ready(game).unwrap_or_default();
             let shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
+            let powers = rexult_data::monsters::read_powers(game).unwrap_or_default();
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
             let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
@@ -668,6 +670,7 @@ impl GameView {
                 shots,
                 weapon_sfx,
                 ammo_family,
+                powers,
                 equip,
                 ready,
                 base_npcs,
@@ -1633,7 +1636,8 @@ impl GameView {
         let rng = &mut self.rng;
         let Ok(l) = &mut self.data else { return };
         let col = l.col.clone();
-        let field = combat::Field { col: &col, closed: &self.closed_doors, shots: &l.shots, weapons: &l.weapons, armor: &l.armor, ammo_family: &l.ammo_family, party_fights: self.combat };
+        let field =
+            combat::Field { col: &col, closed: &self.closed_doors, shots: &l.shots, weapons: &l.weapons, armor: &l.armor, ammo_family: &l.ammo_family, powers: &l.powers, party_fights: self.combat };
         let prot = combat::armor_of(&l.armor, worn.into_iter());
         let out = combat::tick(&mut l.map.npcs, &field, prot, &mut |n| {
             *rng ^= *rng << 13;
@@ -1666,6 +1670,9 @@ impl GameView {
                 a.props[3] -= out.hurt;
                 self.status = if a.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {} 點傷害（剩 {}）", out.hurt, a.props[3]).into() };
             }
+        }
+        for (i, flag) in out.afflictions {
+            self.hit_affliction(i, flag, cx);
         }
         for n in out.fallen {
             self.bury(n, cx);

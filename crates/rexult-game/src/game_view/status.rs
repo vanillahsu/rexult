@@ -3,8 +3,10 @@
 
 use super::*;
 
-pub(super) const ASLEEP: u32 = 1;
-pub(super) const POISONED: u32 = 8;
+pub(super) use combat::{ASLEEP, POISONED};
+
+/// 物件旗標：防護（武器能力無效）。
+const PROTECTION: u32 = 9;
 
 /// 一位隊員身上還剩多久（單位是 250ms 的 tick）。
 #[derive(Default)]
@@ -86,6 +88,19 @@ impl GameView {
                 self.bury(i, cx);
             }
         }
+    }
+
+    /// 被帶能力的武器打中（有防護的人不受影響）。
+    pub(super) fn hit_affliction(&mut self, i: usize, flag: u32, cx: &mut Context<Self>) {
+        let Ok(l) = &self.data else { return };
+        let Some(n) = l.map.npcs.get(i).filter(|n| !n.unused) else { return };
+        let (num, name) = (n.num, if i == 0 { "你".to_string() } else { n.name.clone() });
+        if self.talk.read(cx).npc_flag(num, PROTECTION) || !self.afflict(i, flag, cx) {
+            return;
+        }
+        let what = if flag == POISONED { "中毒了" } else { "睡著了" };
+        self.status = format!("{name}{what}").into();
+        cx.notify();
     }
 
     /// 力場讓 NPC `i` 中毒或睡著；回傳有沒有生效（生效的力場會消失）。

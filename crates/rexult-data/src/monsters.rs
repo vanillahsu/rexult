@@ -170,6 +170,30 @@ pub fn read_weapon_sfx(game: &GameDir) -> Result<HashMap<u16, u16>> {
     Ok(out)
 }
 
+/// 武器與彈藥的能力位元（Exult `Weapon_data::Powers`）。
+pub mod power {
+    pub const SLEEP: u8 = 1;
+    pub const POISON: u8 = 8;
+    pub const NO_DAMAGE: u8 = 128;
+}
+
+/// `WEAPONS.DAT` 與 `AMMO.DAT`：shape → 能力位元（沒有能力的不列）。
+pub fn read_powers(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    let mut out = HashMap::new();
+    for (file, size, at) in [("WEAPONS.DAT", 21, 11), ("AMMO.DAT", 13, 10)] {
+        let data = std::fs::read(game.file(file)?)?;
+        let Some((&count, rows)) = data.split_first() else { continue };
+        for e in rows.chunks_exact(size).take(count as usize) {
+            let (Some(&[lo, hi]), Some(&powers), Some(&last)) = (e.get(..2), e.get(at), e.last()) else { continue };
+            // 武器表裡最後一個 byte 是 0xff 的列只是佔位。
+            if powers != 0 && !(size == 21 && last == 0xff) {
+                out.insert(u16::from_le_bytes([lo, hi]) & 0x3ff, powers);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `ARMOR.DAT`：shape → 防護值（每筆 10 bytes：shape:u16、prot:u8…）。
 pub fn read_armor(game: &GameDir) -> Result<HashMap<u16, u8>> {
     read_table(game, "ARMOR.DAT", 10, 2)

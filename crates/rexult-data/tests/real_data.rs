@@ -1524,7 +1524,7 @@ fn friendly_summons_fight_foes() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), party_fights: false };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     // 只留聖者，免得城裡的 NPC 擋路。
     m.npcs.truncate(1);
@@ -1591,7 +1591,7 @@ fn party_fights_in_combat_mode() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let mut field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let mut field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), party_fights: false };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     let mut mate = m.npcs[1].clone();
     mate.follow = true;
@@ -1698,7 +1698,7 @@ fn heavy_blow_kills_a_companion() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), party_fights: false };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     let mut mate = m.npcs[1].clone();
     mate.follow = true;
@@ -1862,7 +1862,7 @@ fn foes_prefer_conscious_targets() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+    let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), party_fights: false };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     m.npcs.truncate(1);
     m.npcs[0].props[0] = 30;
@@ -2709,7 +2709,7 @@ fn weapons_and_monsters_have_attack_sounds() {
         let col = rexult_data::walk::Collision::build(&m, &infos);
         let weapons = rexult_data::monsters::read_weapons(&g).unwrap();
         let (closed, shots, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default());
-        let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, party_fights: false };
+        let field = Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), party_fights: false };
         let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
         m.npcs.truncate(1);
         let info = monsters.values().next().copied().unwrap();
@@ -2717,5 +2717,15 @@ fn weapons_and_monsters_have_attack_sounds() {
         let mut roll = |_: u32| 0;
         let out = tick(&mut m.npcs, &field, 0, &mut roll);
         assert_eq!(out.swings.first().map(|s| s.0), Some(foe), "{name}");
+    }
+}
+
+#[test]
+fn weapon_and_ammo_powers() {
+    use rexult_data::monsters::{power, read_powers};
+    let base = "/Library/Application Support/Exult";
+    for (dir, shape, bit) in [("blackgate", 529, power::POISON), ("blackgate", 568, power::SLEEP), ("serpentisle", 568, power::SLEEP | power::NO_DAMAGE)] {
+        let Ok(game) = GameDir::detect(format!("{base}/{dir}"), None) else { continue };
+        assert_eq!(read_powers(&game).unwrap().get(&shape), Some(&bit), "{dir} {shape}");
     }
 }

@@ -3,6 +3,7 @@
 //!
 //! 隊友生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
 
+use crate::monsters::power;
 use crate::monsters::{ranged_attack, WeaponShot};
 use crate::state::Npc;
 use crate::walk::Collision;
@@ -22,6 +23,8 @@ pub struct Field<'a> {
     pub weapons: &'a HashMap<u16, u8>,
     pub armor: &'a HashMap<u16, u8>,
     pub ammo_family: &'a HashMap<u16, u16>,
+    /// 武器與彈藥的能力位元（[`crate::monsters::read_powers`]）。
+    pub powers: &'a HashMap<u16, u8>,
     /// 戰鬥模式：隊友會出手。
     pub party_fights: bool,
 }
@@ -44,6 +47,18 @@ pub struct Outcome {
     pub downed: Vec<usize>,
     /// 這一輪出手的：（NPC, 用的武器 shape）；沒中也算。
     pub swings: Vec<(usize, Option<u16>)>,
+    /// 這一輪被打到中毒或睡著的隊伍成員：（NPC, 物件旗標）。
+    pub afflictions: Vec<(usize, u32)>,
+}
+
+/// 物件旗標：睡著、中毒。
+pub const ASLEEP: u32 = 1;
+pub const POISONED: u32 = 8;
+
+/// Exult `Actor::roll_to_win`：30 面骰，1 必輸、30 必贏。
+pub fn roll_to_win(attacker: i64, defender: i64, roll: &mut dyn FnMut(u32) -> u32) -> bool {
+    let r = i64::from(roll(30));
+    r != 0 && (r == 29 || r + attacker - defender >= 14)
 }
 
 pub fn armor_of(table: &HashMap<u16, u8>, shapes: impl Iterator<Item = u16>) -> i64 {
@@ -196,12 +211,16 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             d <= (s.range as i32).min(RANGE) && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
         });
         let mut damage = 0;
+        // 打中時附帶的能力。
+        let mut hit: Option<u8> = None;
+        let power_of = |s: Option<u16>| s.and_then(|s| field.powers.get(&s)).copied().unwrap_or(0);
         if d <= 1 && (tz as i32 - z as i32).abs() <= 3 {
             n.path.clear();
             n.path_goal = None;
             if roll(100) < 25 {
                 out.swings.push((i, weapon_shape));
                 damage = (1 + roll(100) as i64 % (strength / 4).max(2) + n.props[4] / 4 + wielded / 2 - prot / 2).max(1);
+                hit = Some(power_of(weapon_shape));
             }
         } else if let Some(shot) = shot {
             n.path.clear();
@@ -212,6 +231,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 damage = (weapon + roll(100) as i64 % (strength / 4).max(2) - prot / 2).max(1);
                 out.swings.push((i, Some(shot.weapon)));
                 out.bolts.push((pos.0 as f32, pos.1 as f32, tpos.0 as f32, tpos.1 as f32));
+                let ammo = shot.ammo.and_then(|k| n.items.get(k)).map(|it| it.shape);
+                hit = Some(power_of(Some(shot.weapon)) | power_of(ammo));
                 if let Some(item) = shot.ammo.and_then(|k| n.items.get_mut(k).map(|it| (k, it))) {
                     let (k, it) = item;
                     if it.quantity > 1 {
@@ -227,6 +248,19 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 p.remove(0);
                 n.path_goal = p.first().copied();
                 n.path = p;
+            }
+        }
+        let Some(powers) = hit else { continue };
+        if powers & power::NO_DAMAGE != 0 {
+            damage = 0;
+        }
+        if let Some(v) = npcs.get(t).filter(|v| t == 0 || v.follow) {
+            // 一般武器的攻方智力固定算 16；不傷人的才看出手者自己的。
+            let attack = if powers & power::NO_DAMAGE != 0 { npcs.get(i).map_or(16, |a| a.props[2]) } else { 16 };
+            for (bit, flag, defence) in [(power::POISON, POISONED, v.props[0]), (power::SLEEP, ASLEEP, v.props[2])] {
+                if powers & bit != 0 && roll_to_win(attack, defence, roll) {
+                    out.afflictions.push((t, flag));
+                }
             }
         }
         if damage == 0 {
@@ -254,6 +288,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn roll_to_win_follows_exult() {
+        let roll = |r: u32, a, d| roll_to_win(a, d, &mut |_| r);
+        assert!(!roll(0, 100, 0), "最小的骰一定輸");
+        assert!(roll(29, 0, 100), "最大的骰一定贏");
+        assert!(roll(16, 16, 18));
+        assert!(!roll(15, 16, 18));
+    }
+
+    #[test]
     fn usecode_damage_follows_exult() {
         // 每次都擲最大值。
         let mut max = |n: u32| n - 1;
@@ -263,5 +306,33 @@ mod tests {
         assert_eq!(usecode_damage(30, 8, 4, 5, &mut max), 18, "靈體傷害無視護甲");
         assert_eq!(usecode_damage(0, 127, 0, 50, &mut max), 127);
         assert_eq!(usecode_damage(0, 1, 0, 50, &mut max), 0);
+    }
+}
+#[cfg(test)]
+mod affliction_tests {
+    use super::*;
+    use crate::map::WorldMap;
+    use crate::monsters::MonsterInfo;
+
+    /// 帶毒的怪物打中聖者、擲贏了就回報中毒。
+    #[test]
+    fn venomous_hits_are_reported() {
+        let mut map = WorldMap::default();
+        let info = MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &info);
+        map.spawn_monster(String::new(), 529, 0, (101, 100, 0), 3, &info);
+        for n in &mut map.npcs {
+            n.props[0] = 10;
+            n.props[3] = 10;
+        }
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family) = Default::default();
+        let weapons = HashMap::from([(529, 3)]);
+        let powers = HashMap::from([(529, power::POISON)]);
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, party_fights: false };
+        // 出手要擲得小（< 25%），能力骰要擲最大。
+        let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
+        assert!(out.hurt > 0);
+        assert_eq!(out.afflictions, vec![(0, POISONED)]);
     }
 }
