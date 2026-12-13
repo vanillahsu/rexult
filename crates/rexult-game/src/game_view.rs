@@ -59,19 +59,22 @@ fn fix_open(open: &mut Vec<OpenCont>, r: &ContRef, n: usize) {
     });
 }
 
+/// 世界像素座標換成離 `anchor` 最近的那一份（地圖是環面）。
+fn unwrap_px(p: i32, anchor: i32) -> i32 {
+    const PIXELS: i32 = rexult_data::map::SPAN * 8;
+    anchor + (p - anchor + PIXELS / 2).rem_euclid(PIXELS) - PIXELS / 2
+}
+
 /// usecode 看得到的周圍物件：世界位置與交給 VM 的快照（兩者索引相同）。
 type SnapshotMap = Vec<(usize, usize, rexult_data::map::ObjKind)>;
 
 fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_data::vm::WorldObj>) {
-    let (cx0, cx1) = (((ix - 40) / 16).max(0), ((ix + 40) / 16).min(191));
-    let (cy0, cy1) = (((iy - 40) / 16).max(0), ((iy + 40) / 16).min(191));
     let (mut map, mut base) = (Vec::new(), Vec::new());
-    for cy in cy0..=cy1 {
-        for cx in cx0..=cx1 {
-            let chunk = cy as usize * 192 + cx as usize;
+    {
+        for chunk in rexult_data::map::chunks_near(ix, iy, 40) {
             let Some(list) = world.objects.get(chunk) else { continue };
             for (j, o) in list.iter().enumerate() {
-                if o.kind == rexult_data::map::ObjKind::Npc || (o.tx as i32 - ix).abs() > 40 || (o.ty as i32 - iy).abs() > 40 {
+                if o.kind == rexult_data::map::ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > 40 || rexult_data::map::delta(iy, o.ty.into()).abs() > 40 {
                     continue;
                 }
                 map.push((chunk, j, o.kind));
@@ -90,7 +93,7 @@ fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_
     }
     // 蛋不是世界物件，但 usecode 找得到、能啟動；用 Npc 當作「不套回」的記號。
     for g in &world.eggs {
-        if g.gone() || (g.tx as i32 - ix).abs() > 40 || (g.ty as i32 - iy).abs() > 40 {
+        if g.gone() || rexult_data::map::delta(ix, g.tx.into()).abs() > 40 || rexult_data::map::delta(iy, g.ty.into()).abs() > 40 {
             continue;
         }
         map.push((0, 0, rexult_data::map::ObjKind::Npc));
@@ -971,7 +974,12 @@ impl GameView {
         // 開場放主角附近那顆音樂蛋的曲子（曲 4–7 是雨聲、夜晚之類的環境音，Exult 的 FM 模式也不播）。
         let start = v.data.as_ref().ok().and_then(|l| {
             let (ax, ay) = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32))?;
-            l.map.eggs.iter().filter(|e| e.kind == 2).min_by_key(|e| (e.tx as i32 - ax).abs().max((e.ty as i32 - ay).abs())).map(|e| (e.data1 & 0xff) as i64)
+            l.map
+                .eggs
+                .iter()
+                .filter(|e| e.kind == 2)
+                .min_by_key(|e| rexult_data::map::delta(ax, e.tx.into()).abs().max(rexult_data::map::delta(ay, e.ty.into()).abs()))
+                .map(|e| (e.data1 & 0xff) as i64)
         });
         if let Some(t) = start {
             v.music.play(t, true);
@@ -1190,7 +1198,7 @@ impl GameView {
                 .skip(1)
                 .filter(|(i, n)| n.follow && !n.unused && !n.scripted && !n.out_cold() && !busy.contains(i) && !walks.iter().any(|w| w.npc == *i) && !riding.contains(i))
             {
-                let d = (n.cur.0 as i32 - ax as i32).abs().max((n.cur.1 as i32 - ay as i32).abs());
+                let d = rexult_data::map::dist(n.cur, (ax, ay));
                 n.action = None;
                 if d > 24 {
                     n.cur = (ax, ay);
@@ -1198,7 +1206,7 @@ impl GameView {
                     n.path.clear();
                     n.path_goal = None;
                 } else if d > 7 || n.tz.abs_diff(az) > 2 {
-                    let stale = n.path_goal.is_none_or(|g| (g.0 as i32 - ax as i32).abs().max((g.1 as i32 - ay as i32).abs()) > 1) || n.path.is_empty();
+                    let stale = n.path_goal.is_none_or(|g| rexult_data::map::dist(g, (ax, ay)) > 1) || n.path.is_empty();
                     if stale {
                         match col.find_path_to(n.cur, (ax, ay), n.tz as i32, az as i32, 20_000) {
                             Some(mut p) if p.len() > 1 => {
@@ -1293,7 +1301,7 @@ impl GameView {
         let r = &l.renderer;
         let Some(npc) = l.map.npcs.get_mut(n) else { return };
         // 開口前先轉向聖者。
-        let (dx, dy) = (ax as i32 - npc.cur.0 as i32, ay as i32 - npc.cur.1 as i32);
+        let (dx, dy) = (rexult_data::map::delta(npc.cur.0.into(), ax.into()), rexult_data::map::delta(npc.cur.1.into(), ay.into()));
         npc.facing = if dy.abs() >= dx.abs() {
             if dy < 0 {
                 0
@@ -1393,7 +1401,7 @@ impl GameView {
                                 _ => (-r, r - k % (2 * r)),
                             };
                             let (px, py) = (x as i32 + dx, y as i32 + dy);
-                            if px < 0 || py < 0 || l.map.npcs.iter().any(|n| !n.unused && n.cur == (px as u16, py as u16)) {
+                            if l.map.npcs.iter().any(|n| !n.unused && n.cur == (rexult_data::map::wrap(px), rexult_data::map::wrap(py))) {
                                 continue;
                             }
                             let Some(nz) = l.col.lift_at(px, py, z as i32, 3) else { continue };
@@ -1405,7 +1413,7 @@ impl GameView {
                                 info.alignment
                             };
                             hostile |= al >= 2;
-                            monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (px as u16, py as u16, nz.clamp(0, 255) as u8), al, &info);
+                            monsters::spawn_with_gear(l, &mut self.rng, shape, frame, (rexult_data::map::wrap(px), rexult_data::map::wrap(py), nz.clamp(0, 255) as u8), al, &info);
                             placed += 1;
                             if placed >= cnt {
                                 break 'ring;
@@ -1461,20 +1469,20 @@ impl GameView {
                 }
                 if need.iter().all(|&(x, y)| l.col.lift_at(x, y, z, 3).is_some()) {
                     for &(x, y) in &need {
-                        let Some(i) = l.map.npcs.iter().position(|n| n.follow && n.num != 0 && !n.unused && n.cur.0 as i32 == x && n.cur.1 as i32 == y) else { continue };
+                        let Some(i) = l.map.npcs.iter().position(|n| n.follow && n.num != 0 && !n.unused && n.cur == (rexult_data::map::wrap(x), rexult_data::map::wrap(y))) else { continue };
                         let free = |p: (i32, i32)| {
                             p != (ax, ay)
                                 && !need.contains(&p)
-                                && !self.closed_doors.contains(&(p.0.max(0) as u16, p.1.max(0) as u16))
+                                && !self.closed_doors.contains(&(rexult_data::map::wrap(p.0), rexult_data::map::wrap(p.1)))
                                 && l.col.lift_at(p.0, p.1, z, 3).is_some()
-                                && !l.map.npcs.iter().any(|n| !n.unused && n.shape != 0 && n.cur.0 as i32 == p.0 && n.cur.1 as i32 == p.1)
+                                && !l.map.npcs.iter().any(|n| !n.unused && n.shape != 0 && n.cur == (rexult_data::map::wrap(p.0), rexult_data::map::wrap(p.1)))
                         };
                         // 先試與前進方向垂直的兩格，再試其他鄰格。
                         let to =
                             [(-dy, dx), (dy, -dx), (1, 1), (-1, 1), (1, -1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|&(mx, my)| (x + mx, y + my)).find(|&p| p != (x, y) && free(p));
                         if let Some((tx, ty)) = to {
                             let n = &mut l.map.npcs[i];
-                            n.cur = (tx as u16, ty as u16);
+                            n.cur = (rexult_data::map::wrap(tx), rexult_data::map::wrap(ty));
                             n.path.clear();
                             n.path_goal = None;
                         }
@@ -1514,7 +1522,8 @@ impl GameView {
         let z = a.tz as i32;
         // 該格站得上去的話回傳新高度（可踏上 1 階、掉下 1 階，與 Exult 相同）；關著的門擋路。
         let lift = |x: i32, y: i32| -> Option<i32> {
-            if x >= 0 && y >= 0 && (closed.contains(&(x as u16, y as u16)) || others.iter().any(|&(ox, oy, oz)| ox == x as u16 && oy == y as u16 && (oz as i32 - z).abs() <= 2)) {
+            let at = (rexult_data::map::wrap(x), rexult_data::map::wrap(y));
+            if closed.contains(&at) || others.iter().any(|&(ox, oy, oz)| (ox, oy) == at && (oz as i32 - z).abs() <= 2) {
                 return None;
             }
             l.col.lift_at(x, y, z, 3)
@@ -1531,10 +1540,10 @@ impl GameView {
         }
         let from = (a.cur.0 as i32, a.cur.1 as i32);
         if let Some(nz) = target {
-            a.cur = (nx as u16, ny as u16);
+            a.cur = (rexult_data::map::wrap(nx), rexult_data::map::wrap(ny));
             a.tz = nz.clamp(0, 255) as u8;
             self.party_step((dx, dy), cx);
-            self.hatch_eggs((nx, ny, nz), from, cx);
+            self.hatch_eggs((rexult_data::map::wrap(nx).into(), rexult_data::map::wrap(ny).into(), nz), from, cx);
         }
         if let Ok(l) = &mut self.data {
             l.map.sync_npc_objects();
@@ -1565,7 +1574,7 @@ impl GameView {
         let closed = &self.closed_doors;
         let col = &l.col;
         let lift = |x: i32, y: i32, z: i32| {
-            if x >= 0 && y >= 0 && closed.contains(&(x as u16, y as u16)) {
+            if closed.contains(&(rexult_data::map::wrap(x), rexult_data::map::wrap(y))) {
                 return None;
             }
             col.lift_at(x, y, z, 3)
@@ -1581,7 +1590,7 @@ impl GameView {
             n.path.clear();
             n.path_goal = None;
             n.action = None;
-            n.walk_frame((m.to.0 - m.from.0).signum(), (m.to.1 - m.from.1).signum(), &has);
+            n.walk_frame(rexult_data::map::delta(m.from.0, m.to.0).signum(), rexult_data::map::delta(m.from.1, m.to.1).signum(), &has);
             n.led = true;
             if !self.strode.contains(&i) {
                 self.strode.push(i);
@@ -1600,14 +1609,15 @@ impl GameView {
     fn light_around(&self, l: &Loaded, (ax, ay): (u16, u16), lift_cutoff: u8, dungeon: bool) -> u32 {
         use rexult_data::light::{brightness, strength};
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
-        let lit = |shape: u16, frame: u8, x: u16, y: u16| strength(brightness(kind, shape, frame), x.abs_diff(ax), y.abs_diff(ay));
+        let lit = |shape: u16, frame: u8, x: u16, y: u16| {
+            strength(brightness(kind, shape, frame), rexult_data::map::delta(ax.into(), x.into()).unsigned_abs() as u16, rexult_data::map::delta(ay.into(), y.into()).unsigned_abs() as u16)
+        };
         // 聖者只算拿著、穿著的；掛在腰帶上的不算（Exult `refigure_gear`）。
         let mine: u32 =
             self.worn.iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT).filter_map(|w| self.inventory.iter().find(|i| i.shape == w.1)).map(|i| lit(i.shape, i.frame, ax, ay)).sum();
         let party: u32 = l.map.npcs.iter().skip(1).filter(|n| n.follow && !n.unused).flat_map(|n| n.items.iter().map(|i| lit(i.shape, i.frame, n.cur.0, n.cur.1))).sum();
         let (cx, cy) = (ax as usize / 16, ay as usize / 16);
-        let ground: u32 = (cy.saturating_sub(2)..=(cy + 2).min(191))
-            .flat_map(|y| (cx.saturating_sub(2)..=(cx + 2).min(191)).map(move |x| y * 192 + x))
+        let ground: u32 = rexult_data::map::chunks_near(cx as i32 * 16 + 8, cy as i32 * 16 + 8, 32)
             .flat_map(|c| l.map.objects.get(c).into_iter().flatten())
             .filter(|o| o.kind != rexult_data::map::ObjKind::Npc && o.tz < lift_cutoff)
             // 地城裡只算地城裡的燈，外面只算外面的；燈只看平面位置，掛多高不管（Exult `is_dungeon`）。
@@ -1778,7 +1788,7 @@ impl GameView {
         let (apos, az, str_, skill, intelligence) = (a.cur, a.tz, combat::effective(a, 0), combat::effective(a, 4), combat::effective(a, 2));
         let Some(Reach { range: reach, ammo: spend, thrown }) = arm else { return };
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
-        let d = (t.cur.0 as i32 - apos.0 as i32).abs().max((t.cur.1 as i32 - apos.1 as i32).abs());
+        let d = rexult_data::map::dist(t.cur, apos);
         if d > reach {
             self.status = format!("{}太遠了", t.name).into();
             cx.notify();
@@ -2749,7 +2759,7 @@ impl GameView {
                 return;
             }
         }
-        let ground = (!hit.is_some()).then_some(((wx / 8) as i64, (wy / 8) as i64, 0));
+        let ground = (!hit.is_some()).then_some((i64::from(rexult_data::map::wrap(wx.div_euclid(8))), i64::from(rexult_data::map::wrap(wy.div_euclid(8))), 0));
         self.talk.update(cx, |t, _| t.provide_target(hit.map(|h| h.0), ground));
         self.after_target(cx);
     }
@@ -2830,7 +2840,7 @@ impl GameView {
                 return;
             }
             if clicks >= 2 {
-                let near = self.avatar().is_some_and(|(ax, ay)| (x as i32 - ax as i32).abs().max((y as i32 - ay as i32).abs()) <= TALK_RANGE);
+                let near = self.avatar().is_some_and(|(ax, ay)| rexult_data::map::dist((x, y), (ax, ay)) <= TALK_RANGE);
                 if near {
                     self.path.clear();
                     self.talk_with(n, cx);
@@ -2913,7 +2923,10 @@ impl GameView {
     fn label_elements(&self) -> Vec<gpui::AnyElement> {
         let Ok(l) = &self.data else { return Vec::new() };
         let k = self.scale as f32;
-        let to_screen = |wx: i32, wy: i32| ((wx - self.view_origin.0 * 8) as f32 * k, (wy - self.view_origin.1 * 8) as f32 * k);
+        let to_screen = |wx: i32, wy: i32| {
+            let beside = |w: i32, origin: i32| unwrap_px(w, origin * 8) - origin * 8;
+            (beside(wx, self.view_origin.0) as f32 * k, beside(wy, self.view_origin.1) as f32 * k)
+        };
         let mut out = Vec::new();
         for label in &self.labels {
             let (x, y) = match label.at {
@@ -2953,13 +2966,10 @@ impl GameView {
         let Some((ax, ay)) = self.avatar() else { return };
         let Ok(l) = &self.data else { return };
         // 附近被點到（不透明像素）的物件，偏好有 usecode 的、可移動的、最上層的。
-        let (cx0, cx1) = (((ax as i32 - 16) / 16).max(0), ((ax as i32 + 16) / 16).min(191));
-        let (cy0, cy1) = (((ay as i32 - 16) / 16).max(0), ((ay as i32 + 16) / 16).min(191));
         let has_uc = |shape: u16| self.talk.read(cx).has_usecode(shape);
         let mut best: Option<((u8, bool, bool, u16, u16), usize, usize)> = None;
-        for cy in cy0..=cy1 {
-            for cxx in cx0..=cx1 {
-                let ci = cy as usize * 192 + cxx as usize;
+        {
+            for ci in rexult_data::map::chunks_near(ax as i32, ay as i32, 16) {
                 for (i, o) in l.map.objects[ci].iter().enumerate() {
                     if o.kind != ObjKind::Npc && o.tz < self.lift_cutoff && l.renderer.object_hit(o, wx, wy) {
                         let key = pick_key(o, has_uc(o.shape));
@@ -3014,7 +3024,7 @@ impl GameView {
         if self.start_bash(o, &name, cx) {
             return;
         }
-        let dist = (o.tx as i32 - ax as i32).abs().max((o.ty as i32 - ay as i32).abs());
+        let dist = rexult_data::map::dist((o.tx, o.ty), (ax, ay));
         let locked = self.locked(o.shape);
         if locked && !uc {
             self.status = format!("{name}鎖住了").into();
@@ -3080,16 +3090,13 @@ impl GameView {
         let Ok(l) = &self.data else { return };
         let item = l.map.objects[ci][i];
         let (ix, iy) = (item.tx as i32, item.ty as i32);
-        let (cx0, cx1) = (((ix - 40) / 16).max(0), ((ix + 40) / 16).min(191));
-        let (cy0, cy1) = (((iy - 40) / 16).max(0), ((iy + 40) / 16).min(191));
         let mut map = Vec::new();
         let mut base = Vec::new();
         let mut item_idx = 0;
-        for cy in cy0..=cy1 {
-            for cxx in cx0..=cx1 {
-                let cj = cy as usize * 192 + cxx as usize;
+        {
+            for cj in rexult_data::map::chunks_near(ix, iy, 40) {
                 for (j, o) in l.map.objects[cj].iter().enumerate() {
-                    if o.kind == ObjKind::Npc || (o.tx as i32 - ix).abs() > 40 || (o.ty as i32 - iy).abs() > 40 {
+                    if o.kind == ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > 40 || rexult_data::map::delta(iy, o.ty.into()).abs() > 40 {
                         continue;
                     }
                     if (cj, j) == (ci, i) {
@@ -3151,15 +3158,12 @@ impl GameView {
         let Ok(l) = &self.data else { return };
         let az = l.map.npcs.first().map_or(0, |a| a.tz);
         let (ix, iy) = (ax as i32, ay as i32);
-        let (cx0, cx1) = (((ix - 40) / 16).max(0), ((ix + 40) / 16).min(191));
-        let (cy0, cy1) = (((iy - 40) / 16).max(0), ((iy + 40) / 16).min(191));
         let mut map = Vec::new();
         let mut base = Vec::new();
-        for cy in cy0..=cy1 {
-            for cxx in cx0..=cx1 {
-                let cj = cy as usize * 192 + cxx as usize;
+        {
+            for cj in rexult_data::map::chunks_near(ix, iy, 40) {
                 for (j, o) in l.map.objects[cj].iter().enumerate() {
-                    if o.kind == ObjKind::Npc || (o.tx as i32 - ix).abs() > 40 || (o.ty as i32 - iy).abs() > 40 {
+                    if o.kind == ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > 40 || rexult_data::map::delta(iy, o.ty.into()).abs() > 40 {
                         continue;
                     }
                     map.push((cj, j, o.kind));
@@ -4083,11 +4087,10 @@ impl GameView {
         let (ax, ay) = self.avatar()?;
         let (cx, cy) = (ax as i32 / 16, ay as i32 / 16);
         let mut best: Option<(u8, ContainerKey)> = None;
-        for y in (cy - 1).max(0)..=(cy + 1).min(191) {
-            for x in (cx - 1).max(0)..=(cx + 1).min(191) {
-                let ci = (y * 192 + x) as usize;
+        {
+            for ci in rexult_data::map::chunks_near(cx * 16 + 8, cy * 16 + 8, 16) {
                 for (i, o) in l.map.objects[ci].iter().enumerate() {
-                    let near = (o.tx as i32 - ax as i32).abs().max((o.ty as i32 - ay as i32).abs()) <= 5;
+                    let near = rexult_data::map::dist((o.tx, o.ty), (ax, ay)) <= 5;
                     if near
                         && skip != Some((ci, i))
                         && o.tz < self.lift_cutoff
@@ -4142,7 +4145,7 @@ impl GameView {
                     self.status = format!("{name}拿不起來").into();
                     return;
                 }
-                if (o.tx as i32 - ax).abs().max((o.ty as i32 - ay).abs()) > 5 {
+                if rexult_data::map::delta(ax, o.tx.into()).abs().max(rexult_data::map::delta(ay, o.ty.into()).abs()) > 5 {
                     self.status = format!("{name}太遠了").into();
                     return;
                 }
@@ -4184,7 +4187,7 @@ impl GameView {
                             self.status = format!("{}不想要{name}", n.name).into();
                             return;
                         }
-                        if (n.cur.0 as i32 - ax).abs().max((n.cur.1 as i32 - ay).abs()) > 5 {
+                        if rexult_data::map::delta(ax, n.cur.0.into()).abs().max(rexult_data::map::delta(ay, n.cur.1.into()).abs()) > 5 {
                             self.status = format!("{}太遠了", n.name).into();
                             return;
                         }
@@ -4204,10 +4207,7 @@ impl GameView {
         let mut ground = None;
         if dest.is_none() {
             let (tx, ty) = ((wx + 4 * az as i32).div_euclid(8), (wy + 4 * az as i32).div_euclid(8));
-            if !(0..3072).contains(&tx) || !(0..3072).contains(&ty) {
-                return;
-            }
-            if (tx - ax).abs().max((ty - ay).abs()) > 5 {
+            if rexult_data::map::delta(ax, tx).abs().max(rexult_data::map::delta(ay, ty).abs()) > 5 {
                 self.status = "太遠了，放不到那裡".into();
                 return;
             }
@@ -4215,7 +4215,7 @@ impl GameView {
                 self.status = "那裡放不下".into();
                 return;
             }
-            ground = Some((tx as u16, ty as u16));
+            ground = Some((rexult_data::map::wrap(tx), rexult_data::map::wrap(ty)));
         }
         // 拿走一疊：先問要幾個（放回原來那份清單不用問），重量和容量照要拿的份量算。
         let stacked = l.infos.get(item.shape).class == 3 && item.quantity > 1;
@@ -4293,7 +4293,7 @@ impl GameView {
         let stolen = item.owned
             && match (&d.src, &dest) {
                 (DragSrc::World(..), Some(_)) => true,
-                (DragSrc::World(..), None) => src_key.zip(ground).is_some_and(|((x, y, ..), (tx, ty))| x.abs_diff(tx).max(y.abs_diff(ty)) > 2),
+                (DragSrc::World(..), None) => src_key.zip(ground).is_some_and(|((x, y, ..), (tx, ty))| rexult_data::map::dist((x, y), (tx, ty)) > 2),
                 (DragSrc::Item(from, _), to) => matches!(from.root, Root::World(_)) && to.as_ref().is_none_or(|t| t.root != from.root),
             };
         // 取出來源。
@@ -4822,10 +4822,10 @@ impl GameView {
             let (x, y) = (tx + dx, ty + dy);
             // 站不上去的格子直接略過，不必白跑一次尋路。
             let standable = self.data.as_ref().is_ok_and(|l| l.col.lift_at(x, y, l.map.npcs.first().map_or(0, |a| a.tz as i32), 3).is_some());
-            if !(0..3072).contains(&x) || !(0..3072).contains(&y) || !standable {
+            if !standable {
                 continue;
             }
-            if self.walk_to((x as u16, y as u16)) {
+            if self.walk_to((rexult_data::map::wrap(x), rexult_data::map::wrap(y))) {
                 self.status = format!("走向 ({x},{y})").into();
                 return;
             }
@@ -4842,9 +4842,6 @@ impl GameView {
         let Ok(l) = &self.data else { return };
         let tz = l.map.npcs.first().map_or(0, |a| a.tz as i32);
         let (tx, ty) = ((wx + 4 * tz).div_euclid(8), (wy + 4 * tz).div_euclid(8));
-        if !(0..3072).contains(&tx) || !(0..3072).contains(&ty) {
-            return;
-        }
         // 指到牆裡或岩壁裡時，走到最近能到的地方。
         self.walk_to_near(tx, ty, 3);
     }
@@ -4853,7 +4850,7 @@ impl GameView {
         let Ok(l) = &self.data else { return false };
         let (Some(t), Some((ax, ay))) = (l.map.npcs.iter().find(|x| x.num == n), self.avatar()) else { return false };
         let (x, y, _) = t.display_pos();
-        (x as i32 - ax as i32).abs().max((y as i32 - ay as i32).abs()) <= TALK_RANGE
+        rexult_data::map::dist((x, y), (ax, ay)) <= TALK_RANGE
     }
 
     /// 按住右鍵時朝滑鼠走一步（Exult `start_actor_alt`）：量化成 8 個方向，被擋住試鄰向；
@@ -4873,8 +4870,8 @@ impl GameView {
         let others: Vec<(u16, u16, u8)> = l.map.npcs.iter().filter(|n| n.num != 0 && !n.unused && n.shape != 0).map(|n| n.display_pos()).collect();
         let closed = l.map.door_tiles_near(&l.infos, (a.cur.0, a.cur.1, a.tz), 2);
         let col = &l.col;
-        let wall = |x: i32, y: i32| (x >= 0 && y >= 0 && closed.contains(&(x as u16, y as u16))) || col.lift_at(x, y, tz, 3).is_none();
-        let blk = |x: i32, y: i32| wall(x, y) || others.iter().any(|p| p.0 as i32 == x && p.1 as i32 == y && (p.2 as i32 - tz).abs() <= 2);
+        let wall = |x: i32, y: i32| closed.contains(&(rexult_data::map::wrap(x), rexult_data::map::wrap(y))) || col.lift_at(x, y, tz, 3).is_none();
+        let blk = |x: i32, y: i32| wall(x, y) || others.iter().any(|p| (p.0, p.1) == (rexult_data::map::wrap(x), rexult_data::map::wrap(y)) && (p.2 as i32 - tz).abs() <= 2);
         let blocked = |d: usize| {
             let (mx, my) = D[d];
             blk(ax + mx, ay + my) || (mx != 0 && my != 0 && (blk(ax + mx, ay) || blk(ax, ay + my)))
@@ -4980,7 +4977,7 @@ impl GameView {
         }
         if let Some(next) = self.path.pop() {
             let Some((ax, ay)) = self.avatar() else { return };
-            let (dx, dy) = ((next.0 as i32 - ax as i32).signum(), (next.1 as i32 - ay as i32).signum());
+            let (dx, dy) = (rexult_data::map::delta(ax.into(), next.0.into()).signum(), rexult_data::map::delta(ay.into(), next.1.into()).signum());
             self.next_step = now + Duration::from_millis(self.path_ms);
             if self.step(dx, dy, false, cx) {
                 self.blocked_tries = 0;
@@ -5091,7 +5088,7 @@ impl GameView {
             .filter(|n| n.num != 0 && !n.unused && n.shape != 0)
             .filter_map(|n| {
                 let (x, y, _) = n.display_pos();
-                let d = (x as i32 - ax).abs().max((y as i32 - ay).abs());
+                let d = rexult_data::map::delta(ax, x.into()).abs().max(rexult_data::map::delta(ay, y.into()).abs());
                 (d <= TALK_RANGE).then_some((d, n.num, ()))
             })
             .min();
@@ -5110,7 +5107,7 @@ impl GameView {
     fn move_eye(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
         let Some(avatar) = self.avatar() else { return };
         let at = self.camera.map_or(avatar, |c| c.1);
-        let clamp = |v: i32| v.clamp(0, 3071) as u16;
+        let clamp = rexult_data::map::wrap;
         self.camera = Some((None, (clamp(at.0 as i32 + dx), clamp(at.1 as i32 + dy)), avatar));
         self.dirty = true;
         cx.notify();
@@ -5221,7 +5218,8 @@ impl GameView {
         // 陷阱的飛彈：亮點在目前位置，尾巴朝著來的方向。
         for m in &self.missiles {
             let (hx, hy) = m.pos();
-            let (dx, dy) = ((hx - m.from.0 as i32).signum(), (hy - m.from.1 as i32).signum());
+            let (hx, hy) = (rexult_data::map::unwrap_near(hx, i32::from(ax)), rexult_data::map::unwrap_near(hy, i32::from(ay)));
+            let (dx, dy) = (rexult_data::map::delta(m.from.0.into(), hx).signum(), rexult_data::map::delta(m.from.1.into(), hy).signum());
             for k in 0..3 {
                 let (px, py) = ((hx - view.tx) * 8 + 4 - dx * 3 * k, (hy - view.ty) * 8 - 2 - 4 * az - dy * 3 * k);
                 let s: i32 = if k == 0 { 1 } else { 0 };
@@ -5236,6 +5234,10 @@ impl GameView {
         }
         // 飛行中的箭矢：在起點與終點之間插值，畫一個小亮點與尾巴。
         for &(x0, y0, x1, y1, age) in &self.bolts {
+            let (x0, y0, x1, y1) = {
+                let (sx, sy) = (rexult_data::map::unwrap_near(x0 as i32, i32::from(ax)), rexult_data::map::unwrap_near(y0 as i32, i32::from(ay)));
+                (sx as f32, sy as f32, rexult_data::map::unwrap_near(x1 as i32, sx) as f32, rexult_data::map::unwrap_near(y1 as i32, sy) as f32)
+            };
             let t = (age as f32 / 5.0).min(1.0);
             for k in 0..4 {
                 let tt = (t - k as f32 * 0.04).max(0.0);

@@ -60,7 +60,7 @@ fn find(map: &WorldMap, infos: &ShapeInfos, serpent_isle: bool, (x, y, z): (u16,
             for (i, o) in map.objects.get(chunk).into_iter().flatten().enumerate() {
                 let Some(field) = kind(serpent_isle, o.shape, o.frame).filter(|&f| only.is_none_or(|w| w == f)) else { continue };
                 let (xs, ys, _) = infos.dims(o.shape, o.frame);
-                let inside = |p: u16, origin: u16, size: i32| (p as i32) <= origin as i32 && (p as i32) > origin as i32 - size.max(1);
+                let inside = |p: u16, origin: u16, size: i32| (0..size.max(1)).contains(&crate::map::delta(p.into(), origin.into()));
                 if o.tz == z && inside(x, o.tx, xs) && inside(y, o.ty, ys) {
                     return Some((chunk, i, field));
                 }

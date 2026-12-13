@@ -2,7 +2,7 @@
 //!
 //! 簡化：只考慮 tile 層級的阻擋（不管物件的精確高度剖面），門視為可通行，不處理樓梯與傳送。
 
-use crate::map::{ObjKind, ShapeInfos, WorldMap, TILES_PER_SIDE};
+use crate::map::{delta, wrap, ObjKind, ShapeInfos, WorldMap, TILES_PER_SIDE};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
@@ -29,6 +29,12 @@ pub struct PathRequest {
     pub z: i32,
 }
 
+/// `(x, y)`（折回地圖內）在地形位元圖裡的索引與座標。
+fn cell(x: i32, y: i32) -> (usize, (u16, u16)) {
+    let at = (wrap(x), wrap(y));
+    (usize::from(at.1) * TILES_PER_SIDE + usize::from(at.0), at)
+}
+
 impl Collision {
     /// 什麼都不擋的空地（測試用）。
     #[cfg(test)]
@@ -39,8 +45,7 @@ impl Collision {
 
     /// `(x, y)` 在高度 `[z0, z1)` 之間有沒有擋路的物件（不含地形）。
     pub fn object_within(&self, x: i32, y: i32, z0: i32, z1: i32) -> bool {
-        let at = (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16);
-        self.solid.get(&at).is_some_and(|v| v.iter().any(|&(a, b)| a < z1 && b > z0))
+        self.solid.get(&(wrap(x), wrap(y))).is_some_and(|v| v.iter().any(|&(a, b)| a < z1 && b > z0))
     }
 
     /// 物件搬動後就地更新（不必整張重建）。
@@ -55,11 +60,7 @@ impl Collision {
                 let span = (o.tz as i32, o.tz as i32 + zs.max(1));
                 for dy in 0..ys.max(1) {
                     for dx in 0..xs.max(1) {
-                        let (x, y) = (o.tx as i32 - dx, o.ty as i32 - dy);
-                        if x < 0 || y < 0 {
-                            continue;
-                        }
-                        let tile = self.solid.entry((x as u16, y as u16)).or_default();
+                        let tile = self.solid.entry((wrap(o.tx as i32 - dx), wrap(o.ty as i32 - dy))).or_default();
                         if add {
                             tile.push(span);
                         } else if let Some(k) = tile.iter().position(|&s| s == span) {
@@ -88,10 +89,7 @@ impl Collision {
                 // 物件佔據的 tile 往 -x、-y 方向延伸（與繪製一致）。
                 for dy in 0..ys.max(1) {
                     for dx in 0..xs.max(1) {
-                        let (x, y) = (o.tx as i32 - dx, o.ty as i32 - dy);
-                        if x >= 0 && y >= 0 {
-                            solid.entry((x as u16, y as u16)).or_default().push((z0, z1));
-                        }
+                        solid.entry((wrap(o.tx as i32 - dx), wrap(o.ty as i32 - dy))).or_default().push((z0, z1));
                     }
                 }
             }
@@ -119,36 +117,28 @@ impl Collision {
     /// 兩點之間的直線（不含兩端）看不看得過去；遠程攻擊用。牆和物件擋、水面不擋，
     /// `closed` 另外指出擋視線的格子（關著的門不在 `solid` 裡）。
     pub fn clear_line(&self, from: (i32, i32), to: (i32, i32), z: i32, closed: &dyn Fn(i32, i32) -> bool) -> bool {
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let (dx, dy) = (delta(from.0, to.0), delta(from.1, to.1));
         let n = dx.abs().max(dy.abs());
         (1..n).all(|i| {
             let (x, y) = (from.0 + (dx * i * 2 + n).div_euclid(2 * n), from.1 + (dy * i * 2 + n).div_euclid(2 * n));
-            !closed(x, y) && !self.blocks_sight(x, y, z)
+            !closed(wrap(x).into(), wrap(y).into()) && !self.blocks_sight(x, y, z)
         })
     }
 
     /// 擋視線的是高到胸口（`z + 2`）以上的物件，以及不是水面的阻擋地形；矮桌、椅子看得過去。
     fn blocks_sight(&self, x: i32, y: i32, z: i32) -> bool {
-        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
-            return true;
-        }
-        let k = y as usize * TILES_PER_SIDE + x as usize;
+        let (k, at) = cell(x, y);
         let ground = z == 0 && (self.terrain[k / 64] & !self.water[k / 64]) >> (k % 64) & 1 != 0;
-        ground || self.solid.get(&(x as u16, y as u16)).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z + 2))
+        ground || self.solid.get(&at).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z + 2))
     }
 
     /// `(x, y)` 在高度 `z` 是否被擋住。
     pub fn blocked(&self, x: i32, y: i32, z: i32) -> bool {
-        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
+        let (k, at) = cell(x, y);
+        if z == 0 && self.terrain[k / 64] >> (k % 64) & 1 != 0 {
             return true;
         }
-        if z == 0 {
-            let k = y as usize * TILES_PER_SIDE + x as usize;
-            if self.terrain[k / 64] >> (k % 64) & 1 != 0 {
-                return true;
-            }
-        }
-        self.solid.get(&(x as u16, y as u16)).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z))
+        self.solid.get(&at).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z))
     }
 
     /// 空無一物的平地（測試用）。
@@ -173,10 +163,7 @@ impl Collision {
 
     /// `(x, y)` 是不是水面地形。
     pub fn is_water(&self, x: i32, y: i32) -> bool {
-        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
-            return false;
-        }
-        let k = y as usize * TILES_PER_SIDE + x as usize;
+        let (k, _) = cell(x, y);
         self.water[k / 64] >> (k % 64) & 1 != 0
     }
 
@@ -187,10 +174,7 @@ impl Collision {
         let mut supported = z == 0;
         for y in ty - ys.max(1) + 1..=ty {
             for x in tx - xs.max(1) + 1..=tx {
-                if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
-                    return false;
-                }
-                let k = y as usize * TILES_PER_SIDE + x as usize;
+                let (k, _) = cell(x, y);
                 if z == 0 && (self.terrain[k / 64] & !self.water[k / 64]) >> (k % 64) & 1 != 0 {
                     return false;
                 }
@@ -205,18 +189,12 @@ impl Collision {
     }
 
     fn intervals(&self, x: i32, y: i32) -> &[(i32, i32)] {
-        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
-            return &[];
-        }
-        self.solid.get(&(x as u16, y as u16)).map_or(&[], |v| v.as_slice())
+        self.solid.get(&cell(x, y).1).map_or(&[], |v| v.as_slice())
     }
 
     /// 站在 `(x, y)`、目前高度 `lift` 的角色（身高 `height`）走上這格後的新高度；擋住回傳 `None`。
     /// 照 Exult 的 `Chunk_cache::is_blocked`：可以往上踏 1 階（樓梯、平台）、往下掉最多 1 階。
     pub fn lift_at(&self, x: i32, y: i32, lift: i32, height: i32) -> Option<i32> {
-        if x < 0 || y < 0 || x >= TILES_PER_SIDE as i32 || y >= TILES_PER_SIDE as i32 {
-            return None;
-        }
         let iv = self.intervals(x, y);
         let blocked_at = |l: i32| iv.iter().any(|&(a, b)| a <= l && l < b);
         // 高度 >= l 的最低被擋位置。
@@ -252,7 +230,7 @@ impl Collision {
             }
         }
         if nl == 0 {
-            let k = y as usize * TILES_PER_SIDE + x as usize;
+            let (k, _) = cell(x, y);
             if self.terrain[k / 64] >> (k % 64) & 1 != 0 {
                 return None;
             }
@@ -281,7 +259,7 @@ impl Collision {
 
     /// 同 [`Self::find_path`]，但不走 `avoid` 裡的格子（終點除外）。
     pub fn find_path_avoiding(&self, from: (u16, u16), to: (u16, u16), z: i32, budget: usize, avoid: &HashSet<(u16, u16)>) -> Option<Vec<(u16, u16)>> {
-        self.search(from, to, z, z, budget, &|x, y| x >= 0 && y >= 0 && avoid.contains(&(x as u16, y as u16)))
+        self.search(from, to, z, z, budget, &|x, y| avoid.contains(&(x as u16, y as u16)))
     }
 
     fn search(&self, from: (u16, u16), to: (u16, u16), z: i32, goal_z: i32, budget: usize, avoid: &dyn Fn(i32, i32) -> bool) -> Option<Vec<(u16, u16)>> {
@@ -294,9 +272,10 @@ impl Collision {
         if from == to && z.div_euclid(5) == floor {
             return Some(Vec::new());
         }
-        let h = |p: (i32, i32, i32)| STEP * (p.0 - to.0 as i32).abs().max((p.1 - to.1 as i32).abs());
+        // 搜尋時用不折返的座標（終點取離起點最近的那一個），輸出路徑時才折回來。
         let start = (from.0 as i32, from.1 as i32, z);
-        let goal = (to.0 as i32, to.1 as i32);
+        let goal = (start.0 + delta(start.0, to.0.into()), start.1 + delta(start.1, to.1.into()));
+        let h = |p: (i32, i32, i32)| STEP * (p.0 - goal.0).abs().max((p.1 - goal.1).abs());
         let mut open = BinaryHeap::new();
         let mut g: HashMap<(i32, i32, i32), i32> = HashMap::new();
         let mut came: HashMap<(i32, i32, i32), (i32, i32, i32)> = HashMap::new();
@@ -305,13 +284,13 @@ impl Collision {
         let mut expanded = 0;
         while let Some(Reverse((_, cost, cur))) = open.pop() {
             if (cur.0, cur.1) == goal && cur.2.div_euclid(5) == floor {
-                let mut path = vec![(cur.0 as u16, cur.1 as u16)];
+                let mut path = vec![(wrap(cur.0), wrap(cur.1))];
                 let mut c = cur;
                 while let Some(&p) = came.get(&c) {
                     if p == start {
                         break;
                     }
-                    path.push((p.0 as u16, p.1 as u16));
+                    path.push((wrap(p.0), wrap(p.1)));
                     c = p;
                 }
                 path.reverse();
@@ -326,13 +305,14 @@ impl Collision {
             }
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
                 let (x, y) = (cur.0 + dx, cur.1 + dy);
-                if (x, y) != goal && avoid(x, y) {
+                let shunned = |x: i32, y: i32| avoid(wrap(x).into(), wrap(y).into());
+                if (x, y) != goal && shunned(x, y) {
                     continue;
                 }
                 // 終點被擋著（椅子、床）時維持原高度踏上去。
                 let Some(lift) = self.lift_at(x, y, cur.2, NPC_HEIGHT).or(((x, y) == goal).then_some(cur.2)) else { continue };
                 // 斜走時兩側也要能過（走路時會檢查，避開的格子同樣不能擦過）。
-                let side = |x: i32, y: i32| !avoid(x, y) && self.lift_at(x, y, cur.2, NPC_HEIGHT).is_some();
+                let side = |x: i32, y: i32| !shunned(x, y) && self.lift_at(x, y, cur.2, NPC_HEIGHT).is_some();
                 if dx != 0 && dy != 0 && !(side(cur.0 + dx, cur.1) && side(cur.0, cur.1 + dy)) {
                     continue;
                 }
@@ -436,5 +416,21 @@ mod straight_path_tests {
         let slant = col.find_path((100, 100), (106, 88), 0, 20_000).unwrap_or_default();
         assert_eq!(slant.len(), 12);
         assert!(slant.windows(2).all(|w| w[1].0 >= w[0].0), "{slant:?}");
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    #[test]
+    fn paths_and_sight_cross_the_seam() {
+        let mut col = Collision::empty();
+        assert_eq!(col.find_path((3070, 100), (2, 100), 0, 100), Some(vec![(3071, 100), (0, 100), (1, 100), (2, 100)]));
+        assert_eq!(col.find_path((100, 3071), (100, 1), 0, 100).map(|p| p.len()), Some(2));
+        assert!(col.clear_line((3070, 100), (2, 100), 0, &|_, _| false));
+        col.add_solid(3071, 100, 0, 10);
+        assert_eq!(col.lift_at(-1, 100, 0, 3), col.lift_at(3071, 100, 0, 3));
+        assert!(col.blocked(-1, 100, 0) && !col.clear_line((3070, 100), (2, 100), 0, &|_, _| false));
     }
 }

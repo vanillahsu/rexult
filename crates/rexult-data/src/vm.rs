@@ -20,6 +20,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 /// usecode 值。`Undef` 是「未初始化」，多數情況下視為整數 0。
+/// usecode 座標版的跨接縫差值與距離（[`crate::map::delta`]）。
+fn delta(from: i64, to: i64) -> i64 {
+    i64::from(crate::map::delta(from as i32, to as i32))
+}
+
+fn cheb(a: (i64, i64, i64), b: (i64, i64, i64)) -> i64 {
+    delta(b.0, a.0).abs().max(delta(b.1, a.1).abs())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Undef,
@@ -1202,7 +1211,7 @@ impl Vm {
         // 站在那裡的 NPC 也擋。
         let occupied = self.npcs.iter().any(|n| {
             let (nx, ny, nz) = (n.pos.0 as i32, n.pos.1 as i32, n.pos.2 as i32);
-            nx <= at.0 && nx > at.0 - size.0.max(1) && ny <= at.1 && ny > at.1 - size.1.max(1) && (nz - at.2).abs() < 3
+            (0..size.0.max(1)).contains(&crate::map::delta(nx, at.0)) && (0..size.1.max(1)).contains(&crate::map::delta(ny, at.1)) && (nz - at.2).abs() < 3
         });
         !occupied && f.col.fits(size, at)
     }
@@ -1299,7 +1308,7 @@ impl Vm {
         let (Some(f), Some(avatar), [x, y, ..]) = (&self.facts, self.npcs.first(), a.as_slice()) else { return false };
         let clamp = |v: i64| v.clamp(0, 3071) as u16;
         let (from, to) = ((clamp(avatar.pos.0), clamp(avatar.pos.1)), (clamp(x.int()), clamp(y.int())));
-        from.0.abs_diff(to.0).max(from.1.abs_diff(to.1)) <= 1 || f.col.find_path(from, to, avatar.pos.2 as i32, 20_000).is_some()
+        crate::map::dist(from, to) <= 1 || f.col.find_path(from, to, avatar.pos.2 as i32, 20_000).is_some()
     }
 
     /// 船本身，或物件／NPC 所在的那艘（Exult `Get_barge`）。
@@ -1414,7 +1423,7 @@ impl Vm {
         let Some(n) = self.npc_of(who).filter(|&n| n != 0 && !self.dead(n)) else { return false };
         let Some(avatar) = self.npcs.first().map(|a| a.pos) else { return false };
         let at = self.npcs[n].pos;
-        if (at.0 - avatar.0).abs().max((at.1 - avatar.1).abs()) >= 10 {
+        if cheb(at, avatar) >= 10 {
             self.events.push(Event::PathRun { npc: n, to: avatar, run: None, always: false });
         }
         true
@@ -1457,7 +1466,7 @@ impl Vm {
         let (Some(offsets), Value::Array(a)) = (usize::try_from(state).ok().and_then(|s| OFFSETS.get(s)), at) else { return };
         let [x, y, z, ..] = a.as_slice() else { return };
         let (x, y, z) = (x.int(), y.int(), z.int());
-        let near = |p: (i64, i64, i64), c: (i64, i64)| (p.0 - c.0).abs().max((p.1 - c.1).abs()) <= 24;
+        let near = |p: (i64, i64, i64), c: (i64, i64)| cheb(p, (c.0, c.1, 0)) <= 24;
         let Some(center) = self.objs.iter().find(|o| o.shape == 765 && !o.removed && near(o.pos, (x, y))).map(|o| (o.pos.0, o.pos.1)) else { return };
         for o in &mut self.objs {
             if o.shape == 988 && o.frame <= 7 && near(o.pos, center) {
@@ -2425,7 +2434,7 @@ impl Vm {
     fn apart(&self, v: &Value) -> Option<(i64, i64)> {
         let (x, y, _) = self.pos_of(v)?;
         let (ax, ay, _) = self.pos_of(&Value::Int(-356))?;
-        Some(((x - ax).abs(), (y - ay).abs()))
+        Some((delta(ax, x).abs(), delta(ay, y).abs()))
     }
 
     fn obj_of(&self, v: &Value) -> Option<usize> {
@@ -2450,7 +2459,7 @@ impl Vm {
 
     /// 在 `center` 附近 `dist` 格內找 `shape`（-359 = 任何）的世界物件與 NPC，由近到遠。
     fn find_near(&self, center: (i64, i64, i64), shape: i64, dist: i64, include_npcs: bool, include_eggs: bool) -> Vec<Value> {
-        let cheb = |p: (i64, i64, i64)| (p.0 - center.0).abs().max((p.1 - center.1).abs());
+        let cheb = |p: (i64, i64, i64)| cheb(p, center);
         let mut found: Vec<(i64, Value)> = Vec::new();
         for (i, o) in self.objs.iter().enumerate() {
             if o.removed || (o.created && !o.placed) || (shape >= 0 && o.shape as i64 != shape) {
@@ -2487,7 +2496,7 @@ impl Vm {
     fn path_run(&mut self, npc: usize, to: (i64, i64, i64), func: i64, item: &Value, event: i64, always: bool) -> Value {
         // Exult 的權宜：蛇島鐵娘子（0x60a）就在旁邊時不必走，否則會一直重來。
         let at = self.npcs.get(npc).map_or((0, 0, 0), |n| n.pos);
-        if self.game == GameKind::SerpentIsle && func == 0x60a && (at.0 - to.0).abs().max((at.1 - to.1).abs()) <= 1 {
+        if self.game == GameKind::SerpentIsle && func == 0x60a && cheb(at, to) <= 1 {
             return Value::Int(1);
         }
         let run = self.script_target(item).map(|t| (func.clamp(0, 0xffff) as u16, t, event));
@@ -2759,7 +2768,7 @@ impl Vm {
             "find_direction" | "direction_from" => match (self.pos_of(&p(0)), self.pos_of(&p(1))) {
                 (Some(a), Some(b)) => {
                     // 0 北、1 東北、2 東、3 東南、4 南、5 西南、6 西、7 西北。
-                    let (dx, dy) = ((b.0 - a.0) as f64, (a.1 - b.1) as f64);
+                    let (dx, dy) = (delta(a.0, b.0) as f64, delta(b.1, a.1) as f64);
                     let ang = dy.atan2(dx).to_degrees(); // 東 = 0°，北 = 90°
                     let oct = (((90.0 - ang) / 45.0).round() as i64).rem_euclid(8);
                     Value::Int(oct)
@@ -2767,7 +2776,7 @@ impl Vm {
                 _ => Value::Int(0),
             },
             "get_distance" => match (self.pos_of(&p(0)), self.pos_of(&p(1))) {
-                (Some(a), Some(b)) => Value::Int((a.0 - b.0).abs().max((a.1 - b.1).abs())),
+                (Some(a), Some(b)) => Value::Int(cheb(a, b)),
                 _ => Value::Int(0),
             },
             "move_object" => {

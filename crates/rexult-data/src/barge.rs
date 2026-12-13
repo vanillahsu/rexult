@@ -33,7 +33,7 @@ impl Barge {
 
     pub fn contains(&self, x: i32, y: i32) -> bool {
         let (x0, y0, x1, y1) = self.footprint();
-        (x0..=x1).contains(&x) && (y0..=y1).contains(&y)
+        (x0..=x1).contains(&crate::map::unwrap_near(x, (x0 + x1) / 2)) && (y0..=y1).contains(&crate::map::unwrap_near(y, (y0 + y1) / 2))
     }
 
     fn center(&self) -> (i32, i32) {
@@ -92,11 +92,12 @@ impl WorldMap {
         let Some(b) = self.barges.get(i) else { return Vec::new() };
         let (x0, y0, x1, y1) = b.footprint();
         let lift = b.pos.2 as i32;
-        let chunk = |v: i32| (v / 16).clamp(0, CHUNKS_PER_SIDE as i32 - 1) as usize;
+        let side = CHUNKS_PER_SIDE as i32;
+        let chunk = |v: i32| v.div_euclid(16);
         let mut out = Vec::new();
         for cy in chunk(y0)..=chunk(y1) {
             for cx in chunk(x0)..=chunk(x1) {
-                let c = cy * CHUNKS_PER_SIDE + cx;
+                let c = (cy.rem_euclid(side) * side + cx.rem_euclid(side)) as usize;
                 for (k, o) in self.objects[c].iter().enumerate() {
                     let info = infos.get(o.shape);
                     let z = o.tz as i32;
@@ -145,7 +146,7 @@ impl WorldMap {
         let mut picked = self.members(i, infos);
         // 由後往前拿，序號才不會跑掉。
         picked.sort_unstable_by(|a, b| b.cmp(a));
-        let clamp = |v: i32| v.clamp(0, 3071) as u16;
+        let clamp = crate::map::wrap;
         let mut carried = Vec::new();
         let mut spellbooks = Vec::new();
         for (c, k) in picked {
@@ -208,9 +209,6 @@ impl WorldMap {
         let (cx, cy) = b.center();
         let boat = lift == 0 && col.is_water(cx, cy);
         let (x0, y0, x1, y1) = to.footprint();
-        if x0 < 0 || y0 < 0 || x1 > 3071 || y1 > 3071 {
-            return false;
-        }
         (y0..=y1).all(|y| {
             (x0..=x1).all(|x| {
                 if b.contains(x, y) {
@@ -229,7 +227,7 @@ impl WorldMap {
     /// 往 `(dx, dy)` 走一格；被擋住回 `None`。
     pub fn step_barge(&mut self, i: usize, (dx, dy): (i32, i32), col: &Collision, infos: &ShapeInfos) -> Option<Moved> {
         let b = *self.barges.get(i)?;
-        let to = Barge { pos: ((b.pos.0 as i32 + dx).clamp(0, 3071) as u16, (b.pos.1 as i32 + dy).clamp(0, 3071) as u16, b.pos.2), ..b };
+        let to = Barge { pos: (crate::map::wrap(b.pos.0 as i32 + dx), crate::map::wrap(b.pos.1 as i32 + dy), b.pos.2), ..b };
         if !self.barge_fits(i, &to, col) {
             return None;
         }
@@ -250,7 +248,7 @@ impl WorldMap {
         }
         let (cx, cy) = b.center();
         let place = move |x: i32, y: i32, z: i32, (w, h): (i32, i32)| {
-            let (rx, ry) = (x - cx, cy - y);
+            let (rx, ry) = (crate::map::delta(cx, x), crate::map::delta(y, cy));
             // 熱點在右下角：轉完後要換成原本另一個角。
             match quads {
                 1 => (cx + ry + h, cy + rx, z),
@@ -260,7 +258,7 @@ impl WorldMap {
         };
         let (x, y, _) = place(b.pos.0 as i32, b.pos.1 as i32, 0, (b.xtiles as i32, b.ytiles as i32));
         let (xtiles, ytiles) = if quads % 2 == 1 { (b.ytiles, b.xtiles) } else { (b.xtiles, b.ytiles) };
-        let to = Barge { pos: (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16, b.pos.2), xtiles, ytiles, ..b };
+        let to = Barge { pos: (crate::map::wrap(x), crate::map::wrap(y), b.pos.2), xtiles, ytiles, ..b };
         if quads != 2 && !self.barge_fits(i, &to, col) {
             return None;
         }
@@ -296,5 +294,22 @@ mod tests {
         assert_eq!(barge_at(&list, (15, 17, 0)), Some(0));
         assert_eq!(barge_at(&list, (20, 20, 6)), Some(1));
         assert_eq!(barge_at(&list, (14, 17, 0)), None);
+    }
+
+    /// 黑門地圖四周是海：船和飛毯開出去要從對面回來。
+    #[test]
+    fn a_barge_sails_across_the_seam() {
+        let cargo = FixedObject { kind: ObjKind::Loose, tx: 3070, ty: 100, tz: 1, shape: 500, frame: 0, quality: 0, temporary: false };
+        let mut map = WorldMap { objects: vec![Vec::new(); CHUNKS_PER_SIDE * CHUNKS_PER_SIDE], ..WorldMap::default() };
+        map.barges.push(Barge { pos: (3070, 100, 0), xtiles: 4, ytiles: 4, dir: 1, moving: true });
+        map.objects[chunk_of(&cargo)].push(cargo);
+        let (col, infos) = (Collision::empty(), ShapeInfos::default());
+        for _ in 0..4 {
+            assert!(map.step_barge(0, (1, 0), &col, &infos).is_some());
+        }
+        assert_eq!(map.barges[0].pos, (2, 100, 0));
+        let moved = FixedObject { tx: 2, ..cargo };
+        assert!(map.objects[chunk_of(&moved)].iter().any(|o| (o.tx, o.ty, o.tz, o.shape) == (2, 100, 1, 500)));
+        assert!(map.barges[0].contains(3071, 100) && map.barges[0].contains(1, 100) && !map.barges[0].contains(5, 100));
     }
 }

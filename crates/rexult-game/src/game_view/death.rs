@@ -243,9 +243,9 @@ impl GameView {
             let Ok(l) = &mut self.data else { continue };
             let Some(at) = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32)) else { continue };
             // 傳送到遠處：原地的怪物跟著區塊丟掉（Exult 的暫時物件），新地點的蛋啟動。
-            if (at.0 - from.0).abs().max((at.1 - from.1).abs()) > 48 {
+            if rexult_data::map::delta(from.0, at.0).abs().max(rexult_data::map::delta(from.1, at.1).abs()) > 48 {
                 for n in l.map.npcs.iter_mut().skip(l.base_npcs) {
-                    if (n.cur.0 as i32 - at.0).abs().max((n.cur.1 as i32 - at.1).abs()) > 48 {
+                    if rexult_data::map::delta(at.0, n.cur.0.into()).abs().max(rexult_data::map::delta(at.1, n.cur.1.into()).abs()) > 48 {
                         n.unused = true;
                     }
                 }

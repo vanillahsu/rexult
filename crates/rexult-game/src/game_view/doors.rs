@@ -27,7 +27,7 @@ const WATCHED: i32 = 24;
 const NEAR: i32 = 3;
 
 fn distance(doorway: &[(u16, u16)], at: (u16, u16)) -> i32 {
-    doorway.iter().map(|t| (t.0 as i32 - at.0 as i32).abs().max((t.1 as i32 - at.1 as i32).abs())).min().unwrap_or(i32::MAX)
+    doorway.iter().map(|t| rexult_data::map::dist(*t, at)).min().unwrap_or(i32::MAX)
 }
 
 /// `at` 在門洞的哪一側：橫的門看南北、直的門看東西。
@@ -35,9 +35,9 @@ fn side_of(doorway: &[(u16, u16)], at: (u16, u16)) -> i32 {
     let Some(&(x, y)) = doorway.first() else { return 0 };
     let horizontal = doorway.iter().all(|t| t.1 == y);
     if horizontal {
-        (at.1 as i32 - y as i32).signum()
+        rexult_data::map::delta(y.into(), at.1.into()).signum()
     } else {
-        (at.0 as i32 - x as i32).signum()
+        rexult_data::map::delta(x.into(), at.0.into()).signum()
     }
 }
 
@@ -45,7 +45,7 @@ impl GameView {
     /// 走這一步（`(dx, dy)`）時擋路的若是沒上鎖的關著的門，打開它。
     pub(super) fn open_door_ahead(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) -> bool {
         let Some((ax, ay)) = self.avatar() else { return false };
-        let at = |x: i32, y: i32| ((ax as i32 + x).max(0) as u16, (ay as i32 + y).max(0) as u16);
+        let at = |x: i32, y: i32| (rexult_data::map::wrap(ax as i32 + x), rexult_data::map::wrap(ay as i32 + y));
         let need = [at(dx, dy), at(dx, 0), at(0, dy)];
         let Ok(l) = &self.data else { return false };
         let z = l.map.npcs.first().map_or(0, |a| a.tz);
@@ -66,7 +66,7 @@ impl GameView {
         let Some(at) = self.avatar() else { return };
         let Ok(l) = &self.data else { return };
         let found = l.map.npcs.iter().enumerate().skip(1).find_map(|(n, npc)| {
-            let far = (npc.cur.0 as i32 - at.0 as i32).abs().max((npc.cur.1 as i32 - at.1 as i32).abs()) > WATCHED;
+            let far = rexult_data::map::dist(npc.cur, at) > WATCHED;
             if far || npc.unused || npc.follow || npc.path_goal.is_none_or(|g| g == npc.cur) {
                 return None;
             }

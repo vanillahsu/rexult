@@ -40,12 +40,12 @@ struct Party<'a> {
 }
 
 fn distance(a: Spot, b: Spot) -> i32 {
-    (a.0 - b.0).abs().max((a.1 - b.1).abs())
+    crate::map::delta(a.0, b.0).abs().max(crate::map::delta(a.1, b.1).abs())
 }
 
 /// `from` 往 `to` 的方向（0–7）。
 fn direction(from: Spot, to: Spot) -> usize {
-    let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
+    let (dx, dy) = (crate::map::delta(from.0, to.0) as f32, crate::map::delta(from.1, to.1) as f32);
     // 0 = 北，順時針；每 45 度一格。
     let angle = dx.atan2(-dy).to_degrees();
     ((angle / 45.0).round() as i32).rem_euclid(8) as usize
@@ -53,7 +53,7 @@ fn direction(from: Spot, to: Spot) -> usize {
 
 impl Party<'_> {
     fn member_at(&self, x: i32, y: i32, skip: usize) -> Option<usize> {
-        self.spots.iter().enumerate().find(|&(i, s)| i != skip && s.0 == x && s.1 == y).map(|(i, _)| i)
+        self.spots.iter().enumerate().find(|&(i, s)| i != skip && crate::map::delta(s.0, x) == 0 && crate::map::delta(s.1, y) == 0).map(|(i, _)| i)
     }
 
     /// 走到 `(x, y)` 後的高度；有人或地形擋住就是 `None`。
@@ -87,6 +87,8 @@ impl Party<'_> {
     }
 
     fn shift(&mut self, member: usize, to: Spot) {
+        // 算位置時可能走出地圖邊緣，存起來的要折回。
+        let to = (i32::from(crate::map::wrap(to.0)), i32::from(crate::map::wrap(to.1)), to.2);
         let from = self.spots[member];
         self.spots[member] = to;
         self.moved.push(Moved { member, from, to });
@@ -95,8 +97,9 @@ impl Party<'_> {
     /// 走一步到 `dest` 方向；回傳實際走的方向（沒動就是 `dir`）。
     fn step(&mut self, me: usize, leader: Spot, dir: usize, dest: (i32, i32)) -> usize {
         let pos = self.spots[me];
-        let (x, y) = (pos.0 + (dest.0 - pos.0).clamp(-1, 1), pos.1 + (dest.1 - pos.1).clamp(-1, 1));
-        if (x, y) == (pos.0, pos.1) {
+        let toward = (crate::map::delta(pos.0, dest.0).clamp(-1, 1), crate::map::delta(pos.1, dest.1).clamp(-1, 1));
+        let (x, y) = (i32::from(crate::map::wrap(pos.0 + toward.0)), i32::from(crate::map::wrap(pos.1 + toward.1)));
+        if toward == (0, 0) {
             return dir;
         }
         let straight = self.open(me, pos, x, y).map(|z| (x, y, z)).filter(|&to| {
@@ -120,7 +123,7 @@ impl Party<'_> {
                     None => continue,
                 },
             };
-            let (dx, dy, dz) = (to.0 - leader.0, to.1 - leader.1, to.2 - leader.2);
+            let (dx, dy, dz) = (crate::map::delta(leader.0, to.0), crate::map::delta(leader.1, to.1), to.2 - leader.2);
             cost += dz * dz + dx * dx + dy * dy;
             if dx * dx + dy * dy > 2 && !self.clear_to(to, leader) {
                 cost += 16;
@@ -179,6 +182,20 @@ mod tests {
             }
         }
         members.iter().map(|m| (m.0 - avatar.0, m.1 - avatar.1)).collect()
+    }
+
+    #[test]
+    fn the_party_follows_across_the_seam() {
+        let open = |_, _, z| Some(z);
+        let mut members = vec![(3071, 100, 0), (3070, 100, 0)];
+        let mut avatar = (0, 100, 0);
+        for _ in 0..6 {
+            avatar.0 += 1;
+            for m in follow(avatar, (1, 0), &members, &[avatar], &open) {
+                members[m.member] = m.to;
+            }
+        }
+        assert!(members.iter().all(|&m| (0..3072).contains(&m.0) && distance(m, avatar) <= 4), "{members:?}");
     }
 
     #[test]

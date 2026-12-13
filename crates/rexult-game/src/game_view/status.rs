@@ -199,7 +199,7 @@ impl GameView {
         let Some(n) = l.map.npcs.get(i) else { return };
         let at = n.cur;
         // 只在走到別格時判定：讀檔或解毒後站著不動不會再中，一下跳很遠的是傳送（Exult 不算踩到）。
-        let walked = self.trod.insert(num, at).is_some_and(|was| was != at && was.0.abs_diff(at.0).max(was.1.abs_diff(at.1)) <= 4);
+        let walked = self.trod.insert(num, at).is_some_and(|was| was != at && (rexult_data::map::dist(was, at) as u16) <= 4);
         if !walked || n.tz != 0 || !l.map.swamp(&l.infos, at) {
             return;
         }

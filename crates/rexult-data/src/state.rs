@@ -256,10 +256,8 @@ const WORK_RANGE: i32 = 24;
 
 /// `from` 周圍 [`WORK_RANGE`] 格內、符合 `wanted` 的物件位置，近的在前。
 pub(crate) fn nearby(objects: &[Vec<FixedObject>], from: (u16, u16), wanted: impl Fn(&FixedObject) -> bool) -> Vec<(u16, u16)> {
-    let cheb = |a: (u16, u16)| (a.0 as i32 - from.0 as i32).abs().max((a.1 as i32 - from.1 as i32).abs());
-    let chunks = |c: u16| (c as i32 - WORK_RANGE).max(0) / 16..=((c as i32 + WORK_RANGE) / 16).min(191);
-    let mut found: Vec<(u16, u16)> = chunks(from.1)
-        .flat_map(|cy| chunks(from.0).map(move |cx| (cy * 192 + cx) as usize))
+    let cheb = |a: (u16, u16)| crate::map::dist(a, from);
+    let mut found: Vec<(u16, u16)> = crate::map::chunks_near(from.0.into(), from.1.into(), WORK_RANGE)
         .filter_map(|i| objects.get(i))
         .flatten()
         .filter(|o| wanted(o) && cheb((o.tx, o.ty)) <= WORK_RANGE)
@@ -327,7 +325,7 @@ enum Struck {
 
 /// 從 `from` 看向 `to` 的面向（影格組：北 0、南 16、西 32、東 48）。
 pub(crate) fn facing_toward(from: (u16, u16), to: (u16, u16)) -> u8 {
-    let (dx, dy) = (to.0 as i32 - from.0 as i32, to.1 as i32 - from.1 as i32);
+    let (dx, dy) = (crate::map::delta(from.0.into(), to.0.into()), crate::map::delta(from.1.into(), to.1.into()));
     if dy.abs() >= dx.abs() {
         if dy < 0 {
             0
@@ -380,12 +378,12 @@ fn pace(n: &mut Npc, col: &crate::walk::Collision, closed: &std::collections::Ha
     for _ in 0..16 {
         let (nx, ny) = if horizontal { (x + forward, y) } else { (x, y + forward) };
         let Some(nz) = col.lift_at(nx, ny, z, 3) else { break };
-        if closed.contains(&(nx.max(0) as u16, ny.max(0) as u16)) {
+        if closed.contains(&(crate::map::wrap(nx), crate::map::wrap(ny))) {
             break;
         }
         z = nz;
         (x, y) = (nx, ny);
-        path.push((x as u16, y as u16));
+        path.push((crate::map::wrap(x), crate::map::wrap(y)));
     }
     let Some(&end) = path.last() else {
         // 這個方向走不了，下次換邊。
@@ -926,14 +924,14 @@ fn step_aside(cur: (u16, u16), toward: (u16, u16), occupied: &HashMap<(u16, u16)
             .filter(|&(dx, dy)| dx.abs().max(dy.abs()) == r)
             .filter_map(|(dx, dy)| {
                 let (x, y) = (cur.0 as i32 + dx, cur.1 as i32 + dy);
-                let tile = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+                let tile = (crate::map::wrap(x), crate::map::wrap(y));
                 if occupied.get(&tile).is_some_and(|&c| c > 0) {
                     return None;
                 }
                 Some((tile, lift(x, y)?))
             })
             .min_by_key(|&((x, y), _)| {
-                let (dx, dy) = ((x as i32 - toward.0 as i32).abs(), (y as i32 - toward.1 as i32).abs());
+                let (dx, dy) = (crate::map::delta(toward.0.into(), x.into()).abs(), crate::map::delta(toward.1.into(), y.into()).abs());
                 (dx.max(dy), dx + dy)
             })
     })
@@ -1047,7 +1045,9 @@ impl WorldMap {
                 let lft = 4 * tz as i32;
                 // 身體中心約在錨點（腳）上方、左方各半個 tile 多一點。
                 let (cx, cy) = (tx as i32 * 8 + 3 - lft, ty as i32 * 8 - 1 - lft);
-                let d = (px - cx).abs().max((py - cy).abs());
+                // 游標和人物可能在接縫兩邊：差值折回一圈之內。
+                let off = |a: i32, b: i32| (a - b + crate::map::SPAN * 4).rem_euclid(crate::map::SPAN * 8) - crate::map::SPAN * 4;
+                let d = off(px, cx).abs().max(off(py, cy).abs());
                 (d <= 9).then_some((d, n.num))
             })
             .min()
@@ -1063,7 +1063,7 @@ impl WorldMap {
             .filter(|n| !n.unused && n.shape != 0 && (n.num == 0 || n.flags & 1 == 0))
             .filter_map(|n| {
                 let (x, y, z) = n.display_pos();
-                if z >= lift_cutoff || (x as i32 - tx).abs() > 12 || (y as i32 - ty).abs() > 12 {
+                if z >= lift_cutoff || crate::map::delta(tx, x.into()).abs() > 12 || crate::map::delta(ty, y.into()).abs() > 12 {
                     return None;
                 }
                 let o = FixedObject { kind: ObjKind::Npc, tx: x, ty: y, tz: z, shape: n.shape, frame: n.frame, quality: 0, temporary: false };
@@ -1183,7 +1183,7 @@ impl WorldMap {
         let Some(n) = self.npcs.get_mut(i).filter(|n| n.num > 0 && !n.follow && !n.monster && !n.unused) else { return };
         let Some(kind) = n.kind_at(Some(slot)) else { return };
         let goal = n.position_at(Some(slot));
-        let near = |p: (u16, u16)| (p.0 as i32 - at.0 as i32).abs().max((p.1 as i32 - at.1 as i32).abs()) <= NEAR;
+        let near = |p: (u16, u16)| crate::map::dist(p, at) <= NEAR;
         n.held = false;
         n.roam = None;
         n.draw = None;
@@ -1382,7 +1382,7 @@ impl WorldMap {
                     *occupied.entry(next).or_default() += 1;
                 }
             }
-            let (dx, dy) = (n.cur.0 as i32 - from.0 as i32, n.cur.1 as i32 - from.1 as i32);
+            let (dx, dy) = (crate::map::delta(from.0.into(), n.cur.0.into()), crate::map::delta(from.1.into(), n.cur.1.into()));
             if dx != 0 || dy != 0 {
                 n.walk_frame(dx, dy, has_frame);
             } else if !n.led && (n.phase != 0 || (!arrived && n.path.is_empty())) {
@@ -1398,7 +1398,7 @@ impl WorldMap {
             for n in self.npcs.iter_mut().filter(|n| (n.follow || n.monster && n.alignment >= 2) && n.num > 0 && !n.unused && !n.scripted && !n.out_cold() && n.path_goal.is_none_or(|g| g == n.cur)) {
                 let z = n.tz as i32;
                 let Some((to, nz)) = step_aside(n.cur, avatar, &occupied, |x, y| col.lift_at(x, y, z, 3)) else { continue };
-                let (dx, dy) = (to.0 as i32 - n.cur.0 as i32, to.1 as i32 - n.cur.1 as i32);
+                let (dx, dy) = (crate::map::delta(n.cur.0.into(), to.0.into()), crate::map::delta(n.cur.1.into(), to.1.into()));
                 if let Some(c) = occupied.get_mut(&n.cur) {
                     *c = c.saturating_sub(1);
                 }
@@ -1433,7 +1433,7 @@ impl WorldMap {
         let mut wants = None;
         // 打完架的怪物：聖者走遠（超出戰鬥範圍）就回去做原本的事。
         for n in self.npcs.iter_mut().filter(|n| n.monster && n.action.is_none() && moves_about(n.schedule_type)) {
-            if n.cur.0.abs_diff(near.0).max(n.cur.1.abs_diff(near.1)) > crate::combat::RANGE as u16 {
+            if (crate::map::dist(n.cur, near) as u16) > crate::combat::RANGE as u16 {
                 n.action = Some(n.schedule_type);
                 n.roam = None;
             }
@@ -1459,14 +1459,14 @@ impl WorldMap {
                 n.roam = None;
                 continue;
             };
-            let gap = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
+            let gap = crate::map::dist(n.cur, near);
             // 跟隨的人被甩得太遠（傳送、飛走）就直接出現在聖者旁邊。
             if kind == 31 && gap > FOLLOW_LIMIT {
                 let z = near_z.unwrap_or(n.tz);
                 let spot = [(2, 0), (0, 2), (-2, 0), (0, -2), (2, 2), (-2, -2), (3, 0), (0, 3)].into_iter().find_map(|(dx, dy)| {
                     let (x, y) = (near.0 as i32 + dx, near.1 as i32 + dy);
                     let tz = col.lift_at(x, y, z as i32, 3)?;
-                    Some(((u16::try_from(x).ok()?, u16::try_from(y).ok()?), u8::try_from(tz).ok()?))
+                    Some(((crate::map::wrap(x), crate::map::wrap(y)), u8::try_from(tz).ok()?))
                 });
                 if let Some((to, tz)) = spot {
                     (n.cur, n.tz) = (to, tz);
@@ -1481,7 +1481,7 @@ impl WorldMap {
             // 34 = 走過來盤問的衛兵。
             if matches!(kind, 3 | 34) {
                 let z = near_z.unwrap_or(n.tz);
-                let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
+                let d = crate::map::dist(n.cur, near);
                 let roam = n.roam.get_or_insert(Roam {
                     center: n.cur,
                     home: n.path_goal.or(Some(n.cur)),
@@ -1522,7 +1522,7 @@ impl WorldMap {
             // 31 = 跟著聖者走（Exult `Follow_avatar_schedule`）。
             if matches!(kind, 9 | 20 | 31) {
                 // 還在趕往日程地點、聖者又沒近到要理會時，不要插手（插手會讓背景算好的路徑作廢）。
-                let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
+                let d = crate::map::dist(n.cur, near);
                 let transit = n.roam.is_none() && n.path_goal.is_some_and(|g| g != n.cur);
                 if kind != 31 && transit && d > if kind == 20 { 10 } else { 20 } {
                     continue;
@@ -1581,13 +1581,13 @@ impl WorldMap {
                     if rand(3) != 0 {
                         continue;
                     }
-                    let mut step = |v: u16| (v as i32 - 3 + rand(6) as i32).clamp(0, 3071);
+                    let mut step = |v: u16| i32::from(crate::map::wrap(v as i32 - 3 + rand(6) as i32));
                     let (x, y) = (step(n.cur.0), step(n.cur.1));
                     col.find_path(n.cur, (x as u16, y as u16), n.tz as i32, 500).filter(|p| walkable(col, n.tz, p))
                 } else {
                     roam.pause = 1;
                     // 往反方向躲，靠得越近躲得越遠；被擋住就試短一點或只沿一個軸。
-                    let (dx, dy) = (n.cur.0 as i32 - near.0 as i32, n.cur.1 as i32 - near.1 as i32);
+                    let (dx, dy) = (crate::map::delta(near.0.into(), n.cur.0.into()), crate::map::delta(near.1.into(), n.cur.1.into()));
                     let factor = match d {
                         0..2 => 9,
                         2..4 => 4,
@@ -1596,7 +1596,7 @@ impl WorldMap {
                     };
                     let (fx, fy) = (dx * factor, dy * factor);
                     [(fx, fy), (dx, dy), (fx, 0), (0, fy)].into_iter().filter(|&v| v != (0, 0)).find_map(|(ox, oy)| {
-                        let (x, y) = ((n.cur.0 as i32 + ox.clamp(-12, 12)).clamp(0, 3071), (n.cur.1 as i32 + oy.clamp(-12, 12)).clamp(0, 3071));
+                        let (x, y) = (i32::from(crate::map::wrap(n.cur.0 as i32 + ox.clamp(-12, 12))), i32::from(crate::map::wrap(n.cur.1 as i32 + oy.clamp(-12, 12))));
                         col.find_path(n.cur, (x as u16, y as u16), n.tz as i32, 1_000).filter(|p| open(p) && walkable(col, n.tz, p))
                     })
                 };
@@ -1632,7 +1632,7 @@ impl WorldMap {
                 continue;
             }
             let center = roam.center;
-            if (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs()) <= EARSHOT && proximity_odds(kind).is_some_and(|o| rand(o) + 1 == o) {
+            if crate::map::dist(n.cur, near) <= EARSHOT && proximity_odds(kind).is_some_and(|o| rand(o) + 1 == o) {
                 self.barkers.push(i);
                 // 講完停一陣子，免得一直重複（tick 為 0.2 秒）。
                 roam.pause = 30 + rand(20) as u8;
@@ -1670,7 +1670,7 @@ impl WorldMap {
                 roam.swinging = false;
             }
             if matches!(kind, 6 | 8) {
-                let cheb = |a: (u16, u16), b: (u16, u16)| (a.0 as i32 - b.0 as i32).abs().max((a.1 as i32 - b.1 as i32).abs());
+                let cheb = |a: (u16, u16), b: (u16, u16)| crate::map::dist(a, b);
                 if let Some(at) = roam.work {
                     if cheb(n.cur, at) <= 2 {
                         if roam.swinging {
@@ -1736,11 +1736,7 @@ impl WorldMap {
             };
             if kind == 25 {
                 // Exult `Kid_games_schedule`：挑 16 格內的另一個孩子追過去。
-                let others: Vec<(u16, u16)> = kids
-                    .iter()
-                    .filter(|&&(j, p, z)| j != i && z / 5 == n.tz / 5 && (2..16).contains(&(p.0 as i32 - n.cur.0 as i32).abs().max((p.1 as i32 - n.cur.1 as i32).abs())))
-                    .map(|&(_, p, _)| p)
-                    .collect();
+                let others: Vec<(u16, u16)> = kids.iter().filter(|&&(j, p, z)| j != i && z / 5 == n.tz / 5 && (2..16).contains(&crate::map::dist(p, n.cur))).map(|&(_, p, _)| p).collect();
                 let pick = (!others.is_empty()).then(|| rand(others.len() as u32) as usize).and_then(|k| others.get(k).copied());
                 if let Some(mut p) = pick.and_then(|to| col.find_path(n.cur, to, n.tz as i32, 2_000)).filter(|p| p.iter().all(|t| !closed.contains(t))) {
                     p.pop(); // 停在對方旁邊
@@ -1756,12 +1752,13 @@ impl WorldMap {
                 pace(n, col, closed, kind == 1);
                 continue;
             }
-            let mut spread = |from: u16, d: i32| (from as i32 - d + rand(2 * d as u32) as i32).clamp(0, 3071);
+            let mut spread = |from: u16, d: i32| from as i32 - d + rand(2 * d as u32) as i32;
             let (x, y) = match kind {
                 // 漫遊：從目前位置走一段（±32），離中心最多 128。
                 12 => {
-                    let x = spread(n.cur.0, 32).clamp(center.0 as i32 - 128, center.0 as i32 + 128);
-                    let y = spread(n.cur.1, 32).clamp(center.1 as i32 - 128, center.1 as i32 + 128);
+                    let (cx, cy) = (crate::map::unwrap_near(center.0.into(), n.cur.0.into()), crate::map::unwrap_near(center.1.into(), n.cur.1.into()));
+                    let x = spread(n.cur.0, 32).clamp(cx - 128, cx + 128);
+                    let y = spread(n.cur.1, 32).clamp(cy - 128, cy + 128);
                     (x, y)
                 }
                 _ => {
@@ -1777,7 +1774,7 @@ impl WorldMap {
                     (spread(center.0, d), spread(center.1, d))
                 }
             };
-            let to = (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16);
+            let to = (crate::map::wrap(x), crate::map::wrap(y));
             if col.lift_at(x, y, n.tz as i32, 3).is_none() {
                 continue;
             }
@@ -1792,7 +1789,7 @@ impl WorldMap {
                 7 => 7,
                 _ => 16,
             };
-            let inside = |&(px, py): &(u16, u16)| !closed.contains(&(px, py)) && (px as i32 - center.0 as i32).abs().max((py as i32 - center.1 as i32).abs()) <= limit;
+            let inside = |&(px, py): &(u16, u16)| !closed.contains(&(px, py)) && crate::map::dist((px, py), center) <= limit;
             if let Some(mut p) = col.find_path(n.cur, to, n.tz as i32, 2_000).filter(|p| p.iter().all(inside) && walkable(col, n.tz, p)) {
                 p.reverse();
                 n.path = p;
@@ -1882,16 +1879,16 @@ impl WorldMap {
             }
             let (cx0, cy0) = (n.cur.0 as i32 / 16, n.cur.1 as i32 / 16);
             let mut best: Option<(i32, FixedObject)> = None;
-            for cy in (cy0 - 2).max(0)..=(cy0 + 2).min(CHUNKS_PER_SIDE as i32 - 1) {
-                for cx in (cx0 - 2).max(0)..=(cx0 + 2).min(CHUNKS_PER_SIDE as i32 - 1) {
-                    for o in &self.objects[cy as usize * CHUNKS_PER_SIDE + cx as usize] {
+            {
+                for ci in crate::map::chunks_near(cx0 * 16 + 8, cy0 * 16 + 8, 32) {
+                    for o in &self.objects[ci] {
                         if o.kind == ObjKind::Npc || !self.bed_shapes.contains(&o.shape) || taken.contains(&(o.tx, o.ty)) {
                             continue;
                         }
                         if (o.tz as i32 / 5) != (n.tz as i32 / 5) {
                             continue; // 只找同一樓層的床
                         }
-                        let d = (o.tx as i32 - n.cur.0 as i32).abs().max((o.ty as i32 - n.cur.1 as i32).abs());
+                        let d = crate::map::dist((o.tx, o.ty), n.cur);
                         if d <= 24 && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                             best = Some((d, *o));
                         }
@@ -1942,15 +1939,15 @@ impl WorldMap {
             }
             let (cx0, cy0) = (n.cur.0 as i32 / 16, n.cur.1 as i32 / 16);
             let mut best: Option<(i32, (u16, u16, u8), u8)> = None;
-            for cy in (cy0 - 1).max(0)..=(cy0 + 1).min(CHUNKS_PER_SIDE as i32 - 1) {
-                for cx in (cx0 - 1).max(0)..=(cx0 + 1).min(CHUNKS_PER_SIDE as i32 - 1) {
-                    for o in &self.objects[cy as usize * CHUNKS_PER_SIDE + cx as usize] {
+            {
+                for ci in crate::map::chunks_near(cx0 * 16 + 8, cy0 * 16 + 8, 16) {
+                    for o in &self.objects[ci] {
                         if o.kind == ObjKind::Npc || !CHAIRS.contains(&o.shape) || (o.tz as i32 / 5) != (n.tz as i32 / 5) {
                             continue;
                         }
                         let dir = (o.frame % 4) as usize;
                         let seat = (o.tx, o.ty);
-                        let d = (seat.0 as i32 - n.cur.0 as i32).abs().max((seat.1 as i32 - n.cur.1 as i32).abs());
+                        let d = crate::map::dist(seat, n.cur);
                         if d <= 12 && !taken.contains(&seat) && best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
                             best = Some((d, (seat.0, seat.1, o.tz + 1), FACING[dir]));
                         }
@@ -2013,10 +2010,7 @@ impl WorldMap {
         let mut v = Vec::new();
         for dy in 0..ys.max(1) {
             for dx in 0..xs.max(1) {
-                let (x, y) = (o.tx as i32 - dx, o.ty as i32 - dy);
-                if x >= 0 && y >= 0 {
-                    v.push((x as u16, y as u16));
-                }
+                v.push((crate::map::wrap(o.tx as i32 - dx), crate::map::wrap(o.ty as i32 - dy)));
             }
         }
         v
@@ -2075,11 +2069,8 @@ impl WorldMap {
     /// 以 (chunk 索引, 物件索引) 找出附近（Chebyshev 距離 <= `r`）的門。
     pub fn doors_near(&self, infos: &crate::map::ShapeInfos, x: u16, y: u16, r: i32) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
-        let (cx0, cx1) = (((x as i32 - r - 8) / 16).max(0), ((x as i32 + r + 8) / 16).min(191));
-        let (cy0, cy1) = (((y as i32 - r - 8) / 16).max(0), ((y as i32 + r + 8) / 16).min(191));
-        for cy in cy0..=cy1 {
-            for cx in cx0..=cx1 {
-                let ci = cy as usize * 192 + cx as usize;
+        {
+            for ci in crate::map::chunks_near(x.into(), y.into(), r + 8) {
                 for (i, o) in self.objects[ci].iter().enumerate() {
                     if o.kind != crate::map::ObjKind::Npc && infos.get(o.shape).door {
                         out.push((ci, i));
@@ -2208,9 +2199,8 @@ impl WorldMap {
         let mut events = Vec::new();
         for i in 0..self.eggs.len() {
             let g = &self.eggs[i];
-            let (x0, y0, x1, y1) = g.area;
             // 離開範圍的蛋，若會自動重設就重新武裝。
-            let inside = to.0 >= x0 && to.0 <= x1 && to.1 >= y0 && to.1 <= y1;
+            let inside = g.contains(to.0, to.1);
             if g.hatched && g.auto_reset && !inside {
                 self.eggs[i].hatched = false;
                 continue;
@@ -2234,8 +2224,7 @@ impl WorldMap {
         let mut events = Vec::new();
         for i in 0..self.eggs.len() {
             let Some(g) = self.eggs.get(i) else { continue };
-            let (x0, y0, x1, y1) = g.area;
-            let under = g.criteria == CRITERIA_SOMETHING_ON && (z - g.tz as i32) / 4 == 0 && (x0..=x1).contains(&x) && (y0..=y1).contains(&y);
+            let under = g.criteria == CRITERIA_SOMETHING_ON && (z - g.tz as i32) / 4 == 0 && g.contains(x, y);
             let spent = g.hatched && !g.auto_reset;
             let asleep = g.nocturnal && (5..21).contains(&hour);
             if under && !spent && !asleep && (g.prob >= 100 || roll() <= g.prob) {
@@ -2287,7 +2276,11 @@ impl WorldMap {
                 let wired: Vec<usize> = (0..self.eggs.len())
                     .filter(|&j| {
                         let e = &self.eggs[j];
-                        j != i && matches!(e.shape, 200 | 275) && e.criteria == CRITERIA_EXTERNAL && e.tx.abs_diff(x) <= dist && e.ty.abs_diff(y) <= dist
+                        j != i
+                            && matches!(e.shape, 200 | 275)
+                            && e.criteria == CRITERIA_EXTERNAL
+                            && crate::map::delta(x.into(), e.tx.into()).unsigned_abs() <= u32::from(dist)
+                            && crate::map::delta(y.into(), e.ty.into()).unsigned_abs() <= u32::from(dist)
                     })
                     .collect();
                 for j in wired {

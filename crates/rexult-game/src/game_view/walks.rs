@@ -31,7 +31,7 @@ const RETRIES: u8 = 3;
 
 /// 走到了沒：`Some(true)` 到達、`Some(false)` 走不到、`None` 還在路上。
 fn outcome(cur: (u16, u16), goal: (u16, u16), moving: bool, ticks: u32) -> Option<bool> {
-    let near = (cur.0 as i32 - goal.0 as i32).abs().max((cur.1 as i32 - goal.1 as i32).abs()) <= 1;
+    let near = rexult_data::map::dist(cur, goal) <= 1;
     if cur == goal || (near && !moving) {
         Some(true)
     } else if !moving || ticks > GIVE_UP {
@@ -44,7 +44,7 @@ fn outcome(cur: (u16, u16), goal: (u16, u16), moving: bool, ticks: u32) -> Optio
 /// 目的地本身，接著一圈一圈往外。
 fn spots(to: (u16, u16)) -> impl Iterator<Item = (u16, u16)> {
     (0..=SPOT).flat_map(move |r| {
-        (-r..=r).flat_map(move |dy| (-r..=r).filter(move |dx| (*dx).abs().max(dy.abs()) == r).map(move |dx| ((to.0 as i32 + dx).clamp(0, 3071) as u16, (to.1 as i32 + dy).clamp(0, 3071) as u16)))
+        (-r..=r).flat_map(move |dy| (-r..=r).filter(move |dx| (*dx).abs().max(dy.abs()) == r).map(move |dx| (rexult_data::map::wrap(to.0 as i32 + dx), rexult_data::map::wrap(to.1 as i32 + dy))))
     })
 }
 

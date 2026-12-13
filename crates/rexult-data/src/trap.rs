@@ -49,7 +49,7 @@ pub fn launch(egg: &Egg, npcs: &[Npc], col: &Collision, closed: &HashSet<(u16, u
             .enumerate()
             .filter(|&(i, n)| (i == 0 || n.follow) && target(n, z))
             .map(|(i, n)| (i, (n.cur.0 as i32, n.cur.1 as i32)))
-            .filter(|&(_, at)| col.clear_line(start, at, z, &|x, y| closed.contains(&(x as u16, y as u16))))
+            .filter(|&(_, at)| col.clear_line(start, at, z, &|x, y| closed.contains(&(crate::map::wrap(x), crate::map::wrap(y)))))
             .collect();
         if seen.is_empty() {
             return None;
@@ -66,13 +66,13 @@ fn target(n: &Npc, z: i32) -> bool {
 
 impl Missile {
     fn length(&self) -> i32 {
-        (self.to.0 - self.from.0 as i32).abs().max((self.to.1 - self.from.1 as i32).abs())
+        crate::map::delta(self.from.0.into(), self.to.0).abs().max(crate::map::delta(self.from.1.into(), self.to.1).abs())
     }
 
     /// 飛了 `k` 格時的位置（和 `Collision::clear_line` 取同一串格子）。
     fn tile(&self, k: i32) -> (i32, i32) {
         let n = self.length().max(1);
-        let (dx, dy) = (self.to.0 - self.from.0 as i32, self.to.1 - self.from.1 as i32);
+        let (dx, dy) = (crate::map::delta(self.from.0.into(), self.to.0), crate::map::delta(self.from.1.into(), self.to.1));
         (self.from.0 as i32 + (dx * k * 2 + n).div_euclid(2 * n), self.from.1 as i32 + (dy * k * 2 + n).div_euclid(2 * n))
     }
 
@@ -90,11 +90,11 @@ impl Missile {
             self.flown += 1;
             let at = self.tile(self.flown);
             // `clear_line` 不含兩端：撞到的那一格由下一格發現。
-            if at.0 < 0 || at.1 < 0 || !col.clear_line(start, at, self.z, &|x, y| closed.contains(&(x as u16, y as u16))) {
+            if !col.clear_line(start, at, self.z, &|x, y| closed.contains(&(crate::map::wrap(x), crate::map::wrap(y)))) {
                 return Flight::Spent;
             }
             if self.aimed.is_none() {
-                let hit = npcs.iter().position(|n| target(n, self.z) && (n.cur.0 as i32, n.cur.1 as i32) == at);
+                let hit = npcs.iter().position(|n| target(n, self.z) && n.cur == (crate::map::wrap(at.0), crate::map::wrap(at.1)));
                 if let Some(i) = hit {
                     return Flight::Hit(i);
                 }
@@ -104,7 +104,7 @@ impl Missile {
             return Flight::Flying;
         }
         // 瞄準的飛彈到了原地：目標還在兩格內才打得到。
-        let near = |n: &Npc| target(n, self.z) && (n.cur.0 as i32 - self.to.0).abs().max((n.cur.1 as i32 - self.to.1).abs()) < 3;
+        let near = |n: &Npc| target(n, self.z) && crate::map::delta(self.to.0, n.cur.0.into()).abs().max(crate::map::delta(self.to.1, n.cur.1.into()).abs()) < 3;
         match self.aimed {
             Some(i) if npcs.get(i).is_some_and(near) => Flight::Hit(i),
             _ => Flight::Spent,
@@ -149,6 +149,22 @@ mod tests {
             data3: 0,
             area: (100, 100, 100, 100),
         }
+    }
+
+    /// 蛋的啟動範圍跨過接縫時兩邊都算（Exult `Tile_coord` 的環面比較）。
+    #[test]
+    fn egg_areas_reach_across_the_seam() {
+        let mut e = egg(0);
+        (e.tx, e.prob, e.hatched) = (1, 100, false);
+        e.set(1, 4, &crate::map::ShapeInfos::default());
+        assert!(e.is_active((3070, 100, 0), (3060, 100), 12));
+        assert!(e.is_active((4, 100, 0), (20, 100), 12));
+        assert!(!e.is_active((3060, 100, 0), (3050, 100), 12));
+        // 走過地圖上的蛋時用的是同一套比較。
+        let mut map = crate::map::WorldMap::default();
+        (e.criteria, e.kind) = (4, 6);
+        map.eggs.push(e);
+        assert!(!map.check_eggs((3070, 100, 0), (3060, 100), 12, || 1).is_empty() || map.eggs[0].hatched);
     }
 
     #[test]

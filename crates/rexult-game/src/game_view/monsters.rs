@@ -55,11 +55,12 @@ impl GameView {
                         continue;
                     }
                     let (px, py) = (x + dx, y + dy);
-                    if px < 0 || py < 0 || self.closed_doors.contains(&(px as u16, py as u16)) || l.map.npcs.iter().any(|n| !n.unused && n.shape != 0 && n.cur == (px as u16, py as u16)) {
+                    let at = (rexult_data::map::wrap(px), rexult_data::map::wrap(py));
+                    if self.closed_doors.contains(&at) || l.map.npcs.iter().any(|n| !n.unused && n.shape != 0 && n.cur == at) {
                         continue;
                     }
                     if let Some(nz) = l.col.lift_at(px, py, z, 3) {
-                        return Some((px as u16, py as u16, nz.clamp(0, 255) as u8));
+                        return Some((at.0, at.1, nz.clamp(0, 255) as u8));
                     }
                 }
             }
@@ -178,8 +179,8 @@ impl GameView {
         let (src, target) = ((n.cur.0 as i32, n.cur.1 as i32), (a.cur.0 as i32, a.cur.1 as i32));
         let (z, hidden, int, shape, frame) = (n.tz, n.flags & INVISIBLE != 0, n.props[2].max(0) as u32, n.shape, n.frame);
         let closed = &self.closed_doors;
-        let sight = l.col.clear_line(src, target, z as i32, &|x, y| closed.contains(&(x as u16, y as u16)));
-        let distance = (src.0 - target.0).abs().max((src.1 - target.1).abs());
+        let sight = l.col.clear_line(src, target, z as i32, &|x, y| closed.contains(&(rexult_data::map::wrap(x), rexult_data::map::wrap(y))));
+        let distance = rexult_data::map::delta(src.0, target.0).abs().max(rexult_data::map::delta(src.1, target.1).abs());
         let cooling = self.specials.get(&i).is_some_and(|s| s.teleport_wait > 0);
 
         // 瞬移：離得遠時跳到聖者附近（4 次判定約每秒一次，各 1/4）。
@@ -189,7 +190,7 @@ impl GameView {
             let aim = (target.0 + self.rand(8) as i32 - 4, target.1 + self.rand(8) as i32 - 4);
             let Some(spot) = self.free_spot(aim, z as i32, 3) else { return false };
             // 跳得太遠有一半機率失敗，讓玩家有機會逃。
-            if (spot.0 as i32 - src.0).abs().max((spot.1 as i32 - src.1).abs()) > 7 && self.rand(2) != 0 {
+            if rexult_data::map::delta(src.0, spot.0.into()).abs().max(rexult_data::map::delta(src.1, spot.1.into()).abs()) > 7 && self.rand(2) != 0 {
                 return false;
             }
             if let Ok(l) = &mut self.data {

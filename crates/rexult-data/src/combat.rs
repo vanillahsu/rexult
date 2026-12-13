@@ -289,7 +289,7 @@ pub fn armor_of(table: &HashMap<u16, u8>, shapes: impl Iterator<Item = u16>) -> 
 }
 
 fn distance(a: (u16, u16), b: (u16, u16)) -> i32 {
-    (a.0 as i32 - b.0 as i32).abs().max((a.1 as i32 - b.1 as i32).abs())
+    crate::map::dist(a, b)
 }
 
 fn alive(n: &Npc) -> bool {
@@ -475,10 +475,10 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             let mut best: Option<(i32, (u16, u16))> = None;
             for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
                 let (x, y) = (pos.0 as i32 + dx, pos.1 as i32 + dy);
-                if x < 0 || y < 0 || field.col.lift_at(x, y, z as i32, 3).is_none() {
+                if field.col.lift_at(x, y, z as i32, 3).is_none() {
                     continue;
                 }
-                let to = (x as u16, y as u16);
+                let to = (crate::map::wrap(x), crate::map::wrap(y));
                 let away = distance(to, threat);
                 if away > gap && best.is_none_or(|b| away > b.0) {
                     best = Some((away, to));

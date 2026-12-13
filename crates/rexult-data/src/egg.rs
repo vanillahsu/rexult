@@ -101,7 +101,8 @@ impl Egg {
                 (tx - d, ty - d, tx - d + w - 1, ty - d + w - 1)
             }
         };
-        (x0.max(0), y0.max(0), x1.min(3071), y1.min(3071))
+        // 範圍可能跨過接縫，所以不裁切；比對時把座標換到範圍旁邊。
+        (x0, y0, x1, y1)
     }
 
     /// 只孵一次的蛋孵過就沒了（Exult `remove_this`）。
@@ -109,8 +110,16 @@ impl Egg {
         self.once && self.hatched
     }
 
-    fn contains(&self, x: i32, y: i32) -> bool {
+    /// `(x, y)` 換成離啟動範圍最近的等價座標。
+    fn beside(&self, x: i32, y: i32) -> (i32, i32) {
         let (x0, y0, x1, y1) = self.area;
+        (crate::map::unwrap_near(x, (x0 + x1) / 2), crate::map::unwrap_near(y, (y0 + y1) / 2))
+    }
+
+    /// `(x, y)` 在啟動範圍裡嗎（跨接縫也算）。
+    pub(crate) fn contains(&self, x: i32, y: i32) -> bool {
+        let (x0, y0, x1, y1) = self.area;
+        let (x, y) = self.beside(x, y);
         x >= x0 && x <= x1 && y >= y0 && y <= y1
     }
 
@@ -137,7 +146,10 @@ impl Egg {
             3 => {
                 let (x0, y0, x1, y1) = self.area;
                 let inside = (x0 + 1, y0 + 1, x1 - 1, y1 - 1);
-                let ins = |x: i32, y: i32| x >= inside.0 && x <= inside.2 && y >= inside.1 && y <= inside.3;
+                let ins = |x: i32, y: i32| {
+                    let (x, y) = self.beside(x, y);
+                    x >= inside.0 && x <= inside.2 && y >= inside.1 && y <= inside.3
+                };
                 self.contains(tx, ty) && ins(from.0, from.1) && !ins(tx, ty)
             }
             4 | 5 => deltaz == 0 && self.contains(tx, ty),
@@ -160,7 +172,7 @@ impl Egg {
         // 找品質相同的路徑蛋（shape 275、frame 6），取最近的。
         eggs.iter()
             .filter(|g| g.kind == TYPE_PATH && g.shape == 275 && g.frame == 6 && (g.data1 & 0xff) as u8 == quality)
-            .min_by_key(|g| (g.tx as i32 - self.tx as i32).abs().max((g.ty as i32 - self.ty as i32).abs()))
+            .min_by_key(|g| crate::map::dist((g.tx, g.ty), (self.tx, self.ty)))
             .map(|g| (g.tx, g.ty, g.tz))
     }
 }

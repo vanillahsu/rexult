@@ -61,7 +61,7 @@ fn top_of(objects: &mut [Vec<FixedObject>], at: (u16, u16), shape: u16, (xs, ys,
     let z = object(objects, at, shape)?.tz as i32 + zs;
     let (left, upper) = (at.0 as i32 - xs + 1, at.1 as i32 - ys + 1);
     let (x, y) = if shape == FIREPIT { (left + xs / 2 + 1, upper + ys / 2) } else { (left + 2, upper) };
-    Some((x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16, z.clamp(0, 15) as u8))
+    Some((crate::map::wrap(x), crate::map::wrap(y), z.clamp(0, 15) as u8))
 }
 
 /// 把附近的劍胚（沒有就做一支）移到 `to`。
@@ -86,14 +86,14 @@ fn blank_frame(objects: &mut [Vec<FixedObject>], near: (u16, u16), frame: u8) {
 
 /// 走到 `obj` 旁的站位（`obj + off`；走不到就停在物件旁邊）。開始走回傳 `true`。
 pub(crate) fn approach(n: &mut Npc, col: &Collision, closed: &HashSet<(u16, u16)>, obj: (u16, u16), off: (i32, i32)) -> bool {
-    let spot = ((obj.0 as i32 + off.0).clamp(0, 3071) as u16, (obj.1 as i32 + off.1).clamp(0, 3071) as u16);
+    let spot = (crate::map::wrap(obj.0 as i32 + off.0), crate::map::wrap(obj.1 as i32 + off.1));
     if n.cur == spot {
         return false;
     }
     let z = n.tz;
     let ok = |p: &Vec<(u16, u16)>| !p.is_empty() && p.iter().all(|t| !closed.contains(t)) && walkable(col, z, p);
     let beside = || {
-        let near = (n.cur.0 as i32 - obj.0 as i32).abs().max((n.cur.1 as i32 - obj.1 as i32).abs()) <= 2;
+        let near = crate::map::dist(n.cur, obj) <= 2;
         let mut p = col.find_path(n.cur, obj, z as i32, 2_000).filter(|_| !near)?;
         p.pop();
         Some(p).filter(ok)

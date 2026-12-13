@@ -78,7 +78,7 @@ impl GameView {
             if n.unused || n.shape == 0 || n.follow || n.alignment != 0 || n.props[2] <= 5 || n.knocked_out() || n.flags & (1 << 1 | 1 << 4 | 1 << 7) != 0 {
                 continue;
             }
-            let (dx, dy) = (av.cur.0 as i32 - n.cur.0 as i32, av.cur.1 as i32 - n.cur.1 as i32);
+            let (dx, dy) = (rexult_data::map::delta(n.cur.0.into(), av.cur.0.into()), rexult_data::map::delta(n.cur.1.into(), av.cur.1.into()));
             let dist = dx.abs().max(dy.abs());
             if dist > 12 || av.tz / 5 != n.tz / 5 {
                 continue;
@@ -114,7 +114,7 @@ impl GameView {
                 Some(23) => (0x1b, 0x1f),
                 _ => return None,
             };
-            (!n.unused && !n.follow && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 10).then_some((i, lines))
+            (!n.unused && !n.follow && (rexult_data::map::dist(n.cur, at) as u16) <= 10).then_some((i, lines))
         });
         if let Some((i, lines)) = speaker {
             self.shout(i, lines);
@@ -152,7 +152,7 @@ impl GameView {
         if let Ok(l) = &mut self.data {
             let r = &l.renderer;
             if let Some(n) = l.map.npcs.get_mut(w) {
-                let dir = direction(at.0 as i32 - n.cur.0 as i32, at.1 as i32 - n.cur.1 as i32);
+                let dir = direction(rexult_data::map::delta(n.cur.0.into(), at.0.into()), rexult_data::map::delta(n.cur.1.into(), at.1.into()));
                 n.facing = [0, 48, 48, 16, 16, 32, 32, 0][dir as usize & 7];
                 n.stand(&|s, f| r.has_frame(s, f));
                 l.map.sync_npc_objects();
@@ -298,7 +298,7 @@ impl GameView {
         let Some(shape) = guard_shape(self.is_si, at) else { return };
         let r = &l.renderer;
         for n in l.map.npcs.iter_mut().skip(1) {
-            if n.shape == shape && !n.follow && n.action == Some(ARREST) && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 20 {
+            if n.shape == shape && !n.follow && n.action == Some(ARREST) && (rexult_data::map::dist(n.cur, at) as u16) <= 20 {
                 n.set_activity(12, &|s, f| r.has_frame(s, f));
                 n.alignment = 0;
             }

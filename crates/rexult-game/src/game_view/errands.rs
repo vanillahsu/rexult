@@ -65,7 +65,7 @@ impl GameView {
         }
         let Ok(l) = &self.data else { return };
         let Some(at) = l.map.npcs.first().map(|a| (a.cur, a.tz)) else { return };
-        let near = |n: &rexult_data::state::Npc| n.cur.0.abs_diff(at.0 .0).max(n.cur.1.abs_diff(at.0 .1));
+        let near = |n: &rexult_data::state::Npc| rexult_data::map::dist(n.cur, (at.0 .0, at.0 .1)) as u16;
         let Some(thief) = l.map.npcs.iter().position(|n| n.num != 0 && !n.unused && !n.follow && !n.scripted && n.action == Some(22) && near(n) <= 10) else { return };
         if near(&l.map.npcs[thief]) <= 1 {
             let lucky = self.rand(3) != 0;
@@ -124,7 +124,7 @@ impl GameView {
         if let Some(mut e) = self.errands.lamp.take() {
             let Ok(l) = &self.data else { return };
             let Some(n) = l.map.npcs.get(e.npc).filter(|n| !n.unused && !n.scripted && todo.contains(&e.shape)) else { return };
-            if n.cur.0.abs_diff(e.at.0).max(n.cur.1.abs_diff(e.at.1)) <= 2 {
+            if (rexult_data::map::dist(n.cur, (e.at.0, e.at.1)) as u16) <= 2 {
                 self.tend(&e);
             } else if e.left > 0 {
                 e.left -= 1;
@@ -146,16 +146,13 @@ impl GameView {
         // 畫面上閒著的人（顧店、站著、閒逛、漫遊），怪物不做。
         let found = l.map.npcs.iter().enumerate().skip(1).find_map(|(i, n)| {
             let idle = !n.unused && n.shape != 0 && !n.follow && !n.monster && !n.scripted && matches!(n.action, Some(7 | 10 | 11 | 12));
-            if !idle || n.cur.0.abs_diff(at.0) > 24 || n.cur.1.abs_diff(at.1) > 16 {
+            if !idle || rexult_data::map::delta(at.0.into(), n.cur.0.into()).abs() > 24 || rexult_data::map::delta(at.1.into(), n.cur.1.into()).abs() > 16 {
                 return None;
             }
-            let chunk = |x: u16, y: u16| (y as usize / 16) * 192 + x as usize / 16;
-            let (x0, y0) = (n.cur.0.saturating_sub(16), n.cur.1.saturating_sub(16));
-            (0..3)
-                .flat_map(|dy| (0..3).map(move |dx| chunk((x0 + dx * 16).min(3071), (y0 + dy * 16).min(3071))))
+            rexult_data::map::chunks_near(n.cur.0.into(), n.cur.1.into(), 16)
                 .filter_map(|c| l.map.objects.get(c))
                 .flatten()
-                .find(|o| todo.contains(&o.shape) && o.tz / 5 == n.tz / 5 && o.tx.abs_diff(n.cur.0).max(o.ty.abs_diff(n.cur.1)) <= 16)
+                .find(|o| todo.contains(&o.shape) && o.tz / 5 == n.tz / 5 && (rexult_data::map::dist((o.tx, o.ty), n.cur) as u16) <= 16)
                 .map(|o| Errand { npc: i, at: (o.tx, o.ty, o.tz), shape: o.shape, left: ERRAND_GIVE_UP })
         });
         // 原本的日程路徑丟掉，改走去燈那裡。

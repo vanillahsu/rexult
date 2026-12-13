@@ -45,7 +45,7 @@ impl GameView {
         let (Some(a), Some(t)) = (l.map.npcs.first(), l.map.npcs.get(i)) else { return };
         let (from, to, z, to_z, num) = (a.cur, t.cur, a.tz as i32, t.tz as i32, t.num);
         let (from_i, to_i) = ((from.0 as i32, from.1 as i32), (to.0 as i32, to.1 as i32));
-        let d = (from_i.0 - to_i.0).abs().max((from_i.1 - to_i.1).abs());
+        let d = rexult_data::map::dist(from, to);
         let closed = &self.closed_doors;
         if d <= range && (d <= 1 || l.col.clear_line(from_i, to_i, z, &|x, y| closed.contains(&(x as u16, y as u16)))) {
             self.swing_at(num, cx);
@@ -55,7 +55,7 @@ impl GameView {
         let Some(path) = l.col.find_path_to(from, to, z, to_z, 5_000) else { return };
         let Some(&next) = path.first().filter(|_| path.len() > 1) else { return };
         let idle = self.idle;
-        self.step((next.0 as i32 - from_i.0).signum(), (next.1 as i32 - from_i.1).signum(), false, cx);
+        self.step(rexult_data::map::delta(from_i.0, next.0.into()).signum(), rexult_data::map::delta(from_i.1, next.1.into()).signum(), false, cx);
         // 自動走的步不算玩家的操作。
         self.idle = idle;
     }

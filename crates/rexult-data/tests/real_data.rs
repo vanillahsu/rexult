@@ -2847,3 +2847,24 @@ fn weapon_and_armor_flags_load() {
         assert!(!hits.is_empty(), "{dir}");
     }
 }
+
+/// 黑門地圖的四邊都是海：船往東開出去要從西邊回來。
+#[test]
+fn black_gate_ship_sails_across_the_seam() {
+    use rexult_data::barge::Barge;
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::walk::Collision;
+
+    let Ok(game) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&game).unwrap();
+    let mut map = WorldMap::load(&game).unwrap();
+    map.add_initial_state(&game, &infos).unwrap();
+    let mut col = Collision::build(&map, &infos);
+    let i = map.barges.len();
+    map.barges.push(Barge { pos: (3069, 1500, 0), xtiles: 4, ytiles: 4, dir: 1, moving: true });
+    for _ in 0..4 {
+        let moved = map.step_barge(i, (1, 0), &col, &infos).unwrap();
+        col.move_objects(&moved.from, &moved.to, &infos);
+    }
+    assert_eq!(map.barges[i].pos, (1, 1500, 0));
+}

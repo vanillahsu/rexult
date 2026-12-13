@@ -32,7 +32,7 @@ impl GameView {
         traps.retain_mut(|t| {
             let Some(egg) = l.map.eggs.get(t.egg) else { return false };
             let Some(a) = l.map.npcs.first().map(|a| a.cur) else { return true };
-            let (dx, dy) = (a.0.abs_diff(egg.tx), a.1.abs_diff(egg.ty));
+            let (dx, dy) = (rexult_data::map::delta(egg.tx.into(), a.0.into()).unsigned_abs() as u16, rexult_data::map::delta(egg.ty.into(), a.1.into()).unsigned_abs() as u16);
             // 「隊伍／主角靠近」的陷阱在範圍內不斷發射；其他條件只射一發。
             let repeats = matches!(egg.criteria, 1 | 2);
             let weapon = l.shots.get(&egg.data1);
@@ -109,7 +109,7 @@ impl GameView {
         for i in 0..l.map.npcs.len() {
             let Some(n) = l.map.npcs.get(i) else { continue };
             let exposed = i == 0 || n.follow || n.monster;
-            if !exposed || n.unused || n.shape == 0 || n.flags & (1 << 4) != 0 || n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) > 20 {
+            if !exposed || n.unused || n.shape == 0 || n.flags & (1 << 4) != 0 || (rexult_data::map::dist(n.cur, at) as u16) > 20 {
                 continue;
             }
             let Some(kind) = field::under(&l.map, &l.infos, self.is_si, (n.cur.0, n.cur.1, n.tz)) else { continue };

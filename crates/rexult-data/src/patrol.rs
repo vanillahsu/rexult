@@ -45,7 +45,7 @@ impl Default for Patrol {
 }
 
 fn distance(a: (u16, u16), b: (u16, u16)) -> i32 {
-    (a.0 as i32 - b.0 as i32).abs().max((a.1 as i32 - b.1 as i32).abs())
+    crate::map::dist(a, b)
 }
 
 /// 連續失敗這麼多次就放棄巡邏。
@@ -82,7 +82,7 @@ pub(crate) fn step(n: &mut Npc, patrol: &mut Patrol, col: &Collision, marks: &[P
         if rand(5) == 0 {
             patrol.loiter = false;
         } else if let Some(m) = patrol.target {
-            let mut near = |c: u16| (c as i32 - 12 + rand(24) as i32).clamp(0, 3071) as u16;
+            let mut near = |c: u16| crate::map::wrap(c as i32 - 12 + rand(24) as i32);
             let to = (near(m.pos.0), near(m.pos.1));
             if col.lift_at(to.0 as i32, to.1 as i32, n.tz as i32, 3).is_some() {
                 walk(n, col, to, m.pos.2);

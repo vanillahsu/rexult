@@ -3,7 +3,7 @@
 //! 螢幕座標：物件錨點 = `(tx*8 + 7 - 4*lift, ty*8 + 7 - 4*lift)`，影格以錨點為基準貼上，
 //! 因此高度（lift）會讓物件往左上偏移，形成原作的斜 45° 視覺。
 
-use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, PATH_MARK_SHAPE, TILES_PER_SIDE};
+use crate::map::{wrap, FixedObject, ObjKind, ShapeInfos, WorldMap, PATH_MARK_SHAPE, SPAN, TILES_PER_SIDE};
 use crate::palette::Palette;
 use crate::shape::{parse_shape, Frame, TRANSPARENT};
 use crate::{flex::Flex, font::Canvas};
@@ -244,7 +244,7 @@ impl MapRenderer {
 
     /// 物件在世界像素座標裡的外框 `(x0, y0, x1, y1)`（用來做滑鼠點選）。
     pub fn object_bounds(&self, o: &FixedObject) -> Option<(i32, i32, i32, i32)> {
-        self.place(*o).map(|p| (p.x0, p.y0, p.x1, p.y1))
+        self.place(*o, (0, 0)).map(|p| (p.x0, p.y0, p.x1, p.y1))
     }
 
     /// 世界像素 `(wx, wy)` 是否落在物件的不透明像素上（滑鼠點選用）。
@@ -254,7 +254,9 @@ impl MapRenderer {
         }
         let Some(f) = self.frame(o.shape, o.frame) else { return false };
         let lft = 4 * o.tz as i32;
-        let (x, y) = (wx - (o.tx as i32 * 8 + 7 - lft - f.xleft), wy - (o.ty as i32 * 8 + 7 - lft - f.yabove));
+        // 游標座標可能在接縫的另一邊：差值折回一圈之內。
+        let round = SPAN * 8;
+        let (x, y) = ((wx - (o.tx as i32 * 8 + 7 - lft - f.xleft)).rem_euclid(round), (wy - (o.ty as i32 * 8 + 7 - lft - f.yabove)).rem_euclid(round));
         x >= 0
             && y >= 0
             && (x as u32) < f.width
@@ -306,17 +308,18 @@ impl MapRenderer {
         (0..256).find_map(|i| flat_at(cx + i % 16, cy + i / 16))
     }
 
-    fn place(&self, o: FixedObject) -> Option<Placed> {
+    /// `shift`：畫在平移幾格的位置（跨接縫時）。
+    fn place(&self, o: FixedObject, shift: (i32, i32)) -> Option<Placed> {
         // 船本體只是記範圍用的，看不到的是它的零件。
         if self.infos.get(o.shape).class == crate::barge::CLASS || o.shape == PATH_MARK_SHAPE {
             return None;
         }
         let f = self.frame(o.shape, o.frame)?;
         let lft = 4 * o.tz as i32;
-        let (ax, ay) = (o.tx as i32 * 8 + 7 - lft, o.ty as i32 * 8 + 7 - lft);
+        let (tx, ty, tz) = (o.tx as i32 + shift.0, o.ty as i32 + shift.1, o.tz as i32);
+        let (ax, ay) = (tx * 8 + 7 - lft, ty * 8 + 7 - lft);
         let (x0, y0) = (ax - f.xleft, ay - f.yabove);
         let (xs, ys, zs) = self.infos.dims(o.shape, o.frame);
-        let (tx, ty, tz) = (o.tx as i32, o.ty as i32, o.tz as i32);
         Some(Placed {
             obj: o,
             x0,
@@ -370,29 +373,33 @@ impl MapRenderer {
 
         // 1. 地形。
         let terrain_on = view.layers & crate::map::TERRAIN_LAYER != 0;
-        for ty in view.ty.max(0)..(view.ty + view.h).min(TILES_PER_SIDE as i32) {
+        for ty in view.ty..view.ty + view.h {
             if !terrain_on {
                 break;
             }
-            for tx in view.tx.max(0)..(view.tx + view.w).min(TILES_PER_SIDE as i32) {
-                if let Some(f) = self.terrain_flat(map, tx as usize, ty as usize) {
-                    let shape = map.tile(tx as usize, ty as usize).map_or(0, |t| t.shape);
+            for tx in view.tx..view.tx + view.w {
+                let (x, y) = (usize::from(wrap(tx)), usize::from(wrap(ty)));
+                if let Some(f) = self.terrain_flat(map, x, y) {
+                    let shape = map.tile(x, y).map_or(0, |t| t.shape);
                     self.blit(&mut under, (w, h), shape, f, tx * 8 - ox, ty * 8 - oy);
                 }
             }
         }
 
         // 2. 收集可能進入畫面的物件（chunk 範圍外擴 3 個 chunk 以涵蓋高物件與 lift 位移）。
-        let (cx0, cx1) = (((view.tx / 16) - 3).max(0), ((view.tx + view.w) / 16 + 3).min(191));
-        let (cy0, cy1) = (((view.ty / 16) - 3).max(0), ((view.ty + view.h) / 16 + 3).min(191));
+        let chunks = |from: i32, size: i32| (from.div_euclid(16) - 3)..=((from + size).div_euclid(16) + 3);
+        let (cx0, cx1) = chunks(view.tx, view.w).into_inner();
+        let (cy0, cy1) = chunks(view.ty, view.h).into_inner();
         let mut objs: Vec<Placed> = Vec::new();
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
-                for &o in &map.objects[cy as usize * 192 + cx as usize] {
+                // 超出地圖的 chunk 是對面那一塊，畫的時候整塊平移過來。
+                let shift = (cx.div_euclid(192) * SPAN, cy.div_euclid(192) * SPAN);
+                for &o in &map.objects[(cy.rem_euclid(192) * 192 + cx.rem_euclid(192)) as usize] {
                     if o.tz >= view.lift_cutoff || o.kind.bit() & view.layers == 0 {
                         continue;
                     }
-                    if let Some(p) = self.place(o) {
+                    if let Some(p) = self.place(o, shift) {
                         if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 {
                             objs.push(p);
                         }
@@ -400,7 +407,7 @@ impl MapRenderer {
                 }
             }
         }
-        objs.sort_by_key(|p| (p.obj.ty, p.obj.tx, p.obj.tz));
+        objs.sort_by_key(|p| (p.ynear, p.xright, p.obj.tz));
 
         // 3. 相依關係：以 64px 格子做空間分桶，只比較螢幕上重疊的物件。
         const CELL: i32 = 64;
@@ -463,7 +470,7 @@ impl MapRenderer {
                     }
                     if let Some(f) = self.frame(o.shape, frame) {
                         let lft = 4 * o.tz as i32;
-                        let at = (o.tx as i32 * 8 + 7 - lft - f.xleft - ox, o.ty as i32 * 8 + 7 - lft - f.yabove - oy);
+                        let at = (objs[i].xright * 8 + 7 - lft - f.xleft - ox, objs[i].ynear * 8 + 7 - lft - f.yabove - oy);
                         if o.kind == ObjKind::Npc && o.quality == 1 {
                             // 隱形的隊員：隔一點畫一點。
                             let pixels = f.pixels.iter().enumerate().map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) { p } else { TRANSPARENT }).collect();
@@ -478,6 +485,9 @@ impl MapRenderer {
         for s in effects {
             let Some(f) = self.sprites.get(s.num as usize).and_then(|v| v.get(s.frame.max(0) as usize)) else { continue };
             let (px, py) = s.pixel();
+            // 換到畫面中心旁邊的那一份。
+            let beside = |p: i32, anchor: i32| anchor + (p - anchor + SPAN * 4).rem_euclid(SPAN * 8) - SPAN * 4;
+            let (px, py) = (beside(px, ox + w as i32 / 2), beside(py, oy + h as i32 / 2));
             // 特效的半透明像素一律混色（Exult 同樣如此）。
             self.paint(&mut under, (w, h), f, (px - f.xleft - ox, py - f.yabove - oy), |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
         }

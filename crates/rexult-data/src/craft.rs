@@ -53,7 +53,7 @@ pub(crate) fn step(
     let found = |step: u8, objects: &[Vec<FixedObject>]| {
         // 只翻擺在實驗桌上（旁邊）的書，不跑去翻書架。
         let tables = if !bake && matches!(step, 2 | 3) { nearby(objects, center, |o| TABLES.contains(&o.shape)) } else { Vec::new() };
-        let on_table = |o: &FixedObject| bake || !matches!(step, 2 | 3) || tables.iter().any(|t| o.tx.abs_diff(t.0).max(o.ty.abs_diff(t.1)) <= 4);
+        let on_table = |o: &FixedObject| bake || !matches!(step, 2 | 3) || tables.iter().any(|t| (crate::map::dist((o.tx, o.ty), *t) as u16) <= 4);
         nearby(objects, center, |o| wanted(kind, step, o) && on_table(o)).first().copied()
     };
     let Some(target) = found(progress.step, objects) else {
@@ -67,7 +67,7 @@ pub(crate) fn step(
         return Some(Tick { pause: 0, swinging: false, bowing: false });
     }
     // 走不到（隔著牆）就跳過，不要隔空做事。
-    if n.cur.0.abs_diff(target.0).max(n.cur.1.abs_diff(target.1)) > 5 {
+    if (crate::map::dist(n.cur, target) as u16) > 5 {
         progress.step = if bake { (progress.step + 1) % 4 } else { 0 };
         return Some(Tick { pause: 8, swinging: false, bowing: false });
     }

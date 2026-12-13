@@ -28,14 +28,14 @@ fn reachable(l: &Loaded, shape: u16, frame: u8, (x, y, z): (u16, u16, u8)) -> bo
     // 床的錨點在 +x、+y 端；取佔地外圍一圈。
     let (x1, y1) = (x as i32 + 1, y as i32 + 1);
     let (x0, y0) = (x as i32 - xs.max(1), y as i32 - ys.max(1));
-    let (ax, ay) = (a.cur.0 as i32, a.cur.1 as i32);
+    let (ax, ay) = (rexult_data::map::unwrap_near(a.cur.0.into(), x1), rexult_data::map::unwrap_near(a.cur.1.into(), y1));
     if (x0..=x1).contains(&ax) && (y0..=y1).contains(&ay) {
         return true;
     }
     (y0..=y1)
         .flat_map(|ty| (x0..=x1).map(move |tx| (tx, ty)))
-        .filter(|&(tx, ty)| (tx == x0 || tx == x1 || ty == y0 || ty == y1) && tx >= 0 && ty >= 0)
-        .any(|(tx, ty)| l.col.find_path(a.cur, (tx as u16, ty as u16), a.tz as i32, 4_000).is_some())
+        .filter(|&(tx, ty)| tx == x0 || tx == x1 || ty == y0 || ty == y1)
+        .any(|(tx, ty)| l.col.find_path(a.cur, (rexult_data::map::wrap(tx), rexult_data::map::wrap(ty)), a.tz as i32, 4_000).is_some())
 }
 
 impl GameView {

@@ -38,7 +38,7 @@ cargo run --release -p rexult-cli -- map "<遊戲目錄>" -o world.png --overvie
   跳舞、打鐵、耕作、採礦等有簡單動作循環。
 - `rexult map … --time N` 會套用姿勢並對齊床／椅子。
 
-尚未處理：世界邊緣環繞（wrap）。原版日程沒有樓層資訊，NPC 沿用原本 lift。
+世界地圖和原版一樣是環面，走出一邊會從對面回來。原版日程沒有樓層資訊，NPC 沿用原本 lift。
 走動與動作是簡化版：NPC 之間不互相擋路、不處理樓梯與傳送點、動作沒有道具，也不是 Exult 的逐 tick 行為。
 ## 對話虛擬機
 ```bash

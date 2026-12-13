@@ -16,13 +16,11 @@ impl GameView {
         let game = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
         let Some((x, y)) = self.avatar() else { return };
         let Ok(l) = &self.data else { return };
-        let chunks = |v: u16| (v.saturating_sub(REACH) / 16)..=((v + REACH) / 16).min(191);
-        let nearest = chunks(y)
-            .flat_map(|cy| chunks(x).map(move |cx| usize::from(cy) * 192 + usize::from(cx)))
+        let nearest = rexult_data::map::chunks_near(x.into(), y.into(), REACH.into())
             .filter_map(|c| l.map.objects.get(c))
             .flatten()
             .filter_map(|o| {
-                let d = o.tx.abs_diff(x).max(o.ty.abs_diff(y));
+                let d = rexult_data::map::dist((o.tx, o.ty), (x, y)) as u16;
                 let a = rexult_data::ambient::of(game, o.shape).filter(|a| a.frame.is_none_or(|f| f == o.frame))?;
                 (d <= REACH).then_some((d, a, o.shape))
             })

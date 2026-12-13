@@ -243,7 +243,7 @@ impl ScriptWorld for World<'_> {
         let Some(n) = self.l.map.npcs.get_mut(num) else { return };
         if let Some(d) = dir {
             let (dx, dy) = DIRS[(d & 7) as usize];
-            n.cur = ((n.cur.0 as i32 + dx).clamp(0, 3071) as u16, (n.cur.1 as i32 + dy).clamp(0, 3071) as u16);
+            n.cur = (rexult_data::map::wrap(n.cur.0 as i32 + dx), rexult_data::map::wrap(n.cur.1 as i32 + dy));
             n.facing = facing_of(d);
         }
         n.tz = (n.tz as i64 + dz).clamp(0, 15) as u8;
@@ -298,7 +298,7 @@ impl ScriptWorld for World<'_> {
 
     fn near(&self, dist: i64) -> bool {
         let (Some(p), Some(a)) = (self.position(), self.l.map.npcs.first()) else { return false };
-        (p.0 as i64 - a.cur.0 as i64).abs().max((p.1 as i64 - a.cur.1 as i64).abs()) <= dist
+        i64::from(rexult_data::map::dist((p.0, p.1), a.cur)) <= dist
     }
 
     fn music(&mut self, track: i64, repeat: bool) {
@@ -376,7 +376,7 @@ impl GameView {
             .iter()
             .enumerate()
             .skip(1)
-            .filter(|(_, n)| !n.unused && n.shape != 0 && !safe.contains(&n.shape) && (!n.monster || n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 40))
+            .filter(|(_, n)| !n.unused && n.shape != 0 && !safe.contains(&n.shape) && (!n.monster || (rexult_data::map::dist(n.cur, at) as u16) <= 40))
             .map(|(i, _)| i)
             .collect();
         self.deaths.extend(dying);
@@ -401,7 +401,7 @@ impl GameView {
                     && n.props[2] > 5
                     && n.props[3] > 0
                     && n.flags & (1 << 1 | 1 << 4 | 1 << 7) == 0
-                    && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 20
+                    && (rexult_data::map::dist(n.cur, at) as u16) <= 20
             })
             .collect();
         helpers.sort_by_key(|n| n.action != Some(guards::ARREST));

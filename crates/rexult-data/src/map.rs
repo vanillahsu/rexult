@@ -14,6 +14,39 @@ use crate::{fmt_err, Result};
 pub const CHUNKS_PER_SIDE: usize = 192;
 pub const TILES_PER_SIDE: usize = CHUNKS_PER_SIDE * 16;
 
+/// 世界是環面（Exult 的 `c_num_tiles`）：走出一邊會從對面回來。存起來的座標一律在 `0..SPAN`。
+pub const SPAN: i32 = TILES_PER_SIDE as i32;
+
+/// 任意整數座標折回 `0..SPAN`。
+pub fn wrap(v: i32) -> u16 {
+    v.rem_euclid(SPAN) as u16
+}
+
+/// 從 `from` 到 `to` 走最短那一邊的差（Exult `Tile_coord::delta`），範圍 `[-SPAN/2, SPAN/2)`。
+pub fn delta(from: i32, to: i32) -> i32 {
+    (to - from + SPAN / 2).rem_euclid(SPAN) - SPAN / 2
+}
+
+/// 兩格的 Chebyshev 距離（跨接縫取近的那邊）。
+pub fn dist(a: (u16, u16), b: (u16, u16)) -> i32 {
+    delta(a.0.into(), b.0.into()).abs().max(delta(a.1.into(), b.1.into()).abs())
+}
+
+/// `v` 換成離 `anchor` 最近的那個等價座標（可能超出 `0..SPAN`）；畫面與命中判定用。
+pub fn unwrap_near(v: i32, anchor: i32) -> i32 {
+    anchor + delta(anchor, v)
+}
+
+/// `(x, y)` 周圍 `r` 格碰得到的 chunk 索引（跨接縫），每個只出現一次。
+pub fn chunks_near(x: i32, y: i32, r: i32) -> impl Iterator<Item = usize> {
+    let side = CHUNKS_PER_SIDE as i32;
+    let range = move |v: i32| {
+        let first = (v - r).div_euclid(16);
+        first..=(v + r).div_euclid(16).min(first + side - 1)
+    };
+    range(y).flat_map(move |cy| range(x).map(move |cx| (cy.rem_euclid(side) * side + cx.rem_euclid(side)) as usize))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TileRef {
     pub shape: u16,
@@ -423,6 +456,22 @@ mod cull_tests {
         // 走到 chunk 103：chunk 100 落在範圍外，chunk 103 的那件還在。
         assert_eq!(map.cull_temporary((1632, 1600), (1650, 1600)), vec![at(1600, true)]);
         assert_eq!(map.object_count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    #[test]
+    fn coordinates_wrap_around_the_world() {
+        assert_eq!((wrap(-1), wrap(SPAN), wrap(5)), (3071, 0, 5));
+        assert_eq!((delta(3070, 2), delta(2, 3070), delta(10, 20)), (4, -4, 10));
+        assert_eq!(dist((3071, 0), (1, 3070)), 2);
+        assert_eq!((unwrap_near(2, 3070), unwrap_near(3070, 2)), (3074, -2));
+        let mut c: Vec<usize> = chunks_near(0, 0, 4).collect();
+        c.sort_unstable();
+        assert_eq!(c, vec![0, 191, 191 * 192, 192 * 192 - 1]);
     }
 }
 
