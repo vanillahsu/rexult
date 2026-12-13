@@ -3,7 +3,7 @@
 //!
 //! 隊友生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
 
-use crate::monsters::power;
+use crate::monsters::{power, Explosive};
 use crate::monsters::{ranged_attack, WeaponShot};
 use crate::state::Npc;
 use crate::walk::Collision;
@@ -25,6 +25,8 @@ pub struct Field<'a> {
     pub ammo_family: &'a HashMap<u16, u16>,
     /// 武器與彈藥的能力位元（[`crate::monsters::read_powers`]）。
     pub powers: &'a HashMap<u16, u8>,
+    /// 打中會爆炸的武器與彈藥。
+    pub explosive: &'a HashMap<u16, Explosive>,
     /// 戰鬥模式：隊友會出手。
     pub party_fights: bool,
 }
@@ -49,6 +51,17 @@ pub struct Outcome {
     pub swings: Vec<(usize, Option<u16>)>,
     /// 這一輪被打到中毒、睡著或麻痺的 NPC：（NPC, 物件旗標）。
     pub afflictions: Vec<(usize, u32)>,
+    /// 爆炸性的攻擊：傷害由爆炸處理。
+    pub blasts: Vec<Detonation>,
+}
+
+/// 一次爆炸性的攻擊。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detonation {
+    pub at: (u16, u16, u8),
+    pub weapon: u16,
+    pub ammo: Option<u16>,
+    pub strength: i64,
 }
 
 /// 物件旗標：睡著、麻痺、中毒。
@@ -225,6 +238,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let mut damage = 0;
         // 打中時附帶的能力。
         let mut hit: Option<u8> = None;
+        // 這次用的武器與彈藥。
+        let mut used: (Option<u16>, Option<u16>) = (None, None);
         let power_of = |s: Option<u16>| s.and_then(|s| field.powers.get(&s)).copied().unwrap_or(0);
         if d <= 1 && (tz as i32 - z as i32).abs() <= 3 {
             n.path.clear();
@@ -233,6 +248,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 out.swings.push((i, weapon_shape));
                 damage = (1 + roll(100) as i64 % (strength / 4).max(2) + n.props[4] / 4 + wielded / 2 - prot / 2).max(1);
                 hit = Some(power_of(weapon_shape));
+                used = (weapon_shape, None);
             }
         } else if let Some(shot) = shot {
             n.path.clear();
@@ -245,6 +261,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 out.bolts.push((pos.0 as f32, pos.1 as f32, tpos.0 as f32, tpos.1 as f32));
                 let ammo = shot.ammo.and_then(|k| n.items.get(k)).map(|it| it.shape);
                 hit = Some(power_of(Some(shot.weapon)) | power_of(ammo));
+                used = (Some(shot.weapon), ammo);
                 if let Some(item) = shot.ammo.and_then(|k| n.items.get_mut(k).map(|it| (k, it))) {
                     let (k, it) = item;
                     if it.quantity > 1 {
@@ -263,6 +280,11 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             }
         }
         let Some(powers) = hit else { continue };
+        let (weapon, ammo) = used;
+        if let Some(weapon) = weapon.filter(|&w| field.explosive.contains_key(&w) || ammo.is_some_and(|a| field.explosive.contains_key(&a))) {
+            out.blasts.push(Detonation { at: (tpos.0, tpos.1, tz), weapon, ammo, strength });
+            continue;
+        }
         if powers & power::NO_DAMAGE != 0 {
             damage = 0;
         }
@@ -336,7 +358,7 @@ mod affliction_tests {
         let (shots, armor, family) = Default::default();
         let weapons = HashMap::from([(529, 3)]);
         let powers = HashMap::from([(529, power::POISON)]);
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, party_fights: false };
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: false };
         // 出手要擲得小（< 25%），能力骰要擲最大。
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
         assert!(out.hurt > 0);
@@ -358,7 +380,7 @@ mod affliction_tests {
         let (shots, armor, family) = Default::default();
         let weapons = HashMap::from([(499, 3)]);
         let powers = HashMap::from([(499, power::PARALYZE)]);
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, party_fights: false };
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: false };
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
         assert_eq!(out.afflictions, vec![(0, PARALYZED)]);
         assert!(!map.npcs[0].out_cold());
@@ -380,11 +402,32 @@ mod affliction_tests {
         map.npcs[m].flags |= 1 << ASLEEP;
         let (col, none) = (Collision::open(), Default::default());
         let (shots, armor, family, weapons, powers) = Default::default();
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, party_fights: false };
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: false };
         let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
         assert_eq!((out.hurt, out.swings.len(), out.casters.len()), (0, 0, 0));
         assert!(map.npcs[m].immobile());
         map.npcs[m].monster = false;
         assert!(!map.npcs[m].immobile(), "居民睡覺由日程管");
+    }
+
+    /// 爆炸性的攻擊不直接扣血，交給爆炸處理。
+    #[test]
+    fn explosive_hits_are_left_to_the_blast() {
+        let mut map = WorldMap::default();
+        let info = MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &info);
+        map.spawn_monster(String::new(), 500, 0, (101, 100, 0), 3, &info);
+        for n in &mut map.npcs {
+            n.props[0] = 10;
+            n.props[3] = 10;
+        }
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family, powers) = Default::default();
+        let weapons = HashMap::from([(500, 3)]);
+        let explosive = HashMap::from([(500, Explosive { points: 3, kind: 1 })]);
+        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &explosive, party_fights: false };
+        let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        assert_eq!(out.hurt, 0);
+        assert_eq!(out.blasts, vec![Detonation { at: (100, 100, 0), weapon: 500, ammo: None, strength: 10 }]);
     }
 }

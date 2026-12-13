@@ -226,6 +226,7 @@ pub(crate) struct Loaded {
     weapon_sfx: std::collections::HashMap<u16, u16>,
     ammo_family: std::collections::HashMap<u16, u16>,
     powers: std::collections::HashMap<u16, u8>,
+    explosives: std::collections::HashMap<u16, rexult_data::monsters::Explosive>,
     equip: Vec<Vec<rexult_data::monsters::Gear>>,
     /// shape → 可裝備的欄位（`READY.DAT`）。
     ready: std::collections::HashMap<u16, u8>,
@@ -647,6 +648,7 @@ impl GameView {
             let ready = rexult_data::monsters::read_ready(game).unwrap_or_default();
             let shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
             let powers = rexult_data::monsters::read_powers(game).unwrap_or_default();
+            let explosives = rexult_data::monsters::read_explosives(game).unwrap_or_default();
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
             let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
@@ -676,6 +678,7 @@ impl GameView {
                 weapon_sfx,
                 ammo_family,
                 powers,
+                explosives,
                 equip,
                 ready,
                 base_npcs,
@@ -1527,10 +1530,17 @@ impl GameView {
         let best = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max();
         let mut reach = Reach { range: 2, ammo: None, thrown: None };
         if let Some((_, ws)) = best {
-            if let Some(sh) = l.shots.get(&ws).filter(|s| (1..=2).contains(&s.uses) && s.range > 2) {
+            let bomb = l.explosives.contains_key(&ws);
+            if let Some(sh) = l.shots.get(&ws).filter(|s| (1..=2).contains(&s.uses) && (s.range > 2 || bomb)) {
                 reach.thrown = self.inventory.iter().position(|i| i.shape == ws);
                 if reach.thrown.is_some() {
                     reach.range = (sh.range as i32).clamp(2, 12);
+                    // 爆炸性的投擲物資料裡射程是 0：照 Exult 用力量與戰鬥值的較小者算（好投擲的加倍）。
+                    if bomb {
+                        let arm = l.map.npcs.first().map_or(0, |a| a.props[0].min(a.props[4]));
+                        let thrown = arm * i64::from(sh.uses);
+                        reach.range = thrown.clamp(2, 31).max(i64::from(sh.range)) as i32;
+                    }
                 }
             }
             if let Some(sh) = l.shots.get(&ws).filter(|s| s.uses == 3 && s.ammo > 0) {
@@ -1599,17 +1609,20 @@ impl GameView {
                     self.worn.retain(|w| w.1 != shape);
                     removed.push(k);
                 }
-                let (x, y, z) = (t.cur.0, t.cur.1, t.tz);
-                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(rexult_data::map::FixedObject {
-                    kind: rexult_data::map::ObjKind::Loose,
-                    tx: x,
-                    ty: y,
-                    tz: z,
-                    shape,
-                    frame,
-                    quality: 0,
-                    temporary: false,
-                });
+                // 會爆炸的投擲物不會落地（Exult 投射物爆掉）。
+                if !l.explosives.contains_key(&shape) {
+                    let (x, y, z) = (t.cur.0, t.cur.1, t.tz);
+                    l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(rexult_data::map::FixedObject {
+                        kind: rexult_data::map::ObjKind::Loose,
+                        tx: x,
+                        ty: y,
+                        tz: z,
+                        shape,
+                        frame,
+                        quality: 0,
+                        temporary: false,
+                    });
+                }
             }
             if let Some(k) = spend {
                 if self.inventory[k].quantity > 1 {
@@ -1623,6 +1636,22 @@ impl GameView {
                 fix_open(&mut self.open, &ContRef::top(Root::Inv), k);
             }
         }
+        // 爆炸性的武器和箭：不管準不準都在目標那裡炸開。彈藥和投擲物要真的射出去才算；
+        // 耗充能的武器（-2）充能還沒做，照一般命中算，才不會有用不完的爆炸。
+        let at = (t.cur.0, t.cur.1, t.tz);
+        let charged = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| s.uses == 3 && s.ammo == -2);
+        let ammo_shot = ammo.filter(|_| d > 2);
+        // 會丟的爆炸物貼身時拿在手上打，不引爆。
+        let throwable = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| (1..=2).contains(&s.uses));
+        if let Some(weapon) = wielded.filter(|_| !charged && (!throwable || (thrown.is_some() && d > 2))) {
+            if self.detonate(combat::Detonation { at, weapon, ammo: ammo_shot, strength: str_ }) {
+                self.dirty = true;
+                cx.notify();
+                return;
+            }
+        }
+        let Ok(l) = &mut self.data else { return };
+        let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         if (r1 as i64) >= 45 + dex.clamp(0, 40) {
             self.status = format!("沒打中{}", t.name).into();
             cx.notify();
@@ -1661,8 +1690,17 @@ impl GameView {
         let rng = &mut self.rng;
         let Ok(l) = &mut self.data else { return };
         let col = l.col.clone();
-        let field =
-            combat::Field { col: &col, closed: &self.closed_doors, shots: &l.shots, weapons: &l.weapons, armor: &l.armor, ammo_family: &l.ammo_family, powers: &l.powers, party_fights: self.combat };
+        let field = combat::Field {
+            col: &col,
+            closed: &self.closed_doors,
+            shots: &l.shots,
+            weapons: &l.weapons,
+            armor: &l.armor,
+            ammo_family: &l.ammo_family,
+            powers: &l.powers,
+            explosive: &l.explosives,
+            party_fights: self.combat,
+        };
         let prot = combat::armor_of(&l.armor, worn.into_iter());
         let out = combat::tick(&mut l.map.npcs, &field, prot, &mut |n| {
             *rng ^= *rng << 13;
@@ -1695,6 +1733,9 @@ impl GameView {
                 a.props[3] -= out.hurt;
                 self.status = if a.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {} 點傷害（剩 {}）", out.hurt, a.props[3]).into() };
             }
+        }
+        for d in out.blasts {
+            self.detonate(d);
         }
         for (i, flag) in out.afflictions {
             self.hit_affliction(i, flag, cx);

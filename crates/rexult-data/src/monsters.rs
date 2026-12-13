@@ -201,6 +201,52 @@ pub fn read_powers(game: &GameDir) -> Result<HashMap<u16, u8>> {
     Ok(out)
 }
 
+/// 打中會爆炸的武器或彈藥。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Explosive {
+    pub points: u8,
+    /// 傷害類型（Exult `Weapon_data::Damage_type`；0 一般、3 閃電、4 靈體…）。
+    pub kind: u8,
+}
+
+/// `WEAPONS.DAT` 與 `AMMO.DAT` 裡有爆炸位元的 shape。
+pub fn read_explosives(game: &GameDir) -> Result<HashMap<u16, Explosive>> {
+    let mut out = HashMap::new();
+    // （檔案、每筆長度、爆炸位元、傷害類型所在的 byte）
+    for (file, size, bit, type_at) in [("WEAPONS.DAT", 21, 2, 7), ("AMMO.DAT", 13, 64, 9)] {
+        let data = std::fs::read(game.file(file)?)?;
+        let Some((&count, rows)) = data.split_first() else { continue };
+        for e in rows.chunks_exact(size).take(count as usize) {
+            let (Some(&[lo, hi]), Some(&points), Some(&flags), Some(&types), Some(&last)) = (e.get(..2), e.get(6), e.get(7), e.get(type_at), e.last()) else { continue };
+            if flags & bit != 0 && !(size == 21 && last == 0xff) {
+                out.insert(u16::from_le_bytes([lo, hi]) & 0x3ff, Explosive { points, kind: types >> 4 });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 爆炸用哪張 `SPRITES.VGA` 圖與哪個音效（原版寫死，取自 Exult `shape_info.txt`）。
+pub fn explosion_look(kind: GameKind, shape: u16) -> (u16, Option<u16>) {
+    let (sprite, sfx) = match (kind, shape) {
+        (GameKind::SerpentIsle, 32) => (4, 41),
+        (_, 399) => (13, 65),
+        (_, 856) => (5, 65),
+        (GameKind::BlackGate, 639) => (8, 63),
+        (GameKind::SerpentIsle, 639) => (8, 128),
+        (GameKind::BlackGate, 554) => (19, 7),
+        (GameKind::SerpentIsle, 554) => (19, 40),
+        (GameKind::BlackGate, 621 | 702 | 704) => (4, 9),
+        (GameKind::SerpentIsle, 621 | 704) => (4, 42),
+        (GameKind::BlackGate, 78) => (4, 8),
+        (GameKind::BlackGate, 565) => (18, 7),
+        (GameKind::BlackGate, 287) => (23, 65),
+        (GameKind::SerpentIsle, 287) => (23, 20),
+        _ => return (5, None),
+    };
+    (sprite, Some(sfx))
+}
+
 /// `ARMOR.DAT`：shape → 防護值（每筆 10 bytes：shape:u16、prot:u8…）。
 pub fn read_armor(game: &GameDir) -> Result<HashMap<u16, u8>> {
     read_table(game, "ARMOR.DAT", 10, 2)

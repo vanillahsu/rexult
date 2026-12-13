@@ -390,7 +390,16 @@ impl GameView {
         let Some(to) = to else { return };
         self.bolts.push((from.0 as f32, from.1 as f32, to.0 as f32, to.1 as f32, 0));
         self.dirty = true;
+        // 爆炸性的法術和武器：打到哪裡炸到哪裡。
+        let z = match aim {
+            Aim::Npc(t) => l.map.npcs.get(t).map_or(0, |n| n.tz),
+            Aim::Tile(..) => l.map.npcs.get(attacker).map_or(0, |n| n.tz),
+        };
+        if self.detonate(rexult_data::combat::Detonation { at: (to.0, to.1, z), weapon, ammo: None, strength }) {
+            return;
+        }
         let Aim::Npc(t) = aim else { return };
+        let Ok(l) = &mut self.data else { return };
         let points = l.weapons.get(&weapon).copied().unwrap_or(1) as i64;
         let lost = rexult_data::combat::usecode_damage(strength, points, 0, 0, &mut |n| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
@@ -621,7 +630,7 @@ impl GameView {
                 }
                 Event::Explode { at } => {
                     let at = (at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16, at.2.clamp(0, 255) as u8);
-                    self.blasts.push(super::explosion::Blast { at, wait: 2 });
+                    self.blasts.push(super::explosion::Blast::keg(at));
                     continue;
                 }
                 Event::Lightning => {
