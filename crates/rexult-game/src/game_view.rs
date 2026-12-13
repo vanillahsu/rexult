@@ -217,6 +217,7 @@ mod hunger;
 mod monsters;
 mod picture;
 mod sailing;
+mod saves;
 mod scripts;
 mod sign;
 mod sleep;
@@ -562,6 +563,7 @@ pub struct GameView {
     opened_doors: Vec<doors::OpenedDoor>,
     theft: guards::Theft,
     hunger: hunger::Hunger,
+    saves: saves::Saves,
     /// 上一次有人呼救的時間。
     last_cry: Option<std::time::Instant>,
     /// 按住右鍵走路中（上一步有走成）。
@@ -844,6 +846,7 @@ impl GameView {
             opened_doors: Vec::new(),
             theft: Default::default(),
             hunger: Default::default(),
+            saves: Default::default(),
             last_cry: None,
             striding: false,
             telekinesis: None,
@@ -2076,6 +2079,7 @@ impl GameView {
         self.npc_view = None;
         self.show_stats = false;
         self.show_spells = false;
+        self.close_saves();
         self.open.clear();
         self.drag = None;
         self.win_drag = None;
@@ -2084,7 +2088,7 @@ impl GameView {
     /// 開著任何視窗（Exult 的 gump 會暫停遊戲），或戰鬥中按了暫停。劇情進行中不停。
     fn paused(&self) -> bool {
         let story = self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless());
-        let gump = self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || !self.open.is_empty();
+        let gump = self.saves_open() || self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
     }
 
@@ -5201,6 +5205,7 @@ impl Render for GameView {
                         cx.notify();
                     })))
                     .child(div().text_sm().child(self.hp_text()))
+                    .child(Button::new("saves").label("存檔（O）").on_click(cx.listener(|t, _, _, cx| t.toggle_saves(cx))))
                     .child(Button::new("help").label("說明（H）").on_click(cx.listener(|t, _, _, cx| {
                         t.show_help = !t.show_help;
                         cx.notify();
@@ -5386,6 +5391,7 @@ impl Render for GameView {
                                 t.close_all();
                                 cx.notify();
                             }
+                            "o" => t.toggle_saves(cx),
                             "f5" => t.save_game(cx),
                             "f9" => t.load_game(cx),
                             "v" => t.cycle_scaling(cx),
@@ -5428,7 +5434,7 @@ impl Render for GameView {
                             "右鍵：按住朝滑鼠方向走（越遠越快）；雙擊走到該處",
                             "方向鍵：移動　空白鍵：與附近的人對話",
                             "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
-                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：存檔/讀檔",
+                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位",
                             "V：切換畫質（原始像素／銳利放大／平滑放大）",
                         ];
                         d.child(
@@ -5472,6 +5478,7 @@ impl Render for GameView {
                             ),
                         )
                     })
+                    .children(self.saves_panel(cx))
                     .when(self.confirm_quit, |d| {
                         d.child(
                             div().id("quit-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(

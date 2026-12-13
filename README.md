@@ -75,6 +75,7 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
 - 鎖住的箱子（`locked chest` 等）打不開、放不進東西，雙擊會說「Locked」；雙擊鑰匙再點箱子，quality 相符就開鎖。
 - 狀態法術有效：隱形的人敵人看不到、保護加防禦、神力與詛咒影響屬性、被魅惑的會倒戈；過一兩分鐘解除，復活也會解除。
 - NPC 走到關著沒鎖的門會開門，走過後關上。
+- 按 O 開存檔欄位（10 欄；第一欄就是 F5／F9 的快速存檔，覆蓋前會再問一次）。
 - 開著背包、角色、法術書或容器視窗時遊戲暫停（同 Exult）；戰鬥中按空白鍵暫停／繼續。
 - 左鍵單擊 NPC：顯示名字；雙擊 NPC 或按空白鍵：對話（太遠會先走過去）；雙擊主角：打開裝備與背包（同 Exult）。
 - 雙擊物件：執行該 shape 的原版 usecode（事件 1）。VM 認得世界物件（`get/set_item_shape/frame/quality`、`find_nearby`、`move_object`、`create_new_object`…），執行後把差異套回世界。門就是這樣開的：原版 usecode 把門換成轉開的外形並移出門口；主角把所有門當作實心物件，NPC 尋路則不看門。
