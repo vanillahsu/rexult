@@ -7,6 +7,8 @@ pub const TYPE_TELEPORT: u8 = 7;
 pub const TYPE_PATH: u8 = 9;
 /// 啟動條件「外部」：只由按鈕蛋或劇情啟動。
 pub const CRITERIA_EXTERNAL: u8 = 7;
+/// 啟動條件「有東西放上」：由拖放物品啟動，走過去不算。
+pub const CRITERIA_SOMETHING_ON: u8 = 6;
 
 #[derive(Debug, Clone)]
 pub struct Egg {

@@ -8,7 +8,7 @@
 //! 255 = 特殊資料（`type:u8, len:u16, data`）；一般項目長度為 6/10（簡單）、12/13（容器、屍體）、14/18（法術書）。
 //! 容器後面緊跟其內容物，以 0/1 結尾。
 
-use crate::egg::CRITERIA_EXTERNAL;
+use crate::egg::{CRITERIA_EXTERNAL, CRITERIA_SOMETHING_ON};
 use crate::flex::Flex;
 use crate::forge::{self, Forge};
 use crate::game::GameDir;
@@ -2102,6 +2102,24 @@ impl WorldMap {
         events
     }
 
+    /// 一件東西放到 `at` 或從那裡拿起（Exult `something_on`）：踩不到、只認物品的機關。
+    pub fn check_eggs_under(&mut self, (x, y, z): (i32, i32, i32), hour: i64, mut roll: impl FnMut() -> u8) -> Vec<EggEvent> {
+        let mut events = Vec::new();
+        for i in 0..self.eggs.len() {
+            let Some(g) = self.eggs.get(i) else { continue };
+            let (x0, y0, x1, y1) = g.area;
+            let under = g.criteria == CRITERIA_SOMETHING_ON && (z - g.tz as i32) / 4 == 0 && (x0..=x1).contains(&x) && (y0..=y1).contains(&y);
+            let spent = g.hatched && !g.auto_reset;
+            let asleep = g.nocturnal && (5..21).contains(&hour);
+            if under && !spent && !asleep && (g.prob >= 100 || roll() <= g.prob) {
+                self.hatch(i, &mut events, &mut roll);
+            }
+        }
+        // 傳送只帶得走隊伍，東西觸發的傳送蛋沒有作用。
+        events.retain(|e| !matches!(e, EggEvent::Teleport(..)));
+        events
+    }
+
     /// 蛋 `i` 孵化（Exult `Egg_object::hatch_now`）。按鈕蛋會再孵化附近等外部啟動的蛋。
     fn hatch(&mut self, i: usize, events: &mut Vec<EggEvent>, roll: &mut impl FnMut() -> u8) {
         let Some(g) = self.eggs.get_mut(i) else { return };
@@ -2148,6 +2166,18 @@ mod egg_tests {
     fn egg(tx: u16, kind: u8, criteria: u8, data1: u16, data2: u16) -> Egg {
         let area = if criteria == 7 { (0, 0, -1, -1) } else { (tx as i32, 100, tx as i32, 100) };
         Egg { tx, ty: 100, tz: 0, shape: 275, frame: 0, kind, criteria, distance: 0, prob: 100, nocturnal: false, once: true, hatched: false, auto_reset: false, data1, data2, data3: 0, area }
+    }
+
+    #[test]
+    fn eggs_under_things_fire_when_something_is_put_there() {
+        let mut lamp = egg(100, 5, 6, 0, 0x500);
+        lamp.auto_reset = true;
+        let mut map = WorldMap { eggs: vec![egg(100, 5, 6, 0, 0x501), lamp], ..Default::default() };
+        // 走過去不算；放東西上去才算，一次性的只算一次。
+        assert!(map.check_eggs((100, 100, 0), (99, 100), 12, || 1).is_empty());
+        assert!(map.check_eggs_under((100, 100, 4), 12, || 1).is_empty(), "太高");
+        assert_eq!(map.check_eggs_under((100, 100, 1), 12, || 1).len(), 2);
+        assert_eq!(map.check_eggs_under((100, 100, 0), 12, || 1).len(), 1);
     }
 
     #[test]

@@ -1155,6 +1155,27 @@ impl GameView {
             *rng ^= *rng << 17;
             (*rng % 100) as u8 + 1
         });
+        self.apply_egg_events(events, cx);
+    }
+
+    /// 東西放到或拿離地面：啟動壓在下面的機關。
+    fn eggs_under(&mut self, (x, y, z): (u16, u16, u8), cx: &mut Context<Self>) {
+        let hour = (self.clock / 60) as i64;
+        let rng = &mut self.rng;
+        let Ok(l) = &mut self.data else { return };
+        let events = l.map.check_eggs_under((x as i32, y as i32, z as i32), hour, || {
+            *rng ^= *rng << 13;
+            *rng ^= *rng >> 7;
+            *rng ^= *rng << 17;
+            (*rng % 100) as u8 + 1
+        });
+        if !events.is_empty() {
+            self.apply_egg_events(events, cx);
+        }
+    }
+
+    fn apply_egg_events(&mut self, events: Vec<rexult_data::state::EggEvent>, cx: &mut Context<Self>) {
+        let Ok(l) = &mut self.data else { return };
         let mut voices = Vec::new();
         let mut missiles = Vec::new();
         for ev in events {
@@ -3771,6 +3792,8 @@ impl GameView {
             };
         // 取出來源。
         let mut dest = dest;
+        // 放下或拿起的地面位置。
+        let mut touched = Vec::new();
         match &d.src {
             DragSrc::Item(from, n) => {
                 if self.take_item(from, *n).is_none() {
@@ -3789,6 +3812,7 @@ impl GameView {
             DragSrc::World(ci, i) => {
                 let Ok(l) = &mut self.data else { return };
                 let gone = l.map.objects[*ci].remove(*i);
+                touched.push((gone.tx, gone.ty, gone.tz));
                 l.map.books.remove(&(gone.tx, gone.ty, gone.tz, gone.shape));
                 l.map.owned.remove(&(gone.tx, gone.ty, gone.tz, gone.shape));
                 if let Some(k) = src_key {
@@ -3822,6 +3846,7 @@ impl GameView {
                 let Some((tx, ty)) = ground else { return };
                 if let Ok(l) = &mut self.data {
                     place_on_ground(&mut l.map, &l.infos, item, tx, ty, az);
+                    touched.push((tx, ty, az));
                     self.dirty = true;
                     self.status = format!("放下了{name}").into();
                 }
@@ -3829,6 +3854,9 @@ impl GameView {
         }
         if stolen {
             self.theft(cx);
+        }
+        for at in touched {
+            self.eggs_under(at, cx);
         }
         cx.notify();
     }
