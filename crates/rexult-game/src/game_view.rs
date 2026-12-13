@@ -2086,8 +2086,13 @@ impl GameView {
     }
 
     /// 開著任何視窗（Exult 的 gump 會暫停遊戲），或戰鬥中按了暫停。劇情進行中不停。
+    /// 有劇情正在進行（昏迷、睡覺、對話、排隊的呼叫、會結束的 script、走到定點的回呼）。
+    fn story_running(&self) -> bool {
+        self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || !self.walks.is_empty() || self.scripts.iter().any(|r| !r.script.endless())
+    }
+
     fn paused(&self) -> bool {
-        let story = self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless());
+        let story = self.story_running();
         let gump = self.saves_open() || self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
     }
@@ -4270,12 +4275,13 @@ impl GameView {
         cx.notify();
     }
 
-    /// 開場劇情把聖者定住了（Exult `dont_move` 旗標；黑月之門裡同時代表隱形）。
-    /// 只在開場演完前照做：之後的劇情常靠路徑走完的回呼解除，那些還沒做，照做會永遠動不了。
+    /// 劇情把聖者定住了（Exult `dont_move` 旗標；黑月之門裡同時代表隱形）。
+    /// 開場演完後，只在劇情還在跑（script、走路、排隊的呼叫）時照做：
+    /// 萬一解除的那一步沒做到，玩家也不會永遠動不了。
     fn frozen(&self, cx: &Context<Self>) -> bool {
         let done = if self.is_si { SI_DID_FIRST_SCENE } else { BG_DID_FIRST_SCENE };
         let talk = self.talk.read(cx);
-        talk.npc_flag(0, DONT_MOVE) && !talk.global_flag(done)
+        talk.npc_flag(0, DONT_MOVE) && (!talk.global_flag(done) || self.story_running())
     }
 
     fn save_game(&mut self, cx: &mut Context<Self>) {
