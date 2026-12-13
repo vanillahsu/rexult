@@ -73,6 +73,7 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
 - 開新遊戲先輸入名字（可用中文，最多 16 字，留空是「聖者」）並選性別；名字與性別會存進存檔，劇情裡的角色用這個名字稱呼你。
 - usecode 看得到背包、隊友與容器裡每件物品的 quality：`count_objects`／`remove_*` 依指定對象（全隊、某個隊友或容器）與 quality 篩選、`add_*` 給的 quality（例如鑰匙編號）會保留、`find_object` 找得到物品、經 `get_cont_items` 改的外形與 quality 會寫回。
 - 鎖住的箱子（`locked chest` 等）打不開、放不進東西，雙擊會說「Locked」；雙擊鑰匙再點箱子，quality 相符就開鎖。
+- NPC 走到關著沒鎖的門會開門，走過後關上。
 - 開著背包、角色、法術書或容器視窗時遊戲暫停（同 Exult）；戰鬥中按空白鍵暫停／繼續。
 - 左鍵單擊 NPC：顯示名字；雙擊 NPC 或按空白鍵：對話（太遠會先走過去）；雙擊主角：打開裝備與背包（同 Exult）。
 - 雙擊物件：執行該 shape 的原版 usecode（事件 1）。VM 認得世界物件（`get/set_item_shape/frame/quality`、`find_nearby`、`move_object`、`create_new_object`…），執行後把差異套回世界。門就是這樣開的：原版 usecode 把門換成轉開的外形並移出門口；主角把所有門當作實心物件，NPC 尋路則不看門。

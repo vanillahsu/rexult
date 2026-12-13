@@ -1,4 +1,4 @@
-//! 聖者照路徑走時自己開門、過去後關上（Exult 的 `Path_walking_actor_action::open_door`）。
+//! 聖者和 NPC 照路徑走時自己開門、過去後關上（Exult 的 `Path_walking_actor_action::open_door`）。
 
 use super::*;
 use rexult_data::map::WorldMap;
@@ -16,7 +16,12 @@ pub(super) struct OpenedDoor {
     side: i32,
     /// 聖者走到另一側了：等附近的隊友也過去就關。
     passed: bool,
+    /// 開門的是哪個 NPC；`None` = 聖者。
+    npc: Option<usize>,
 }
+
+/// NPC 開門只在聖者看得到的範圍做。
+const WATCHED: i32 = 24;
 
 /// 離門洞超過這麼遠就算沒走過去（不關），也是等隊友的範圍。
 const NEAR: i32 = 3;
@@ -52,8 +57,29 @@ impl GameView {
         let Some((ci, i, door, doorway)) = found else { return false };
         let side = side_of(&doorway, (ax, ay));
         let Some(panel) = self.work_door(ci, i, (door.tx, door.ty), cx) else { return false };
-        self.opened_doors.push(OpenedDoor { panel, doorway, side, passed: false });
+        self.opened_doors.push(OpenedDoor { panel, doorway, side, passed: false, npc: None });
         true
+    }
+
+    /// 附近的 NPC 下一步要穿過沒上鎖的關著的門時，替他打開（一次一扇）。隊友跟著聖者走，不算。
+    pub(super) fn open_doors_for_npcs(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.avatar() else { return };
+        let Ok(l) = &self.data else { return };
+        let found = l.map.npcs.iter().enumerate().skip(1).find_map(|(n, npc)| {
+            let far = (npc.cur.0 as i32 - at.0 as i32).abs().max((npc.cur.1 as i32 - at.1 as i32).abs()) > WATCHED;
+            if far || npc.unused || npc.follow || npc.path_goal.is_none_or(|g| g == npc.cur) {
+                return None;
+            }
+            let &next = npc.path.last()?;
+            l.map.doors_near(&l.infos, next.0, next.1, 2).into_iter().find_map(|(ci, i)| {
+                let o = l.map.objects[ci][i];
+                let doorway = WorldMap::door_footprint(&l.infos, &o);
+                (o.frame % 4 == 0 && o.tz.abs_diff(npc.tz) < 5 && doorway.contains(&next)).then_some((n, ci, i, o, doorway))
+            })
+        });
+        let Some((n, ci, i, door, doorway)) = found else { return };
+        let Some(panel) = self.work_door(ci, i, (door.tx, door.ty), cx) else { return };
+        self.opened_doors.push(OpenedDoor { panel, doorway, side: 0, passed: false, npc: Some(n) });
     }
 
     /// 聖者走到門的另一側、附近的隊友也過去後把門帶上。
@@ -65,6 +91,15 @@ impl GameView {
         let Ok(l) = &self.data else { return };
         let mut ready = Vec::new();
         self.opened_doors.retain_mut(|door| {
+            if let Some(i) = door.npc {
+                // 開門的人走開了、門洞裡也沒人，就帶上。
+                let near = l.map.npcs.get(i).is_some_and(|n| !n.unused && distance(&door.doorway, n.cur) <= 1);
+                let blocked = l.map.npcs.iter().any(|n| !n.unused && n.shape != 0 && door.doorway.contains(&n.cur));
+                if !near && !blocked {
+                    ready.push(door.panel);
+                }
+                return near || blocked;
+            }
             if !door.passed {
                 // 還沒走過去就改走別處：不關了。
                 if distance(&door.doorway, at) > NEAR {

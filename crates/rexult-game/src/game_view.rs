@@ -1025,6 +1025,7 @@ impl GameView {
             return;
         }
         self.close_door_behind(cx);
+        self.open_doors_for_npcs(cx);
         self.sweep_temporary(cx);
         if self.opening.is_none() {
             // 重新開始時不重播當下正在跑的 script。
