@@ -1524,8 +1524,18 @@ fn friendly_summons_fight_foes() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let field =
-        Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), explosive: &Default::default(), party_fights: false };
+    let field = Field {
+        col: &col,
+        closed: &closed,
+        shots: &shots,
+        weapons: &weapons,
+        armor: &armor,
+        ammo_family: &families,
+        ammo_damage: &Default::default(),
+        powers: &Default::default(),
+        explosive: &Default::default(),
+        party_fights: false,
+    };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     // 只留聖者，免得城裡的 NPC 擋路。
     m.npcs.truncate(1);
@@ -1592,8 +1602,18 @@ fn party_fights_in_combat_mode() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let mut field =
-        Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), explosive: &Default::default(), party_fights: false };
+    let mut field = Field {
+        col: &col,
+        closed: &closed,
+        shots: &shots,
+        weapons: &weapons,
+        armor: &armor,
+        ammo_family: &families,
+        ammo_damage: &Default::default(),
+        powers: &Default::default(),
+        explosive: &Default::default(),
+        party_fights: false,
+    };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     let mut mate = m.npcs[1].clone();
     mate.follow = true;
@@ -1700,8 +1720,18 @@ fn heavy_blow_kills_a_companion() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let field =
-        Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), explosive: &Default::default(), party_fights: false };
+    let field = Field {
+        col: &col,
+        closed: &closed,
+        shots: &shots,
+        weapons: &weapons,
+        armor: &armor,
+        ammo_family: &families,
+        ammo_damage: &Default::default(),
+        powers: &Default::default(),
+        explosive: &Default::default(),
+        party_fights: false,
+    };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     let mut mate = m.npcs[1].clone();
     mate.follow = true;
@@ -1865,8 +1895,18 @@ fn foes_prefer_conscious_targets() {
     let monsters = rexult_data::monsters::read_monsters(&g).unwrap();
     let col = rexult_data::walk::Collision::build(&m, &infos);
     let (closed, shots, weapons, armor, families) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-    let field =
-        Field { col: &col, closed: &closed, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &families, powers: &Default::default(), explosive: &Default::default(), party_fights: false };
+    let field = Field {
+        col: &col,
+        closed: &closed,
+        shots: &shots,
+        weapons: &weapons,
+        armor: &armor,
+        ammo_family: &families,
+        ammo_damage: &Default::default(),
+        powers: &Default::default(),
+        explosive: &Default::default(),
+        party_fights: false,
+    };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     m.npcs.truncate(1);
     m.npcs[0].props[0] = 30;
@@ -2720,6 +2760,7 @@ fn weapons_and_monsters_have_attack_sounds() {
             weapons: &weapons,
             armor: &armor,
             ammo_family: &families,
+            ammo_damage: &Default::default(),
             powers: &Default::default(),
             explosive: &Default::default(),
             party_fights: false,

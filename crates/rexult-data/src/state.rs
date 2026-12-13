@@ -117,6 +117,8 @@ pub struct Npc {
     pub monster: bool,
     /// usecode 指定要打的對手（`set_opponent`）。
     pub opponent: Option<usize>,
+    /// 再過幾個戰鬥 tick 才能出手。
+    pub swing: u8,
     /// 隨身物品（`npc.dat` 之後的 IREG 內容）。
     pub items: Vec<Item>,
     /// 剛照隊形走了一步：等聖者停下才站好，日程計時器不要中途打回站姿。
@@ -805,6 +807,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             roam: None,
             monster: false,
             opponent: None,
+            swing: 0,
             attack_mode: 0,
             picked: None,
             items: Vec::new(),
@@ -2116,6 +2119,7 @@ impl WorldMap {
             roam: None,
             monster: true,
             opponent: None,
+            swing: 0,
             attack_mode: 0,
             picked: None,
             items: Vec::new(),

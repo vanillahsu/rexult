@@ -25,6 +25,8 @@ pub struct Field<'a> {
     pub weapons: &'a HashMap<u16, u8>,
     pub armor: &'a HashMap<u16, u8>,
     pub ammo_family: &'a HashMap<u16, u16>,
+    /// 彈藥追加的傷害。
+    pub ammo_damage: &'a HashMap<u16, u8>,
     /// 武器與彈藥的能力位元（[`crate::monsters::read_powers`]）。
     pub powers: &'a HashMap<u16, u8>,
     /// 打中會爆炸的武器與彈藥。
@@ -75,6 +77,37 @@ pub const POISONED: u32 = 8;
 pub fn roll_to_win(attacker: i64, defender: i64, roll: &mut dyn FnMut(u32) -> u32) -> bool {
     let r = i64::from(roll(30));
     r != 0 && (r == 29 || r + attacker - defender >= 14)
+}
+
+/// Exult `Obj_flags::protection`：防禦值加 3。
+const PROTECTION: u32 = 9;
+
+/// 兩次出手間隔幾個 250ms 的 tick。Exult `Combat_schedule`：每 200ms 累積一次敏捷到 30 才能出手，
+/// 加上揮擊與收手的 4 格動畫。
+pub fn swing_ticks(dexterity: i64) -> u8 {
+    let dex = dexterity.clamp(1, 1000);
+    // ceil((30 / dex + 4) * 200 / 250)
+    ((4 * (30 + 4 * dex) + 5 * dex - 1) / (5 * dex)).clamp(1, 255) as u8
+}
+
+/// 遠程的命中加成（Exult `attack_target`）：加 6；丟出去的武器（`uses` 1 差、2 好）越遠越難中。
+pub fn ranged_bonus(uses: u8, distance: i32) -> i64 {
+    6 - i64::from(match uses {
+        1 => distance,
+        2 => distance / 2,
+        _ => 0,
+    })
+}
+
+/// 守方的防禦值：戰鬥值，有保護狀態的加 3。
+pub fn defence_of(n: &Npc) -> i64 {
+    n.props[4] + if n.flags >> PROTECTION & 1 != 0 { 3 } else { 0 }
+}
+
+/// 出一次手：先擲命中（`try_to_hit`），中了再算傷害（`apply_damage`，可能被護甲全擋掉）。
+/// 沒中回 `None`。
+pub fn strike(attack: i64, defence: i64, strength: i64, weapon: i64, armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Option<i64> {
+    roll_to_win(attack, defence, roll).then(|| usecode_damage(strength, weapon, 0, armor, roll))
 }
 
 pub fn armor_of(table: &HashMap<u16, u8>, shapes: impl Iterator<Item = u16>) -> i64 {
@@ -284,13 +317,14 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             _ if victim.monster => victim.props[6],
             _ => armor_of(field.armor, victim.items.iter().map(|i| i.shape)),
         };
+        let defence = defence_of(victim);
         let d = distance(pos, tpos);
         let Some(n) = npcs.get_mut(i) else { continue };
         let strength = n.props[0];
+        let (skill, dexterity) = (n.props[4], n.props[1]);
+        n.swing = n.swing.saturating_sub(1);
         // 身上傷害最高的武器；沒有就看這個外形本身是不是武器（怪物的爪牙）。
         let weapon_shape = n.items.iter().filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape))).max().map(|w| w.1).or_else(|| field.weapons.contains_key(&n.shape).then_some(n.shape));
-        // 隊友算上身上最好的武器。
-        let wielded = if n.follow { n.items.iter().filter_map(|it| field.weapons.get(&it.shape)).map(|&w| w as i64).max().unwrap_or(0) } else { 0 };
         // 射得到（射程內、中間沒有牆）就站定了射。
         let shot = (d > 1).then(|| ranged_attack(n.monster.then_some(n.shape), &n.items, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
             d <= (s.range as i32).min(RANGE) && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
@@ -301,26 +335,33 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         // 這次用的武器與彈藥。
         let mut used: (Option<u16>, Option<u16>) = (None, None);
         let power_of = |s: Option<u16>| s.and_then(|s| field.powers.get(&s)).copied().unwrap_or(0);
+        // 沒有武器的至少算 1 點（Exult）。
+        let points = |s: Option<u16>| s.and_then(|s| field.weapons.get(&s)).map_or(1, |&w| i64::from(w));
         if d <= 1 && (tz as i32 - z as i32).abs() <= 3 {
             n.path.clear();
             n.path_goal = None;
-            if roll(100) < 25 {
+            if n.swing == 0 {
+                n.swing = swing_ticks(dexterity);
                 out.swings.push((i, weapon_shape));
-                damage = (1 + roll(100) as i64 % (strength / 4).max(2) + n.props[4] / 4 + wielded / 2 - prot / 2).max(1);
-                hit = Some(power_of(weapon_shape));
                 used = (weapon_shape, None);
+                if let Some(dealt) = strike(skill, defence, strength, points(weapon_shape), prot, roll) {
+                    damage = dealt;
+                    hit = Some(power_of(weapon_shape));
+                }
             }
         } else if let Some(shot) = shot {
             n.path.clear();
             n.path_goal = None;
-            // 每秒 4 次判定：8% 約每 3 秒射一發（近戰的 25% 用在遠處會瞬間打倒聖者）。
-            if roll(100) < 8 {
-                let weapon = field.weapons.get(&shot.weapon).copied().unwrap_or(1) as i64;
-                damage = (weapon + roll(100) as i64 % (strength / 4).max(2) - prot / 2).max(1);
+            if n.swing == 0 {
+                n.swing = swing_ticks(dexterity);
+                let uses = field.shots.get(&shot.weapon).map_or(0, |w| w.uses);
+                let ammo = shot.ammo.and_then(|k| n.items.get(k)).map(|it| it.shape);
+                let extra = ammo.and_then(|s| field.ammo_damage.get(&s)).map_or(0, |&w| i64::from(w));
+                let dealt = strike(skill + ranged_bonus(uses, d), defence, strength, points(Some(shot.weapon)) + extra, prot, roll);
+                damage = dealt.unwrap_or(0);
                 out.swings.push((i, Some(shot.weapon)));
                 out.bolts.push((pos.0 as f32, pos.1 as f32, tpos.0 as f32, tpos.1 as f32));
-                let ammo = shot.ammo.and_then(|k| n.items.get(k)).map(|it| it.shape);
-                hit = Some(power_of(Some(shot.weapon)) | power_of(ammo));
+                hit = dealt.map(|_| power_of(Some(shot.weapon)) | power_of(ammo));
                 used = (Some(shot.weapon), ammo);
                 if let Some(item) = shot.ammo.and_then(|k| n.items.get_mut(k).map(|it| (k, it))) {
                     let (k, it) = item;
@@ -339,14 +380,17 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 n.path = p;
             }
         }
-        let Some(powers) = hit else { continue };
         let (weapon, ammo) = used;
         if let Some(weapon) = weapon.filter(|&w| field.explosive.contains_key(&w) || ammo.is_some_and(|a| field.explosive.contains_key(&a))) {
             out.blasts.push(Detonation { at: (tpos.0, tpos.1, tz), weapon, ammo, strength });
             continue;
         }
+        let Some(powers) = hit else { continue };
         if powers & power::NO_DAMAGE != 0 {
             damage = 0;
+        } else if damage == 0 {
+            // 護甲全擋掉了：武器的附帶能力也不生效。
+            continue;
         }
         if let Some(v) = npcs.get(t) {
             let intelligence = npcs.get(i).map_or(16, |a| a.props[2]);
@@ -386,6 +430,21 @@ mod tests {
     }
 
     #[test]
+    fn swing_timing_follows_dexterity() {
+        assert_eq!((swing_ticks(30), swing_ticks(18), swing_ticks(10), swing_ticks(1)), (4, 5, 6, 28));
+        assert_eq!(swing_ticks(0), swing_ticks(1));
+    }
+
+    #[test]
+    fn strike_rolls_to_hit_before_damage() {
+        assert_eq!(strike(10, 10, 30, 8, 0, &mut |_| 0), None, "最小的骰一定沒中");
+        let mut max = |n: u32| n - 1;
+        assert_eq!(strike(10, 10, 30, 8, 0, &mut max), Some(18));
+        assert_eq!(strike(10, 10, 3, 1, 40, &mut max), Some(0), "護甲擋掉全部");
+        assert_eq!((ranged_bonus(3, 8), ranged_bonus(1, 8), ranged_bonus(2, 8)), (6, -2, 2));
+    }
+
+    #[test]
     fn usecode_damage_follows_exult() {
         // 每次都擲最大值。
         let mut max = |n: u32| n - 1;
@@ -418,7 +477,18 @@ mod affliction_tests {
         let (shots, armor, family) = Default::default();
         let weapons = HashMap::from([(529, 3)]);
         let powers = HashMap::from([(529, power::POISON)]);
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: false };
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            powers: &powers,
+            explosive: &Default::default(),
+            party_fights: false,
+        };
         // 出手要擲得小（< 25%），能力骰要擲最大。
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
         assert!(out.hurt > 0);
@@ -440,7 +510,18 @@ mod affliction_tests {
         let (shots, armor, family) = Default::default();
         let weapons = HashMap::from([(499, 3)]);
         let powers = HashMap::from([(499, power::PARALYZE)]);
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: false };
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            powers: &powers,
+            explosive: &Default::default(),
+            party_fights: false,
+        };
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
         assert_eq!(out.afflictions, vec![(0, PARALYZED)]);
         assert!(!map.npcs[0].out_cold());
@@ -462,7 +543,18 @@ mod affliction_tests {
         map.npcs[m].flags |= 1 << ASLEEP;
         let (col, none) = (Collision::open(), Default::default());
         let (shots, armor, family, weapons, powers) = Default::default();
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: false };
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            powers: &powers,
+            explosive: &Default::default(),
+            party_fights: false,
+        };
         let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
         assert_eq!((out.hurt, out.swings.len(), out.casters.len()), (0, 0, 0));
         assert!(map.npcs[m].immobile());
@@ -485,7 +577,18 @@ mod affliction_tests {
         let (shots, armor, family, powers) = Default::default();
         let weapons = HashMap::from([(500, 3)]);
         let explosive = HashMap::from([(500, Explosive { points: 3, kind: 1 })]);
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &explosive, party_fights: false };
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            powers: &powers,
+            explosive: &explosive,
+            party_fights: false,
+        };
         let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
         assert_eq!(out.hurt, 0);
         assert_eq!(out.blasts, vec![Detonation { at: (100, 100, 0), weapon: 500, ammo: None, strength: 10 }]);
@@ -536,7 +639,18 @@ mod mode_tests {
         map.npcs.push(friend);
         let (col, none) = (Collision::open(), Default::default());
         let (shots, armor, family, weapons, powers) = Default::default();
-        let field = Field { col: &col, closed: &none, shots: &shots, weapons: &weapons, armor: &armor, ammo_family: &family, powers: &powers, explosive: &Default::default(), party_fights: true };
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            powers: &powers,
+            explosive: &Default::default(),
+            party_fights: true,
+        };
         let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
         assert!(out.busy.contains(&3), "不會被拉回去跟隨");
         let friend = &map.npcs[3];

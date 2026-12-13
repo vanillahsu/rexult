@@ -257,6 +257,7 @@ pub(crate) struct Loaded {
     /// 各武器出手的音效。
     weapon_sfx: std::collections::HashMap<u16, u16>,
     ammo_family: std::collections::HashMap<u16, u16>,
+    ammo_damage: std::collections::HashMap<u16, u8>,
     powers: std::collections::HashMap<u16, u8>,
     explosives: std::collections::HashMap<u16, rexult_data::monsters::Explosive>,
     equip: Vec<Vec<rexult_data::monsters::Gear>>,
@@ -693,6 +694,7 @@ impl GameView {
             let powers = rexult_data::monsters::read_powers(game).unwrap_or_default();
             let explosives = rexult_data::monsters::read_explosives(game).unwrap_or_default();
             let ammo_family = rexult_data::monsters::read_ammo_family(game).unwrap_or_default();
+            let ammo_damage = rexult_data::monsters::read_ammo_damage(game).unwrap_or_default();
             let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
             let shared_infos = Arc::new(infos.clone());
@@ -720,6 +722,7 @@ impl GameView {
                 shots,
                 weapon_sfx,
                 ammo_family,
+                ammo_damage,
                 powers,
                 explosives,
                 equip,
@@ -1710,7 +1713,8 @@ impl GameView {
 
     /// 主角攻擊 NPC `num`：距離 2 格內才打得到；命中看敏捷，傷害看力量；打死就倒下並掉出隨身物品。
     fn attack(&mut self, num: usize, cx: &mut Context<Self>) {
-        let (r1, r2) = (self.rand(100), self.rand(1000));
+        // 命中一顆、傷害三顆。
+        let dice: [u32; 4] = [(); 4].map(|_| self.rand(1 << 16));
         let arm = self.weapon_reach();
         let wielded = self
             .data
@@ -1724,7 +1728,7 @@ impl GameView {
         let power_dice: [u32; 6] = [(); 6].map(|_| self.rand(30));
         let Ok(l) = &mut self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
-        let (apos, az, str_, dex, intelligence) = (a.cur, a.tz, a.props[0], a.props[1], a.props[2]);
+        let (apos, az, str_, skill, intelligence) = (a.cur, a.tz, a.props[0], a.props[4], a.props[2]);
         let Some(Reach { range: reach, ammo: spend, thrown }) = arm else { return };
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let d = (t.cur.0 as i32 - apos.0 as i32).abs().max((t.cur.1 as i32 - apos.1 as i32).abs());
@@ -1800,19 +1804,23 @@ impl GameView {
         }
         let Ok(l) = &mut self.data else { return };
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
-        if (r1 as i64) >= 45 + dex.clamp(0, 40) {
+        let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64
+            + if d > 1 { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
+        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, t.items.iter().map(|i| i.shape)) };
+        let bonus = if d > 1 { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
+        let mut rolls = dice.into_iter();
+        let Some(dealt) = combat::strike(skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| rolls.next().unwrap_or(0) % n.max(1)) else {
             self.status = format!("沒打中{}", t.name).into();
             cx.notify();
             return;
-        }
-        let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64;
-        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, t.items.iter().map(|i| i.shape)) };
+        };
         let powers = [wielded, ammo].into_iter().flatten().filter_map(|s| l.powers.get(&s)).fold(0, |a, &b| a | b);
         let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
-        let dmg = if harmless { 0 } else { (1 + (r2 as i64 % (str_ / 3).max(2)) + weapon / 2 - prot / 2).max(1) };
+        let dmg = if harmless { 0 } else { dealt };
         t.props[3] -= dmg;
         let mut dice = power_dice.into_iter();
-        let flags = combat::on_hit(powers, intelligence, t, &mut |_| dice.next().unwrap_or(0));
+        // 護甲全擋掉的那一下，武器的附帶能力也不生效。
+        let flags = if dmg > 0 || harmless { combat::on_hit(powers, intelligence, t, &mut |_| dice.next().unwrap_or(0)) } else { Vec::new() };
         let index = t.num;
         let name = t.name.clone();
         self.status = format!("打中{name}，傷害 {dmg}（剩 {}）", t.props[3].max(0)).into();
@@ -1848,6 +1856,7 @@ impl GameView {
             weapons: &l.weapons,
             armor: &l.armor,
             ammo_family: &l.ammo_family,
+            ammo_damage: &l.ammo_damage,
             powers: &l.powers,
             explosive: &l.explosives,
             party_fights: self.combat,
@@ -2708,7 +2717,8 @@ impl GameView {
                 self.path.clear();
                 // Exult `set_target`：之後自動追著這個對象打。
                 self.auto.target = Some(n);
-                self.attack(n, cx);
+                // 雙擊只是指定對象；出手一樣照敏捷的節奏，還沒到就由自動戰鬥接手。
+                self.swing_at(n, cx);
                 return;
             }
             if clicks >= 2 {

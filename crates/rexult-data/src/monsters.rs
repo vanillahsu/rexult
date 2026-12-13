@@ -154,6 +154,11 @@ pub fn read_weapons(game: &GameDir) -> Result<HashMap<u16, u8>> {
     read_table(game, "WEAPONS.DAT", 21, 6)
 }
 
+/// `AMMO.DAT`：彈藥 shape → 追加的傷害（每筆 13 bytes，傷害和武器一樣在第 6 個）。
+pub fn read_ammo_damage(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    read_table(game, "AMMO.DAT", 13, 6)
+}
+
 /// 資料檔裡的音效編號：黑門的要減 1；減完是負的、或是 255，表示沒有。
 fn effect_number(kind: GameKind, raw: i16) -> Option<u16> {
     u16::try_from(raw - i16::from(kind == GameKind::BlackGate)).ok().filter(|&n| n != 255)

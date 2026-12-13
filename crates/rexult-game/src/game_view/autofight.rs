@@ -3,10 +3,7 @@
 
 use super::GameView;
 use gpui_kit::Context;
-use rexult_data::combat::avatar_target;
-
-/// 出手間隔（250ms 的 tick 數）。
-const SWING_TICKS: u8 = 4;
+use rexult_data::combat::{avatar_target, swing_ticks};
 
 #[derive(Default)]
 pub(super) struct AutoFight {
@@ -15,12 +12,23 @@ pub(super) struct AutoFight {
 }
 
 impl GameView {
+    /// 聖者出一次手；離上一次太近就不動。
+    pub(super) fn swing_at(&mut self, num: usize, cx: &mut Context<Self>) {
+        if self.auto.cooldown > 0 {
+            return;
+        }
+        let dex = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(1, |a| a.props[1]);
+        self.auto.cooldown = swing_ticks(dex);
+        self.attack(num, cx);
+    }
+
     pub(super) fn auto_fight(&mut self, cx: &mut Context<Self>) {
+        // 戰鬥模式關掉也要倒數，否則切一下就能連打。
+        self.auto.cooldown = self.auto.cooldown.saturating_sub(1);
         if !self.combat {
             self.auto.target = None;
             return;
         }
-        self.auto.cooldown = self.auto.cooldown.saturating_sub(1);
         // 施法等動作播放中不打斷。
         if self.data.as_ref().is_ok_and(|l| l.map.npcs.first().is_some_and(|a| a.scripted)) {
             return;
@@ -40,10 +48,7 @@ impl GameView {
         let d = (from_i.0 - to_i.0).abs().max((from_i.1 - to_i.1).abs());
         let closed = &self.closed_doors;
         if d <= range && (d <= 1 || l.col.clear_line(from_i, to_i, z, &|x, y| closed.contains(&(x as u16, y as u16)))) {
-            if self.auto.cooldown == 0 {
-                self.auto.cooldown = SWING_TICKS;
-                self.attack(num, cx);
-            }
+            self.swing_at(num, cx);
             return;
         }
         // 走向目標旁邊：每個 tick 一步，不走進目標那一格。
