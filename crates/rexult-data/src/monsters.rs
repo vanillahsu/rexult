@@ -308,6 +308,8 @@ pub struct WeaponShot {
     pub ammo: i16,
     /// 飛彈每 100ms 前進幾格（Exult `missile_speed`）。
     pub speed: u8,
+    /// 丟出去會自己飛回來（魔法回力鏢之類）。
+    pub returns: bool,
 }
 
 pub fn read_weapon_shots(game: &GameDir) -> Result<HashMap<u16, WeaponShot>> {
@@ -327,7 +329,7 @@ pub fn read_weapon_shots(game: &GameDir) -> Result<HashMap<u16, WeaponShot>> {
             (0, _) => 1,
             _ => 4,
         };
-        out.insert(shape, WeaponShot { uses: (r >> 1) & 3, range: r >> 3, ammo: i16::from_le_bytes([e[2], e[3]]), speed });
+        out.insert(shape, WeaponShot { uses: (r >> 1) & 3, range: r >> 3, ammo: i16::from_le_bytes([e[2], e[3]]), speed, returns: e[9] & 1 != 0 });
     }
     Ok(out)
 }

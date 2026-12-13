@@ -1975,7 +1975,9 @@ impl WorldMap {
             let (tx, ty, tz) = n.display_pos();
             let (cx, cy) = (tx as usize / 16, ty as usize / 16);
             if cx < CHUNKS_PER_SIDE && cy < CHUNKS_PER_SIDE {
-                self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality: 0, temporary: false });
+                // 隱形的隊員照畫，但畫成半透明（`quality` 1）。
+                let quality = u8::from(n.flags & 1 != 0);
+                self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality, temporary: false });
                 placed += 1;
             }
         }

@@ -462,7 +462,14 @@ impl MapRenderer {
                     }
                     if let Some(f) = self.frame(o.shape, frame) {
                         let lft = 4 * o.tz as i32;
-                        self.blit(&mut under, (w, h), o.shape, f, o.tx as i32 * 8 + 7 - lft - f.xleft - ox, o.ty as i32 * 8 + 7 - lft - f.yabove - oy);
+                        let at = (o.tx as i32 * 8 + 7 - lft - f.xleft - ox, o.ty as i32 * 8 + 7 - lft - f.yabove - oy);
+                        if o.kind == ObjKind::Npc && o.quality == 1 {
+                            // 隱形的隊員：隔一點畫一點。
+                            let pixels = f.pixels.iter().enumerate().map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) { p } else { TRANSPARENT }).collect();
+                            self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at.0, at.1);
+                        } else {
+                            self.blit(&mut under, (w, h), o.shape, f, at.0, at.1);
+                        }
                     }
                 }
             }

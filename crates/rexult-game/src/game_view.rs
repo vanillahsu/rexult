@@ -1776,7 +1776,8 @@ impl GameView {
         if d > 2 {
             let mut removed = Vec::new();
             self.bolts.push((apos.0 as f32, apos.1 as f32, t.cur.0 as f32, t.cur.1 as f32, 0));
-            if let (Some(k), None) = (thrown, spend) {
+            let comes_back = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| s.returns);
+            if let (Some(k), None) = (thrown.filter(|_| !comes_back), spend) {
                 // 投擲：丟出一件，落在目標腳邊。
                 let (shape, frame) = (self.inventory[k].shape, self.inventory[k].frame);
                 if self.inventory[k].quantity > 1 {

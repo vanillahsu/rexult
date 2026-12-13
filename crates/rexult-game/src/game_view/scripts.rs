@@ -99,6 +99,9 @@ pub(crate) struct Call {
     pub npc: Option<usize>,
 }
 
+/// 世界上的一個位置 `(x, y, z)`。
+type Spot = (u16, u16, u8);
+
 #[derive(Default)]
 struct Effects {
     labels: Vec<(LabelAt, String)>,
@@ -113,9 +116,9 @@ struct Effects {
     /// 要啟動的蛋：位置、外形、影格。
     eggs: Vec<((u16, u16, u8), u16, u8)>,
     /// 要扣生命的物件：位置、外形、點數、傷害種類。
-    wounds: Vec<((u16, u16, u8), u16, i64, i64)>,
+    wounds: Vec<(Spot, u16, i64, i64)>,
     /// 要改啟動條件的蛋：位置、外形、影格、條件、範圍。
-    set_eggs: Vec<((u16, u16, u8), u16, u8, u8, u8)>,
+    set_eggs: Vec<(Spot, u16, u8, u8, u8)>,
     /// 影像要重畫。
     changed: bool,
     /// 門變了：只要重算關著的門。
