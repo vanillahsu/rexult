@@ -2178,8 +2178,9 @@ impl GameView {
         }
         // 隊友的物品視窗（左下）：他的主角 gump（穿著的放在欄位上）加一個放其餘物品的背包。
         if let Some(num) = self.npc_view {
-            let (nname, nshape, items): (String, u16, Vec<Item>) =
-                self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num)).map_or((String::new(), 0, Vec::new()), |n| (n.name.clone(), n.shape, n.items.clone()));
+            let (strength, nshape, items): (i64, u16, Vec<Item>) =
+                self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num)).map_or((0, 0, Vec::new()), |n| (n.props[0], n.shape, n.items.clone()));
+            let load = self.data.as_ref().ok().map_or(0, |l| total_weight(&items, &l.weights)) / 10;
             let worn = self.npc_worn(&items);
             let gshape = if self.is_si {
                 PAPERDOLL
@@ -2238,8 +2239,20 @@ impl GameView {
                             .into_any_element(),
                     );
                 }
+                // 負重／上限，和聖者的視窗一樣（黑門的圖上是「CARRYING ＿ STONES」）。
+                let weight = format!("{load}/{}", strength * 2);
                 kids.push(
-                    div().absolute().left(px(origin.0 + 28.0 * k)).top(px(origin.1 + 118.0 * k)).w(px(102.0 * k)).flex().justify_center().text_sm().text_color(muted).child(nname).into_any_element(),
+                    div()
+                        .absolute()
+                        .left(px(origin.0 + if self.is_si { 33.0 } else { 28.0 } * k))
+                        .top(px(origin.1 + if self.is_si { 112.0 } else { 118.0 } * k))
+                        .w(px(102.0 * k))
+                        .flex()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(weight)
+                        .into_any_element(),
                 );
                 kids.extend(self.mode_button(num, origin, cx));
                 out.push((Win::Npc, root.children(kids).into_any_element()));
