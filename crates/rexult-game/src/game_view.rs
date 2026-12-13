@@ -557,6 +557,8 @@ pub struct GameView {
     /// 路徑上開過、還沒關的門。
     opened_doors: Vec<doors::OpenedDoor>,
     theft: guards::Theft,
+    /// 上一次有人呼救的時間。
+    last_cry: Option<std::time::Instant>,
     /// 按住右鍵走路中（上一步有走成）。
     striding: bool,
     /// 念力法術指定的函式：下次被呼叫時算雙擊。
@@ -829,6 +831,7 @@ impl GameView {
             wizard_eye: 0,
             opened_doors: Vec::new(),
             theft: Default::default(),
+            last_cry: None,
             striding: false,
             telekinesis: None,
             area_art: None,
@@ -1789,6 +1792,7 @@ impl GameView {
         let throwable = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| (1..=2).contains(&s.uses));
         if let Some(weapon) = wielded.filter(|_| !charged && (!throwable || (thrown.is_some() && d > 2))) {
             if self.detonate(combat::Detonation { at, weapon, ammo: ammo_shot, strength: str_ }) {
+                self.provoke(num, cx);
                 self.dirty = true;
                 cx.notify();
                 return;
@@ -1812,7 +1816,9 @@ impl GameView {
         let index = t.num;
         let name = t.name.clone();
         self.status = format!("打中{name}，傷害 {dmg}（剩 {}）", t.props[3].max(0)).into();
+        // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
         if t.props[3] <= 0 {
+            self.provoke(num, cx);
             self.bury(num, cx);
         } else {
             for flag in flags {
@@ -1823,6 +1829,7 @@ impl GameView {
                     self.status = format!("{so_far}；{}", self.status).into();
                 }
             }
+            self.provoke(num, cx);
         }
         self.dirty = true;
         cx.notify();
@@ -3549,6 +3556,10 @@ impl GameView {
         let Ok(l) = &mut self.data else { return };
         for n in l.map.npcs.iter_mut().skip(1) {
             let f = party.contains(&{ n.num });
+            // 入隊就不記仇了，免得隊友回頭打聖者。
+            if f && !n.follow {
+                (n.opponent, n.picked) = (None, None);
+            }
             if n.follow && !f {
                 n.path.clear();
                 n.path_goal = None;

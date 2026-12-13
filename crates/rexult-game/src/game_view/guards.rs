@@ -15,6 +15,20 @@ const THEFT: (usize, usize) = (0x6e, 0x70);
 const INVIS_THEFT: (usize, usize) = (0x85, 0x87);
 const HEARD: (usize, usize) = (0x95, 0x95);
 
+const CALL_POLICE: (usize, usize) = (0x69, 0x6d);
+/// 兩次呼救之間至少隔多久（Exult `fight_back`），免得衛兵越叫越多。
+const CRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 打這個人算不算欺負人：陣營中立、不是隊員。善良的不還手，邪惡和混亂的本來就在打。
+fn bullied(n: &rexult_data::state::Npc) -> bool {
+    !n.unused && n.shape != 0 && !n.follow && n.alignment == 0
+}
+
+/// 懂事的（Exult `is_sentient`）：會呼救、叫衛兵。
+fn sentient(n: &rexult_data::state::Npc) -> bool {
+    n.props[2] > 5
+}
+
 /// 在同一個 chunk 裡被抓到幾次了。
 #[derive(Default)]
 pub(super) struct Theft {
@@ -133,6 +147,71 @@ impl GameView {
         self.call_guards(Some(w), true, cx);
     }
 
+    /// 聖者動手打人（Exult `Actor::fight_back`）：中立的人還手；懂事的人（或看到的路人）
+    /// 呼救，叫來衛兵和附近的人一起打。
+    pub(super) fn provoke(&mut self, victim: usize, cx: &mut Context<Self>) {
+        let luck = self.rand(10);
+        let repeat = self.rand(20);
+        let Ok(l) = &mut self.data else { return };
+        let Some(n) = l.map.npcs.get_mut(victim).filter(|n| bullied(n)) else { return };
+        n.opponent = Some(0);
+        // 盤問中的衛兵挨打就不盤問了。
+        if n.action == Some(ARREST) {
+            (n.action, n.schedule_type, n.alignment) = (Some(0), 0, 3);
+        }
+        if !sentient(n) {
+            return;
+        }
+        // 挨打的人自己喊；喊不出來就看附近有沒有目擊者（沒看到的人偶爾聽得見）。
+        let able = !n.is_dying() && !n.knocked_out() && n.flags & (1 << 1 | 1 << 7) == 0;
+        let witness = if able {
+            Some(victim)
+        } else {
+            let (seen, unseen) = self.find_witness();
+            seen.or_else(|| unseen.filter(|_| luck == 0))
+        };
+        let Some(witness) = witness else { return };
+        if self.last_cry.is_some_and(|t| t.elapsed() < CRY_PAUSE) && repeat != 0 {
+            return;
+        }
+        self.last_cry = Some(std::time::Instant::now());
+        let Ok(l) = &self.data else { return };
+        let Some((at, az)) = l.map.npcs.first().map(|a| (a.cur, a.tz)) else { return };
+        let dungeon = l.map.in_dungeon(if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate }, &l.infos, (at.0, at.1, az));
+        match guard_shape(self.is_si, at).filter(|_| !dungeon) {
+            Some(shape) => {
+                self.shout(witness, CALL_POLICE);
+                let count = 1 + self.rand(2);
+                for num in self.spawn_guards(shape, count, at, az) {
+                    let Ok(l) = &mut self.data else { return };
+                    if let Some(g) = l.map.npcs.get_mut(num) {
+                        (g.alignment, g.opponent) = (3, Some(0));
+                    }
+                }
+            }
+            None => self.shout(witness, NEED_HELP),
+        }
+        self.attack_avatar();
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// 在聖者附近生出 `count` 個衛兵，回傳他們的編號。
+    fn spawn_guards(&mut self, shape: u16, count: u32, at: (u16, u16), az: u8) -> Vec<usize> {
+        let mut spawned = Vec::new();
+        for _ in 0..count {
+            let Some(spot) = self.guard_spot(at, az) else { break };
+            let Ok(l) = &mut self.data else { break };
+            if l.map.npcs.len() > 400 {
+                break;
+            }
+            let info = l.monsters.get(&shape).copied().unwrap_or_default();
+            spawned.push(monsters::spawn_with_gear(l, &mut self.rng, shape, 0, spot, 0, &info));
+            l.map.sync_npc_objects();
+        }
+        spawned
+    }
+
     /// 叫衛兵（Exult `call_guards`）；當地沒有衛兵就讓路人自己動手。
     pub(super) fn call_guards(&mut self, witness: Option<usize>, theft: bool, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
@@ -150,19 +229,13 @@ impl GameView {
             self.attack_avatar();
             return;
         };
-        for _ in 0..1 + self.rand(3) {
-            let Some(spot) = self.guard_spot(at, az) else { break };
+        let count = 1 + self.rand(3);
+        for num in self.spawn_guards(shape, count, at, az) {
             let Ok(l) = &mut self.data else { return };
-            if l.map.npcs.len() > 400 {
-                break;
-            }
-            let info = l.monsters.get(&shape).copied().unwrap_or_default();
-            let num = monsters::spawn_with_gear(l, &mut self.rng, shape, 0, spot, 0, &info);
             if let Some(n) = l.map.npcs.get_mut(num) {
                 n.schedule_type = ARREST;
                 n.action = Some(ARREST);
             }
-            l.map.sync_npc_objects();
         }
         self.dirty = true;
         cx.notify();
@@ -212,7 +285,20 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{direction, guard_shape, sees};
+    use super::{bullied, direction, guard_shape, sees};
+
+    #[test]
+    fn only_neutral_bystanders_count_as_bullied() {
+        let mut map = rexult_data::map::WorldMap::default();
+        let num = map.spawn_monster(String::new(), 1, 0, (1, 1, 0), 0, &Default::default());
+        let Some(n) = map.npcs.get_mut(num) else { return };
+        n.props[3] = 10;
+        assert!(bullied(n));
+        for alignment in [1, 2, 3] {
+            n.alignment = alignment;
+            assert!(!bullied(n));
+        }
+    }
 
     #[test]
     fn guards_depend_on_the_town() {

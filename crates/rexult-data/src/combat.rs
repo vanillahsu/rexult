@@ -14,6 +14,8 @@ const INVISIBLE: u64 = 1;
 const GOOD: u8 = 1;
 /// 只模擬聖者附近的戰鬥。
 pub(crate) const RANGE: i32 = 10;
+/// 衝著聖者來的人（呼救叫來的衛兵、還手的居民）從多遠就追過來。
+const CHASE: i32 = 24;
 
 /// 戰鬥要用到的地形與武器資料。
 pub struct Field<'a> {
@@ -195,7 +197,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         }
         let (pos, z) = (n.cur, n.tz);
         let d_avatar = distance(pos, apos);
-        if d_avatar > RANGE || (z as i32 - az as i32).abs() > 3 {
+        let range = if n.opponent == Some(0) { CHASE } else { RANGE };
+        if d_avatar > range || (z as i32 - az as i32).abs() > 3 {
             continue;
         }
         // 挑對手：敵方打最近的聖者或友方生物；友方生物打看得見的敵方，隊友照各自的攻擊方式挑。

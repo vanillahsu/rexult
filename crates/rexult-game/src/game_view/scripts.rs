@@ -378,7 +378,17 @@ impl GameView {
             .iter_mut()
             .skip(1)
             // 睡著、死亡、麻痺的不算。
-            .filter(|n| !n.unused && n.shape != 0 && !n.follow && n.alignment == 0 && n.flags & (1 << 1 | 1 << 4 | 1 << 7) == 0 && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 20)
+            // 智力太低的動物不幫忙。
+            .filter(|n| {
+                !n.unused
+                    && n.shape != 0
+                    && !n.follow
+                    && n.alignment == 0
+                    && n.props[2] > 5
+                    && n.props[3] > 0
+                    && n.flags & (1 << 1 | 1 << 4 | 1 << 7) == 0
+                    && n.cur.0.abs_diff(at.0).max(n.cur.1.abs_diff(at.1)) <= 20
+            })
             .collect();
         helpers.sort_by_key(|n| n.action != Some(guards::ARREST));
         for n in helpers.into_iter().take(3) {
