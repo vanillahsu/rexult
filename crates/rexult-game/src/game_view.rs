@@ -2823,7 +2823,9 @@ impl GameView {
             (1 << 30) + n
         } else {
             map.push((0, 0, ObjKind::Npc));
-            base.push(WorldObj { shape, frame, quality: 0, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false });
+            // usecode 蛋的 quality 是 data1 低位元組（Exult `Usecode_egg`），傳送陷阱靠它找目的地。
+            let quality = l.map.eggs.iter().find(|g| (g.tx, g.ty, g.tz, g.shape, g.data2) == (x, y, z, shape, fun)).map_or(0, |g| g.data1 & 0xff) as i64;
+            base.push(WorldObj { shape, frame, quality: quality as _, pos: (x as i64, y as i64, z as i64), removed: false, created: false, placed: false });
             base.len() - 1
         };
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
