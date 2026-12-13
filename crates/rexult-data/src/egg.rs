@@ -5,6 +5,8 @@ use crate::map::ShapeInfos;
 
 pub const TYPE_TELEPORT: u8 = 7;
 pub const TYPE_PATH: u8 = 9;
+/// 啟動條件「外部」：只由按鈕蛋或劇情啟動。
+pub const CRITERIA_EXTERNAL: u8 = 7;
 
 #[derive(Debug, Clone)]
 pub struct Egg {

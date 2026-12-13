@@ -80,6 +80,7 @@ pub struct TalkView {
     /// 蓋住畫面的地圖或水晶球影像。
     picture: Option<Picture>,
     speech: Option<usize>,
+    cued_speech: Option<usize>,
     faces: Option<Flex>,
     palette: Option<Palette>,
     patch: Option<Vec<u8>>,
@@ -133,6 +134,7 @@ impl TalkView {
             reading: None,
             picture: None,
             speech: None,
+            cued_speech: None,
             faces,
             palette,
             patch: None,
@@ -236,7 +238,11 @@ impl TalkView {
         self.face_frame = None;
         self.faces_on = Faces::default();
         self.state = State::Idle;
+        let cued = self.cued_speech.take();
         let Ok(vm) = &mut self.vm else { return };
+        if let Some(track) = cued {
+            vm.set_speech_track(track);
+        }
         for &(n, pos) in npc_pos {
             if let Some(info) = vm.npcs.get_mut(n) {
                 info.pos = pos;
@@ -554,6 +560,12 @@ impl TalkView {
     /// 取走 usecode 的音樂要求。
     pub fn take_music(&mut self) -> Option<(i64, bool)> {
         self.vm.as_mut().ok().and_then(|vm| vm.music.take())
+    }
+
+    /// 劇情以外要念的語音（語音蛋）：接下來啟動的字幕函式也念同一段。
+    pub fn cue_speech(&mut self, track: usize) {
+        self.speech = Some(track);
+        self.cued_speech = Some(track);
     }
 
     /// 要念的語音。

@@ -82,6 +82,9 @@ fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_
     (map, base)
 }
 
+/// 念出語音字幕的 usecode 函式（Exult `do_speech`）。
+const SPEECH_TEXT: u16 = 0x614;
+
 /// 等著復活的 NPC 與指定的屍體（位置、外形）。
 type Revival = (usize, Option<(i64, i64, i64, u16)>);
 
@@ -1137,6 +1140,7 @@ impl GameView {
             *rng ^= *rng << 17;
             (*rng % 100) as u8 + 1
         });
+        let mut voices = Vec::new();
         for ev in events {
             match ev {
                 rexult_data::state::EggEvent::Teleport(x, y, z) => {
@@ -1149,6 +1153,7 @@ impl GameView {
                 }
                 rexult_data::state::EggEvent::Usecode { fun, x, y, z, shape, frame } => self.pending_eggs.push((fun, (x, y, z), shape, frame)),
                 rexult_data::state::EggEvent::Music(t) => self.music.play(t as i64, true),
+                rexult_data::state::EggEvent::Voice { track, x, y, z } => voices.push((track, (x, y, z))),
                 rexult_data::state::EggEvent::Weather(w, len) => {
                     self.weather = (w, len.max(15) as u32);
                     self.dirty = true;
@@ -1211,6 +1216,10 @@ impl GameView {
         self.dirty = true;
         for (fun, pos, shape, frame) in std::mem::take(&mut self.pending_eggs) {
             self.run_egg(fun, pos, shape, frame, cx);
+        }
+        for (track, pos) in voices {
+            self.talk.update(cx, |t, _| t.cue_speech(track as usize));
+            self.run_egg(SPEECH_TEXT, pos, 275, 0, cx);
         }
     }
 

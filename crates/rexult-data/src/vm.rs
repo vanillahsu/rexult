@@ -1041,6 +1041,11 @@ impl Vm {
         Ok(())
     }
 
+    /// 語音蛋：接下來的字幕函式念哪一段。
+    pub fn set_speech_track(&mut self, track: usize) {
+        self.speech_track = track as i64;
+    }
+
     fn reset_run(&mut self) {
         self.stack.clear();
         self.frames.clear();

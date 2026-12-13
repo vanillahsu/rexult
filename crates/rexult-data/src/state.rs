@@ -8,6 +8,7 @@
 //! 255 = 特殊資料（`type:u8, len:u16, data`）；一般項目長度為 6/10（簡單）、12/13（容器、屍體）、14/18（法術書）。
 //! 容器後面緊跟其內容物，以 0/1 結尾。
 
+use crate::egg::CRITERIA_EXTERNAL;
 use crate::flex::Flex;
 use crate::forge::{self, Forge};
 use crate::game::GameDir;
@@ -2027,6 +2028,8 @@ pub enum EggEvent {
     Music(u8),
     /// 天氣蛋：種類（1 雪 2 雨 …）與持續分鐘數。
     Weather(u8, u8),
+    /// 語音蛋：念第 `track` 段語音；`at` 是蛋的位置。
+    Voice { track: u8, x: u16, y: u16, z: u8 },
 }
 
 impl WorldMap {
@@ -2092,20 +2095,65 @@ impl WorldMap {
             if g.prob < 100 && roll() > g.prob {
                 continue;
             }
-            self.eggs[i].hatched = true;
-            let g = &self.eggs[i];
-            if let Some((x, y, z)) = g.teleport_dest(&self.eggs) {
-                events.push(EggEvent::Teleport(x, y, z));
-            } else if g.kind == 2 {
-                events.push(EggEvent::Music((g.data1 & 0xff) as u8));
-            } else if g.kind == 1 {
-                events.push(EggEvent::Monster { data: (g.data1, g.data2, g.data3), x: g.tx, y: g.ty, z: g.tz });
-            } else if g.kind == 8 {
-                events.push(EggEvent::Weather((g.data1 & 0xff) as u8, (g.data1 >> 8) as u8));
-            } else if g.kind == 5 && g.data2 != 0 {
-                events.push(EggEvent::Usecode { fun: g.data2, x: g.tx, y: g.ty, z: g.tz, shape: g.shape, frame: g.frame });
-            }
+            self.hatch(i, &mut events, &mut roll);
         }
         events
+    }
+
+    /// 蛋 `i` 孵化（Exult `Egg_object::hatch_now`）。按鈕蛋會再孵化附近等外部啟動的蛋。
+    fn hatch(&mut self, i: usize, events: &mut Vec<EggEvent>, roll: &mut impl FnMut() -> u8) {
+        let Some(g) = self.eggs.get_mut(i) else { return };
+        g.hatched = true;
+        let Some(g) = self.eggs.get(i) else { return };
+        if let Some((x, y, z)) = g.teleport_dest(&self.eggs) {
+            events.push(EggEvent::Teleport(x, y, z));
+            return;
+        }
+        match g.kind {
+            1 => events.push(EggEvent::Monster { data: (g.data1, g.data2, g.data3), x: g.tx, y: g.ty, z: g.tz }),
+            2 => events.push(EggEvent::Music((g.data1 & 0xff) as u8)),
+            4 => events.push(EggEvent::Voice { track: (g.data1 & 0xff) as u8, x: g.tx, y: g.ty, z: g.tz }),
+            5 if g.data2 != 0 => events.push(EggEvent::Usecode { fun: g.data2, x: g.tx, y: g.ty, z: g.tz, shape: g.shape, frame: g.frame }),
+            8 => events.push(EggEvent::Weather((g.data1 & 0xff) as u8, (g.data1 >> 8) as u8)),
+            10 => {
+                let (x, y, dist) = (g.tx, g.ty, g.data1 & 0xff);
+                let wired: Vec<usize> = (0..self.eggs.len())
+                    .filter(|&j| {
+                        let e = &self.eggs[j];
+                        j != i && matches!(e.shape, 200 | 275) && e.criteria == CRITERIA_EXTERNAL && e.tx.abs_diff(x) <= dist && e.ty.abs_diff(y) <= dist
+                    })
+                    .collect();
+                for j in wired {
+                    // 連鎖中可能已被別的按鈕蛋孵化過。
+                    let Some(e) = self.eggs.get(j).filter(|e| !e.hatched) else { continue };
+                    if e.prob >= 100 || roll() <= e.prob {
+                        self.hatch(j, events, roll);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod egg_tests {
+    use super::EggEvent;
+    use crate::egg::Egg;
+    use crate::map::WorldMap;
+
+    fn egg(tx: u16, kind: u8, criteria: u8, data1: u16, data2: u16) -> Egg {
+        let area = if criteria == 7 { (0, 0, -1, -1) } else { (tx as i32, 100, tx as i32, 100) };
+        Egg { tx, ty: 100, tz: 0, shape: 275, frame: 0, kind, criteria, distance: 0, prob: 100, nocturnal: false, once: true, hatched: false, auto_reset: false, data1, data2, data3: 0, area }
+    }
+
+    #[test]
+    fn button_eggs_fire_the_eggs_wired_to_them() {
+        // 按鈕（距離 3）→ 範圍內的外部按鈕 → 再遠一點的 usecode 蛋；太遠的與非外部的不動。
+        let eggs = vec![egg(100, 10, 2, 3, 0), egg(103, 10, 7, 2, 0), egg(105, 5, 7, 0, 0x500), egg(110, 5, 7, 0, 0x501), egg(102, 2, 1, 7, 0)];
+        let mut map = WorldMap { eggs, ..Default::default() };
+        let events = map.check_eggs((100, 100, 0), (99, 100), 12, || 1);
+        assert!(matches!(events.as_slice(), [EggEvent::Usecode { fun: 0x500, .. }]), "{events:?}");
+        assert_eq!(map.eggs.iter().map(|e| e.hatched).collect::<Vec<_>>(), [true, true, true, false, false]);
     }
 }
