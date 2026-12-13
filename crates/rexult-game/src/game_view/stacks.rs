@@ -35,13 +35,13 @@ pub(super) fn stack_frame(si: bool, shape: u16, frame: u8, count: u16, ammo: boo
     }
 }
 
-/// 把 `item` 併進清單裡同一種且裝得下的那一疊；併不進去就原樣還回來。
-pub(super) fn merge_into(list: &mut [Item], item: Item, si: bool, ammo: bool) -> Option<Item> {
+/// 把 `item` 併進清單裡同一種且裝得下的那一疊，回傳那一疊的位置；併不進去就原樣還回來。
+pub(super) fn merge_into(list: &mut [Item], item: Item, si: bool, ammo: bool) -> Result<usize, Item> {
     let same = |i: &Item| i.shape == item.shape && (counted_frames(si, i.shape) || i.frame == item.frame) && i.owned == item.owned && i.quantity + item.quantity <= MAX_STACK;
-    let Some(into) = list.iter_mut().find(|i| same(i)) else { return Some(item) };
+    let Some((at, into)) = list.iter_mut().enumerate().find(|(_, i)| same(i)) else { return Err(item) };
     into.quantity += item.quantity;
     into.frame = stack_frame(si, into.shape, into.frame, into.quantity, ammo);
-    None
+    Ok(at)
 }
 
 impl GameView {
@@ -65,9 +65,9 @@ mod tests {
         assert_eq!([1, 3, 9, 40].map(|n| stack_frame(false, 644, 0, n, false)), [0, 2, 6, 7]);
         assert_eq!(stack_frame(false, 100, 5, 40, false), 5);
         let coins = |n| Item::new(644, 0, n);
-        let mut list = vec![coins(95)];
-        assert!(merge_into(&mut list, coins(5), false, false).is_none());
-        assert_eq!((list[0].quantity, list[0].frame), (100, 7));
-        assert!(merge_into(&mut list, coins(1), false, false).is_some());
+        let mut list = vec![Item::new(801, 0, 1), coins(95), Item::new(595, 0, 1)];
+        assert_eq!(merge_into(&mut list, coins(5), false, false).ok(), Some(1));
+        assert_eq!((list[1].quantity, list[1].frame), (100, 7));
+        assert!(merge_into(&mut list, coins(1), false, false).is_err());
     }
 }

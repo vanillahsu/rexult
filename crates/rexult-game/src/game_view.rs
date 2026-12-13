@@ -4192,6 +4192,23 @@ impl GameView {
             }
             ground = Some((tx as u16, ty as u16));
         }
+        // 拿走一疊：先問要幾個（放回原來那份清單不用問），重量和容量照要拿的份量算。
+        let stacked = l.infos.get(item.shape).class == 3 && item.quantity > 1;
+        let moves = !matches!((&d.src, &dest), (DragSrc::Item(from, _), Some(to)) if from == to);
+        if stacked && moves && d.amount.is_none() {
+            let max = i64::from(item.quantity);
+            self.split = Some(stacks::Split { drag: d, pos, value: max, max });
+            cx.notify();
+            return;
+        }
+        let (si, ammo) = (self.is_si, l.ammo_family.contains_key(&item.shape));
+        let mut item = item;
+        // 只拿一部分：剩下的留在原地。
+        let left = d.amount.filter(|_| stacked && moves).map_or(0, |n| item.quantity.saturating_sub(n));
+        if left > 0 {
+            item.quantity -= left;
+            item.frame = stacks::stack_frame(si, item.shape, item.frame, item.quantity, ammo);
+        }
         if let Some(to) = &dest {
             match &d.src {
                 // 原地放下：只處理穿脫。
@@ -4226,23 +4243,6 @@ impl GameView {
                 self.status = "太重了，拿不動".into();
                 return;
             }
-        }
-        // 拿走一疊：先問要幾個（放回原來那份清單不用問）。
-        let stacked = l.infos.get(item.shape).class == 3 && item.quantity > 1;
-        let moves = !matches!((&d.src, &dest), (DragSrc::Item(from, _), Some(to)) if from == to);
-        if stacked && moves && d.amount.is_none() {
-            let max = i64::from(item.quantity);
-            self.split = Some(stacks::Split { drag: d, pos, value: max, max });
-            cx.notify();
-            return;
-        }
-        let (si, ammo) = (self.is_si, l.ammo_family.contains_key(&item.shape));
-        let mut item = item;
-        // 只拿一部分：剩下的留在原地。
-        let left = d.amount.filter(|_| stacked && moves).map_or(0, |n| item.quantity.saturating_sub(n));
-        if left > 0 {
-            item.quantity -= left;
-            item.frame = stacks::stack_frame(si, item.shape, item.frame, item.quantity, ammo);
         }
         // 拿別人的東西（Exult `Dragging_info::drop`）：從地上收走或搬超過兩格、從世界裡的容器拿出來。
         let stolen = item.owned
@@ -4310,13 +4310,17 @@ impl GameView {
                 let is_inv = to == inv_top;
                 let stack = self.data.as_ref().is_ok_and(|l| l.infos.get(item.shape).class == 3);
                 let Some(list) = self.list_of(&to) else { return };
-                if let Some(item) = if stack { stacks::merge_into(list, item, si, ammo) } else { Some(item) } {
-                    list.push(item);
-                }
+                // 併進去的那一疊可能不在清單最後面，穿上時要指到它。
+                let at = match if stack { stacks::merge_into(list, item, si, ammo) } else { Err(item) } {
+                    Ok(at) => at,
+                    Err(item) => {
+                        list.push(item);
+                        list.len() - 1
+                    }
+                };
                 self.status = who.into();
                 if over == Some(Win::Actor) && is_inv && equippable && !self.worn.iter().any(|w| w.1 == d.shape) {
-                    let n = self.inventory.len() - 1;
-                    self.toggle_equip(n, cx);
+                    self.toggle_equip(at, cx);
                 }
             }
             None => {

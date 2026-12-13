@@ -190,6 +190,10 @@ impl GameView {
             }
         };
         o.shape = to;
+        // 物主記在外形上，換外形要跟著搬，店家的燈才不會變成無主。
+        if l.map.owned.remove(&(e.at.0, e.at.1, e.at.2, e.shape)) {
+            l.map.owned.insert((e.at.0, e.at.1, e.at.2, to));
+        }
         self.dirty = true;
         self.shout(e.npc, lines);
     }
