@@ -1524,7 +1524,7 @@ impl GameView {
     }
 
     /// 聖者周圍的亮度：隊伍身上點著的東西，加上附近地上的燈和火。
-    fn light_around(&self, l: &Loaded, (ax, ay): (u16, u16), lift_cutoff: u8) -> u32 {
+    fn light_around(&self, l: &Loaded, (ax, ay): (u16, u16), lift_cutoff: u8, dungeon: bool) -> u32 {
         use rexult_data::light::{brightness, strength};
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
         let lit = |shape: u16, frame: u8, x: u16, y: u16| strength(brightness(kind, shape, frame), x.abs_diff(ax), y.abs_diff(ay));
@@ -1537,6 +1537,8 @@ impl GameView {
             .flat_map(|y| (cx.saturating_sub(2)..=(cx + 2).min(191)).map(move |x| y * 192 + x))
             .flat_map(|c| l.map.objects.get(c).into_iter().flatten())
             .filter(|o| o.kind != rexult_data::map::ObjKind::Npc && o.tz < lift_cutoff)
+            // 地城裡只算地城裡的燈，外面只算外面的；燈只看平面位置，掛多高不管（Exult `is_dungeon`）。
+            .filter(|o| brightness(kind, o.shape, o.frame) > 0 && l.map.in_dungeon(kind, &l.infos, (o.tx, o.ty, 0)) == dungeon)
             .map(|o| lit(o.shape, o.frame, o.tx, o.ty))
             .sum();
         mine + party + ground
@@ -4824,11 +4826,15 @@ impl GameView {
         } else {
             (m - 18 * 60) as f32 / 120.0
         };
+        // 地城裡不分日夜都是暗的（Exult 用和夜晚同一個調色盤）。
+        let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+        let dungeon = indoors && l.map.in_dungeon(kind, &l.infos, (avatar.0, avatar.1, az.clamp(0, 255) as u8));
+        let night = if dungeon { 1.0 } else { night };
         // 光明法術、或身邊有火把與燈時夜色淡很多。
         let night = if self.light > 0 || self.ambient {
             night * 0.2
         } else if night > 0.0 {
-            night * rexult_data::light::darkness(self.light_around(l, avatar, view.lift_cutoff))
+            night * rexult_data::light::darkness(self.light_around(l, avatar, view.lift_cutoff, dungeon))
         } else {
             night
         };

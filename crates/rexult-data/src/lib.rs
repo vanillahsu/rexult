@@ -19,6 +19,7 @@ pub mod book;
 pub mod breakable;
 pub mod combat;
 pub mod dialog;
+pub mod dungeon;
 pub mod effects;
 pub mod egg;
 pub mod field;
