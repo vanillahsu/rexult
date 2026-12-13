@@ -14,7 +14,7 @@ pub(super) struct AutoFight {
 impl GameView {
     /// 聖者出一次手；離上一次太近就不動。
     pub(super) fn swing_at(&mut self, num: usize, cx: &mut Context<Self>) {
-        if self.auto.cooldown > 0 {
+        if self.auto.cooldown > 0 || self.paused() {
             return;
         }
         let dex = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(1, |a| a.props[1]);

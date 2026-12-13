@@ -1424,6 +1424,7 @@ impl WorldMap {
         rand: &mut dyn FnMut(u32) -> u32,
     ) -> Option<usize> {
         const RANGE: i32 = 48;
+        const FOLLOW_LIMIT: i32 = 40;
         /// Exult `Talk_schedule`：這麼近就可以開口。
         const TALK: i32 = 5;
         let near_z = self.npcs.first().map(|a| a.tz);
@@ -1455,7 +1456,23 @@ impl WorldMap {
                 n.roam = None;
                 continue;
             };
-            if (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs()) > RANGE {
+            let gap = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
+            // 跟隨的人被甩得太遠（傳送、飛走）就直接出現在聖者旁邊。
+            if kind == 31 && gap > FOLLOW_LIMIT {
+                let z = near_z.unwrap_or(n.tz);
+                let spot = [(2, 0), (0, 2), (-2, 0), (0, -2), (2, 2), (-2, -2), (3, 0), (0, 3)].into_iter().find_map(|(dx, dy)| {
+                    let (x, y) = (near.0 as i32 + dx, near.1 as i32 + dy);
+                    let tz = col.lift_at(x, y, z as i32, 3)?;
+                    Some(((u16::try_from(x).ok()?, u16::try_from(y).ok()?), u8::try_from(tz).ok()?))
+                });
+                if let Some((to, tz)) = spot {
+                    (n.cur, n.tz) = (to, tz);
+                    n.path.clear();
+                    n.path_goal = Some(to);
+                }
+                continue;
+            }
+            if gap > RANGE {
                 continue;
             }
             // 34 = 走過來盤問的衛兵。
@@ -1504,7 +1521,7 @@ impl WorldMap {
                 // 還在趕往日程地點、聖者又沒近到要理會時，不要插手（插手會讓背景算好的路徑作廢）。
                 let d = (n.cur.0 as i32 - near.0 as i32).abs().max((n.cur.1 as i32 - near.1 as i32).abs());
                 let transit = n.roam.is_none() && n.path_goal.is_some_and(|g| g != n.cur);
-                if transit && d > if kind == 20 { 10 } else { 20 } {
+                if kind != 31 && transit && d > if kind == 20 { 10 } else { 20 } {
                     continue;
                 }
                 let roam = n.roam.get_or_insert(Roam {
@@ -1952,7 +1969,7 @@ impl WorldMap {
         let mut placed = 0;
         for n in &self.npcs {
             // 隱形（旗標 0）的 NPC 不畫；主角本人除外。
-            if n.unused || n.shape == 0 || (n.num != 0 && n.flags & 1 != 0) || (n.num == 0 && self.hide_avatar) {
+            if n.unused || n.shape == 0 || (n.num != 0 && !n.follow && n.flags & 1 != 0) || (n.num == 0 && self.hide_avatar) {
                 continue;
             }
             let (tx, ty, tz) = n.display_pos();

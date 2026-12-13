@@ -1404,7 +1404,7 @@ impl GameView {
 
     /// 主角走一步；`turn_first` 時面向不同只轉身。回傳是否真的移動了。
     fn step(&mut self, dx: i32, dy: i32, turn_first: bool, cx: &mut Context<Self>) -> bool {
-        if self.avatar_down() {
+        if self.avatar_down() || self.paused() {
             return false;
         }
         if self.frozen(cx) && !self.led() {
@@ -4781,6 +4781,10 @@ impl GameView {
         if self.talking || self.confirm_quit || self.choosing || self.avatar_down() {
             self.right.clear();
             self.key_walk = None;
+            return;
+        }
+        // 暫停中不走；路徑留著，關掉視窗後接著走。
+        if self.paused() {
             return;
         }
         let now = Instant::now();
