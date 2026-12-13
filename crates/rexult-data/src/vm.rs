@@ -529,6 +529,12 @@ pub enum Event {
         npc: usize,
         body: Option<(i64, i64, i64, u16)>,
     },
+    /// usecode 把物件打壞了：跑損毀函式。
+    Destroy {
+        at: (u16, u16, u8),
+        shape: u16,
+        frame: u8,
+    },
 }
 
 /// `set_to_attack` 瞄準的東西。
@@ -827,6 +833,8 @@ pub struct Vm {
     pub in_combat: bool,
     /// 數量類（class 3）的 shape：它們的 quality 位元組是數量。
     pub stacks: std::collections::HashSet<u16>,
+    /// 自己帶耐久（存在 quality）的 shape。
+    pub hp_shapes: std::collections::HashSet<u16>,
     /// usecode 要求播放的音樂 `(曲號, 是否重複)`；遊戲取走後清掉。
     pub music: Option<(i64, bool)>,
     /// usecode 要求的天氣；遊戲取走後清掉。
@@ -894,6 +902,7 @@ impl Vm {
             female: false,
             in_combat: false,
             stacks: Default::default(),
+            hp_shapes: Default::default(),
             music: None,
             set_weather: None,
             speech_track: 0,
@@ -2407,6 +2416,13 @@ impl Vm {
         Value::Ptr(OBJ_BASE + index as i32)
     }
 
+    /// `v` 和聖者在兩個方向上各差幾格。
+    fn apart(&self, v: &Value) -> Option<(i64, i64)> {
+        let (x, y, _) = self.pos_of(v)?;
+        let (ax, ay, _) = self.pos_of(&Value::Int(-356))?;
+        Some(((x - ax).abs(), (y - ay).abs()))
+    }
+
     fn obj_of(&self, v: &Value) -> Option<usize> {
         match v.elem0() {
             Value::Ptr(n) if n >= OBJ_BASE => Some((n - OBJ_BASE) as usize).filter(|&i| i < self.objs.len()),
@@ -2643,9 +2659,21 @@ impl Vm {
             }
             "get_npc_prop" => match self.npc_of(&p(0)) {
                 Some(n) => Value::Int(self.npcs[n].props.get(p(1).int() as usize).copied().unwrap_or(0)),
-                None => Value::Int(0),
+                // 物件只有生命值（蛇島結局的蛇像靠這個）。
+                None => Value::Int(match self.obj_of(&p(0)) {
+                    Some(i) if p(1).int() == 3 && self.hp_shapes.contains(&self.objs[i].shape) => self.objs[i].quality as i64,
+                    _ => 0,
+                }),
             },
             "set_npc_prop" => {
+                if self.npc_of(&p(0)).is_none() && p(1).int() == 3 {
+                    if let Some(i) = self.obj_of(&p(0)) {
+                        if self.hp_shapes.contains(&self.objs[i].shape) {
+                            self.objs[i].quality = (i64::from(self.objs[i].quality) + p(2).int()).clamp(0, 255) as u8;
+                        }
+                        return Value::Int(1);
+                    }
+                }
                 if let Some(n) = self.npc_of(&p(0)) {
                     let i = p(1).int() as usize;
                     let mut delta = p(2).int();
@@ -3247,10 +3275,13 @@ impl Vm {
                 self.awaiting_choice = true;
                 Value::Undef
             }
-            "npc_nearby" | "npc_nearby2" => {
-                // 假設在畫面內；已死、睡著或麻痺的 NPC 不算（Exult `can_act`）。
-                Value::Int(self.npc_of(&p(0)).is_some_and(|n| self.npcs[n].flags & ((1 << 4) | (1 << 1) | (1 << 7)) == 0) as i64)
+            // 在聖者附近（約一個畫面）且還能行動（Exult `can_act`）；物件只看距離。
+            "npc_nearby" => {
+                let near = self.apart(&p(0)).is_some_and(|(dx, dy)| dx <= 20 && dy <= 12);
+                let can_act = self.npc_of(&p(0)).is_none_or(|n| self.npcs[n].flags & ((1 << 4) | (1 << 1) | (1 << 7)) == 0);
+                Value::Int((near && can_act) as i64)
             }
+            "npc_nearby2" => Value::Int(self.apart(&p(0)).is_some_and(|(dx, dy)| dx.max(dy) < 40) as i64),
             "get_npc_id" => Value::Int(self.npc_of(&p(0)).map_or(0, |n| self.npcs[n].ident)),
             "set_npc_id" => {
                 if let Some(n) = self.npc_of(&p(0)) {
@@ -3430,6 +3461,15 @@ impl Vm {
             "reduce_health" => {
                 if let Some(n) = self.npc_of(&p(0)) {
                     self.npcs[n].props[3] -= p(1).int();
+                } else if let Some(i) = self.obj_of(&p(0)) {
+                    let has_hp = self.hp_shapes.contains(&self.objs[i].shape);
+                    let (shape, frame) = (self.objs[i].shape, self.objs[i].frame);
+                    let at = self.pos_of(&p(0));
+                    if crate::breakable::wound(has_hp, shape, frame, &mut self.objs[i].quality, p(1).int(), p(2).int()) {
+                        if let Some((x, y, z)) = at {
+                            self.events.push(Event::Destroy { at: (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16, z.clamp(0, 255) as u8), shape, frame });
+                        }
+                    }
                 }
                 Value::Int(1)
             }
@@ -3496,7 +3536,10 @@ impl Vm {
                 let amulet = if self.game == GameKind::BlackGate { 0x16 } else { 3 };
                 Value::Int(self.readied(0, amulet, 955, 1).is_some() as i64)
             }
-            "roll_to_win" => Value::Int((self.rand(100) < 60) as i64),
+            "roll_to_win" => {
+                let (attack, defend) = (p(0).int(), p(1).int());
+                Value::Int(crate::combat::roll_to_win(attack, defend, &mut |n| self.rand(i64::from(n)) as u32) as i64)
+            }
             "is_pc_female" => Value::Int(self.female as i64),
             // 與 Exult 相同的參數順序：add_spell(法術, ?, 書)，其餘是（書, 法術）。
             "add_spell" => Value::Int(self.set_spell(p(0).int(), true) as i64),
@@ -3532,6 +3575,7 @@ impl Vm {
         let (npcs, _) = crate::state::read_initial_npcs(game, &infos)?;
         vm.load_npcs(&npcs);
         vm.stacks = (0..1024).filter(|&s| infos.get(s).class == 3).collect();
+        vm.hp_shapes = (0..1024).filter(|&s| matches!(infos.get(s).class, 4 | 6)).collect();
         Ok(vm)
     }
 }

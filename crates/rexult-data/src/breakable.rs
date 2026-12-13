@@ -31,6 +31,25 @@ pub fn hit_points(class: u8, o: &FixedObject) -> u8 {
     }
 }
 
+/// 閃電與靈體傷害不傷物件（Exult `reduce_health`）。
+const HARMLESS: [i64; 2] = [3, 4];
+
+/// usecode／script 直接扣物件的生命：`has_hp` 是自己帶耐久（存在 quality）的類別。
+/// 回傳 `true` 代表壞了，呼叫端要跑損毀 usecode。
+pub fn wound(has_hp: bool, shape: u16, frame: u8, quality: &mut u8, amount: i64, kind: i64) -> bool {
+    let hp = if has_hp && *quality > 0 { *quality } else { table(shape, frame, *quality) };
+    if hp == 0 || amount <= 0 || HARMLESS.contains(&kind) {
+        return false;
+    }
+    if amount >= i64::from(hp) {
+        return true;
+    }
+    if has_hp {
+        *quality = (i64::from(hp) - amount) as u8;
+    }
+    false
+}
+
 /// 打 `o` 一下；回傳它是不是壞了。自帶耐久的會累積傷害，其他的要一下就打穿。
 pub fn strike(class: u8, o: &mut FixedObject, strength: i64, weapon: i64, roll: &mut dyn FnMut(u32) -> u32) -> bool {
     let hp = i64::from(hit_points(class, o));
@@ -51,6 +70,17 @@ pub fn strike(class: u8, o: &mut FixedObject, strength: i64, weapon: i64, roll: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wounds_wear_down_objects_that_keep_their_own_health() {
+        let mut q = 30;
+        assert!(!wound(true, 1, 0, &mut q, 10, 0));
+        assert_eq!(q, 20);
+        assert!(!wound(true, 1, 0, &mut q, 50, 3));
+        assert!(wound(true, 1, 0, &mut q, 20, 0));
+        let mut none = 0;
+        assert!(!wound(false, 1, 0, &mut none, 99, 0));
+    }
     use crate::map::ObjKind;
 
     fn object(shape: u16, frame: u8, quality: u8) -> FixedObject {

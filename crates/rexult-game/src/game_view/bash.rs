@@ -49,6 +49,30 @@ impl GameView {
         true
     }
 
+    /// 劇情直接扣物件的生命（script `hit`）。
+    pub(super) fn wound_object(&mut self, at: (u16, u16, u8), shape: u16, amount: i64, kind: i64) {
+        let Ok(l) = &mut self.data else { return };
+        let chunk = (at.1 as usize / 16) * 192 + at.0 as usize / 16;
+        let Some(o) = l.map.objects.get_mut(chunk).and_then(|v| v.iter_mut().find(|o| o.shape == shape && (o.tx, o.ty, o.tz) == at)) else {
+            // 地圖上沒有物件的（蛋）沒有生命可扣。
+            return;
+        };
+        let has_hp = matches!(l.infos.get(shape).class, 4 | 6);
+        // 影格以物件現在的為準（呼叫端拿不到時給 0）。
+        let frame = o.frame;
+        self.dirty = true;
+        if breakable::wound(has_hp, shape, frame, &mut o.quality, amount, kind) {
+            self.destroy_object(at, shape, frame);
+        }
+    }
+
+    /// 物件壞了：排入原版的損毀 usecode（蛇像壞掉就是蛇島結局）。
+    pub(super) fn destroy_object(&mut self, at: (u16, u16, u8), shape: u16, frame: u8) {
+        let call = scripts::Call { function: breakable::DESTROY_USECODE, at, shape, frame, event: breakable::WEAPON_EVENT, npc: None };
+        self.broken.push((at.0, at.1, at.2, shape));
+        self.calls.push(call);
+    }
+
     /// 打壞的箱子清掉後，裡面的東西倒在原地（Exult 移除容器時 `extract_contents`）。
     /// usecode `0x626` 只移除箱子本身。
     fn spill_broken(&mut self) {

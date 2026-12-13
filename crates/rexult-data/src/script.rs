@@ -33,6 +33,8 @@ pub trait ScriptWorld {
     fn hit(&mut self, _hps: i64, _kind: i64) {}
     /// 對象是蛋：啟動它。
     fn egg(&mut self) {}
+    /// 對象是蛋：改啟動條件與範圍。
+    fn set_egg(&mut self, _criteria: i64, _distance: i64) {}
 }
 
 /// 指令後面跟著幾格參數（可有可無的那一格不算，它本身讀成指令也無害）。
@@ -205,7 +207,10 @@ impl Script {
                 }
                 0x48 => w.egg(),
                 // 改蛋的條件：還沒做。
-                0x49 => i += 2,
+                0x49 => {
+                    i += 2;
+                    w.set_egg(self.int(at + 1), self.int(at + 2));
+                }
                 0x4d..=0x50 => {
                     let (f, n) = (w.frame(), w.num_frames());
                     if n > 0 {

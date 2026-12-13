@@ -130,6 +130,7 @@ mod tests {
 
     fn egg(dir: u16) -> Egg {
         Egg {
+            changed: false,
             tx: 100,
             ty: 100,
             tz: 0,

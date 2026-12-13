@@ -864,6 +864,7 @@ impl TalkView {
                 | Event::Lightning
                 | Event::Quake { .. }
                 | Event::Explode { .. }
+                | Event::Destroy { .. }
                 | Event::Sfx(_)) => self.scripts.push(e),
                 // 語音和字幕一起出來，由遊戲立刻播。
                 Event::Speech(track) => self.speech = Some(track),

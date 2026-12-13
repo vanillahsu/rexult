@@ -76,6 +76,8 @@ pub struct WorldState {
     pub combat: bool,
     /// 正在播的曲子和是否重複。
     pub music: Option<(u16, bool)>,
+    /// 改過的蛋：`(索引, 啟動條件, 範圍)`。
+    pub eggs: Vec<(u32, u8, u8)>,
 }
 
 /// 進行中的事。
@@ -178,6 +180,12 @@ fn write_world(w: &mut W, s: &WorldState) {
     let (track, repeat) = s.music.unwrap_or((u16::MAX, false));
     w.u16(track);
     w.u8(u8::from(repeat));
+    w.u32(s.eggs.len() as u32);
+    for &(egg, criteria, distance) in &s.eggs {
+        w.u32(egg);
+        w.u8(criteria);
+        w.u8(distance);
+    }
 }
 
 fn read_world(r: &mut R) -> Option<WorldState> {
@@ -199,6 +207,10 @@ fn read_world(r: &mut R) -> Option<WorldState> {
     s.combat = r.u8()? != 0;
     let (track, repeat) = (r.u16()?, r.u8()? != 0);
     s.music = (track != u16::MAX).then_some((track, repeat));
+    // 舊存檔到這裡就結束。
+    for _ in 0..r.u32().unwrap_or(0) {
+        s.eggs.push((r.u32()?, r.u8()?, r.u8()?));
+    }
     Some(s)
 }
 
@@ -359,6 +371,7 @@ impl SaveData {
         if let Some(world) = &mut self.world {
             world.owned = map.owned.iter().copied().collect();
             world.owned.sort_unstable();
+            world.eggs = map.eggs.iter().enumerate().filter(|(_, e)| e.changed).map(|(i, e)| (i as u32, e.criteria, e.distance)).collect();
         }
     }
 
@@ -755,8 +768,17 @@ mod schedule_tests {
 
     #[test]
     fn keeps_story_state() {
-        let world =
-            WorldState { day: 3, timers: vec![(2, 75), (9, 1)], ids: vec![(0, 0, 0), (12, 7, -3)], owned: vec![(10, 20, 1, 377)], light: 40, ambient: true, combat: true, music: Some((12, true)) };
+        let world = WorldState {
+            day: 3,
+            timers: vec![(2, 75), (9, 1)],
+            ids: vec![(0, 0, 0), (12, 7, -3)],
+            owned: vec![(10, 20, 1, 377)],
+            light: 40,
+            ambient: true,
+            combat: true,
+            music: Some((12, true)),
+            eggs: vec![(3, 2, 5)],
+        };
         let data = SaveData {
             worn: Some(Vec::new()),
             monsters: Some(Vec::new()),

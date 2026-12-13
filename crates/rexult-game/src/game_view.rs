@@ -4364,6 +4364,7 @@ impl GameView {
         sd.npc_schedules = Some(l.map.rescheduled.keys().filter_map(|&i| l.map.npcs.get(i).map(|n| (n.num as u16, n.schedule.clone()))).collect());
         let talk = self.talk.read(cx);
         sd.world = Some(rexult_data::save::WorldState {
+            eggs: Vec::new(),
             day: self.day,
             timers: talk.timers(),
             ids: talk.npc_ids(l.base_npcs),
@@ -4425,6 +4426,11 @@ impl GameView {
         self.mark_scripted();
         let Ok(l) = &mut self.data else { return };
         sd.apply_world(&mut l.map);
+        for &(egg, criteria, distance) in sd.world.iter().flat_map(|w| &w.eggs) {
+            if let Some(g) = l.map.eggs.get_mut(egg as usize) {
+                g.set(criteria, distance, &l.infos);
+            }
+        }
         l.map.npcs.truncate(l.base_npcs);
         self.pending_attacks.clear();
         l.map.cargo = None;

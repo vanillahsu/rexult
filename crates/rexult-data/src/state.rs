@@ -2233,6 +2233,13 @@ impl WorldMap {
         events
     }
 
+    /// script 的 `set_egg` 指令。
+    pub fn set_egg(&mut self, at: (u16, u16, u8), shape: u16, frame: u8, criteria: u8, distance: u8, infos: &crate::map::ShapeInfos) {
+        if let Some(g) = self.eggs.iter_mut().find(|g| !g.gone() && (g.tx, g.ty, g.tz, g.shape, g.frame) == (at.0, at.1, at.2, shape, frame)) {
+            g.set(criteria, distance, infos);
+        }
+    }
+
     /// script 的 `egg` 指令：啟動 `at` 上的怪物、飛彈或按鈕蛋（Exult `activate_egg`）。
     /// 不管啟動條件、機率；孵化過的也再孵，只孵一次的除外。
     pub fn activate_egg(&mut self, at: (u16, u16, u8), shape: u16, frame: u8, mut roll: impl FnMut() -> u8) -> Vec<EggEvent> {
@@ -2290,7 +2297,26 @@ mod egg_tests {
 
     fn egg(tx: u16, kind: u8, criteria: u8, data1: u16, data2: u16) -> Egg {
         let area = if criteria == 7 { (0, 0, -1, -1) } else { (tx as i32, 100, tx as i32, 100) };
-        Egg { tx, ty: 100, tz: 0, shape: 275, frame: 0, kind, criteria, distance: 0, prob: 100, nocturnal: false, once: true, hatched: false, auto_reset: false, data1, data2, data3: 0, area }
+        Egg {
+            tx,
+            ty: 100,
+            tz: 0,
+            shape: 275,
+            frame: 0,
+            kind,
+            criteria,
+            distance: 0,
+            prob: 100,
+            nocturnal: false,
+            once: true,
+            hatched: false,
+            auto_reset: false,
+            data1,
+            data2,
+            data3: 0,
+            changed: false,
+            area,
+        }
     }
 
     #[test]

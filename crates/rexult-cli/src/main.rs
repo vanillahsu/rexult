@@ -459,6 +459,7 @@ fn run() -> R<()> {
                         Event::Message(m) => println!("[訊息：{m}]"),
                         // 終端機沒有世界可以播放。
                         Event::Endgame(won) => println!("[結局：{}]", if won { "通關" } else { "失敗" }),
+                        Event::Destroy { at, .. } => println!("［物件損毀 {at:?}］"),
                         Event::Explode { .. } => println!("[爆炸]"),
                         Event::Sfx(n) => println!("[音效 {n}]"),
                         Event::Script { .. }

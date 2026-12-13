@@ -32,6 +32,8 @@ pub struct Egg {
     pub data3: u16,
     /// 觸發範圍（含）：`(x0, y0, x1, y1)`。
     pub area: (i32, i32, i32, i32),
+    /// 劇情改過啟動條件（要存檔）。
+    pub changed: bool,
 }
 
 impl Egg {
@@ -63,6 +65,7 @@ impl Egg {
             data2: u16at(10).unwrap_or(0),
             data3: u16at(12).unwrap_or(0),
             area: (0, 0, -1, -1),
+            changed: false,
         };
         // 隊伍靠近與自動重設不相容，改成主角靠近。
         if egg.criteria == 1 && egg.auto_reset {
@@ -70,6 +73,12 @@ impl Egg {
         }
         egg.area = egg.compute_area(infos);
         Some(egg)
+    }
+
+    /// Exult `Egg_object::set`。
+    pub fn set(&mut self, criteria: u8, distance: u8, infos: &ShapeInfos) {
+        (self.criteria, self.distance, self.changed) = (criteria, distance, true);
+        self.area = self.compute_area(infos);
     }
 
     fn compute_area(&self, infos: &ShapeInfos) -> (i32, i32, i32, i32) {

@@ -112,6 +112,10 @@ struct Effects {
     hits: Vec<(usize, i64)>,
     /// 要啟動的蛋：位置、外形、影格。
     eggs: Vec<((u16, u16, u8), u16, u8)>,
+    /// 要扣生命的物件：位置、外形、點數、傷害種類。
+    wounds: Vec<((u16, u16, u8), u16, i64, i64)>,
+    /// 要改啟動條件的蛋：位置、外形、影格、條件、範圍。
+    set_eggs: Vec<((u16, u16, u8), u16, u8, u8, u8)>,
     /// 影像要重畫。
     changed: bool,
     /// 門變了：只要重算關著的門。
@@ -308,10 +312,18 @@ impl ScriptWorld for World<'_> {
         }
     }
 
-    fn hit(&mut self, hps: i64, _kind: i64) {
-        // 只有人物有生命值；打壞物件與傷害種類的抗性還沒做。
-        if let Target::Npc(n) = *self.target {
-            self.fx.hits.push((n, hps));
+    fn hit(&mut self, hps: i64, kind: i64) {
+        // 傷害種類的抗性與免死還沒做。
+        match *self.target {
+            Target::Npc(n) => self.fx.hits.push((n, hps)),
+            Target::Obj { x, y, z, shape } => self.fx.wounds.push(((x, y, z), shape, hps, kind)),
+            Target::Virtual { x, y, z, shape, .. } => self.fx.wounds.push(((x, y, z), shape, hps, kind)),
+        }
+    }
+
+    fn set_egg(&mut self, criteria: i64, distance: i64) {
+        if let Target::Virtual { x, y, z, shape, frame } = *self.target {
+            self.fx.set_eggs.push(((x, y, z), shape, frame, criteria.clamp(0, 7) as u8, distance.clamp(0, 31) as u8));
         }
     }
 
@@ -651,6 +663,10 @@ impl GameView {
                     self.music.sfx(num);
                     continue;
                 }
+                Event::Destroy { at, shape, frame } => {
+                    self.destroy_object(at, shape, frame);
+                    continue;
+                }
                 Event::Explode { at } => {
                     let at = (at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16, at.2.clamp(0, 255) as u8);
                     self.blasts.push(super::explosion::Blast::keg(at));
@@ -872,6 +888,13 @@ impl GameView {
         self.calls.append(&mut fx.calls);
         for (n, hps) in fx.hits {
             self.script_hit(n, hps, cx);
+        }
+        for (at, shape, hps, kind) in fx.wounds {
+            self.wound_object(at, shape, hps, kind);
+        }
+        for (at, shape, frame, criteria, distance) in fx.set_eggs {
+            let Ok(l) = &mut self.data else { break };
+            l.map.set_egg(at, shape, frame, criteria, distance, &l.infos);
         }
         for (at, shape, frame) in fx.eggs {
             let Ok(l) = &mut self.data else { break };
