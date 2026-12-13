@@ -203,6 +203,8 @@ pub struct WorldMap {
     pub rescheduled: std::collections::BTreeMap<usize, Vec<crate::state::ScheduleEntry>>,
     /// 聖者暫時不畫（黑月之門開場：還沒從月之門出來）。
     pub hide_avatar: bool,
+    /// 正在去點燈的人：走路由遊戲端指揮，日程先不管他。
+    pub on_errand: Option<usize>,
     /// 爐子與鐵砧的尺寸（打鐵時放劍胚用；由 `add_initial_state` 填入）。
     pub forge_tops: crate::forge::Tops,
     /// 巡邏路徑標記（看不見）。
@@ -323,6 +325,7 @@ impl WorldMap {
             barkers: Vec::new(),
             forge_tops: Default::default(),
             hide_avatar: false,
+            on_errand: None,
             rescheduled: Default::default(),
             path_marks: Vec::new(),
             eggs: Vec::new(),

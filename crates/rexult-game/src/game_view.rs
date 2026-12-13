@@ -210,6 +210,7 @@ mod death;
 mod doors;
 mod effects;
 mod ending;
+mod errands;
 mod explosion;
 mod fade;
 mod guards;
@@ -552,6 +553,7 @@ pub struct GameView {
     ailments: std::collections::HashMap<usize, status::Ailment>,
     /// 會分裂的怪物上一輪的生命值。
     slime_hp: std::collections::HashMap<usize, i64>,
+    errands: errands::Errands,
     /// 隊伍和怪物上一次在哪一格（走上沼澤才中毒）。
     trod: std::collections::HashMap<usize, (u16, u16)>,
     /// 照明術剩下的遊戲分鐘。
@@ -849,6 +851,7 @@ impl GameView {
             ambient_source: 0,
             ailments: Default::default(),
             slime_hp: Default::default(),
+            errands: Default::default(),
             trod: Default::default(),
             light: 0,
             ambient: false,
@@ -1229,6 +1232,7 @@ impl GameView {
             self.hail(n, cx);
         }
         self.schedule_chatter();
+        self.errands_tick(cx);
         self.proximity(cx);
     }
 
@@ -4631,6 +4635,7 @@ impl GameView {
         self.broken.clear();
         self.ailments.clear();
         self.slime_hp.clear();
+        self.errands = Default::default();
         self.trod.clear();
         self.strode.clear();
         self.ending = None;

@@ -1436,13 +1436,14 @@ impl WorldMap {
                 n.roam = None;
             }
         }
+        let on_errand = self.on_errand;
         // 只有聖者看得到的範圍才觸發。
         const EARSHOT: i32 = 10;
         self.barkers.clear();
         // 玩遊戲的孩子彼此追逐。
         let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
         for (i, n) in self.npcs.iter_mut().enumerate() {
-            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() || n.immobile() {
+            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() || n.immobile() || on_errand == Some(i) {
                 continue;
             }
             if except == Some(i) {
