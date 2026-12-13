@@ -81,6 +81,8 @@ pub struct ShapeInfo {
     pub translucent: bool,
     /// TFA：影格會輪播（目前只用來決定環境音的節奏）。
     pub animated: bool,
+    /// TFA：碰到會出事。地面圖磚有這一位的是沼澤。
+    pub contact: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -96,6 +98,7 @@ impl ShapeInfos {
                     ytiles: 1 + ((t[2] >> 3) & 7),
                     height: t[0] >> 5,
                     animated: t[0] & 4 != 0,
+                    contact: t[1] & 16 != 0,
                     occludes: false,
                     class: t[1] & 15,
                     solid: t[0] & 8 != 0,
@@ -104,7 +107,20 @@ impl ShapeInfos {
                     barge_part: t[1] & 64 != 0,
                     translucent: t[2] & 0x80 != 0,
                 },
-                None => ShapeInfo { xtiles: 1, ytiles: 1, height: 0, occludes: false, class: 0, solid: false, water: false, door: false, translucent: false, barge_part: false, animated: false },
+                None => ShapeInfo {
+                    xtiles: 1,
+                    ytiles: 1,
+                    height: 0,
+                    occludes: false,
+                    class: 0,
+                    solid: false,
+                    water: false,
+                    door: false,
+                    translucent: false,
+                    barge_part: false,
+                    animated: false,
+                    contact: false,
+                },
             })
             .collect();
         if let Ok(p) = game.file("OCCLUDE.DAT") {
@@ -134,6 +150,7 @@ impl ShapeInfos {
             translucent: false,
             barge_part: false,
             animated: false,
+            contact: false,
         })
     }
 
@@ -326,6 +343,11 @@ impl WorldMap {
         self.terrains.get(id).map(|t| t[(ty % 16) * 16 + tx % 16])
     }
 
+    /// 這格地面是沼澤（Exult `Actor::get_tile_info`）：踩上去會中毒。只看平面圖磚。
+    pub fn swamp(&self, infos: &ShapeInfos, (x, y): (u16, u16)) -> bool {
+        self.tile(usize::from(x), usize::from(y)).is_some_and(|t| t.shape < 150 && infos.get(t.shape).contact)
+    }
+
     /// 容器搬家或換 shape（例如上鎖的箱子解鎖後變成另一個 shape）：內容物跟著換鍵。
     /// 先全部取出再放入，互換位置也不會蓋掉。
     pub fn rekey_contents(&mut self, moves: &[(ContainerKey, ContainerKey)]) {
@@ -398,5 +420,27 @@ mod cull_tests {
         // 走到 chunk 103：chunk 100 落在範圍外，chunk 103 的那件還在。
         assert_eq!(map.cull_temporary((1632, 1600), (1650, 1600)), vec![at(1600, true)]);
         assert_eq!(map.object_count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod swamp_tests {
+    use super::*;
+
+    #[test]
+    fn only_flat_terrain_with_the_contact_bit_is_swamp() {
+        let mut terrain = [TileRef { shape: 0, frame: 0 }; 256];
+        terrain[1].shape = 22;
+        terrain[2].shape = 200;
+        let map = WorldMap { chunk_ids: vec![0; 192 * 192], terrains: vec![terrain], ..WorldMap::default() };
+        let mut infos = ShapeInfos(vec![ShapeInfo::default(); 256]);
+        for shape in [22, 200] {
+            if let Some(s) = infos.0.get_mut(shape) {
+                s.contact = true;
+            }
+        }
+        assert!(map.swamp(&infos, (1, 0)));
+        assert!(!map.swamp(&infos, (0, 0)), "一般地面");
+        assert!(!map.swamp(&infos, (2, 0)), "不是平面圖磚");
     }
 }

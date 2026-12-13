@@ -516,6 +516,8 @@ pub struct GameView {
     ambient_source: u16,
     /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
     ailments: std::collections::HashMap<usize, status::Ailment>,
+    /// 隊伍和怪物上一次在哪一格（走上沼澤才中毒）。
+    trod: std::collections::HashMap<usize, (u16, u16)>,
     /// 照明術剩下的遊戲分鐘。
     light: u32,
     /// `ambient_light`：黑暗中也看得清楚。
@@ -793,6 +795,7 @@ impl GameView {
             ambient_wait: 0,
             ambient_source: 0,
             ailments: Default::default(),
+            trod: Default::default(),
             light: 0,
             ambient: false,
             time_stop: 0,
@@ -4310,6 +4313,7 @@ impl GameView {
         self.bash = None;
         self.broken.clear();
         self.ailments.clear();
+        self.trod.clear();
         self.ending = None;
         self.close_all();
         self.win_off.clear();

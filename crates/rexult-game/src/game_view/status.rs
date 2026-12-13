@@ -17,6 +17,15 @@ fn timed(i: usize, n: &rexult_data::state::Npc, base: usize) -> bool {
     }
 }
 
+/// 沼澤靴（Exult `shape_info.txt` 的 `frame_powers`）。
+fn swamp_boots(si: bool, shape: u16, frame: u8) -> bool {
+    if si {
+        shape == 587 && frame == 6
+    } else {
+        shape == 588
+    }
+}
+
 /// 一位隊員身上還剩多久（單位是 250ms 的 tick）。
 #[derive(Default)]
 pub(super) struct Ailment {
@@ -32,6 +41,11 @@ impl GameView {
     pub(super) fn status_tick(&mut self, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
         let members: Vec<(usize, usize)> = l.map.npcs.iter().enumerate().filter(|&(i, n)| !n.unused && timed(i, n, l.base_npcs)).map(|(i, n)| (i, n.num)).collect();
+        // 離隊或移除的不留記錄（編號會被新孵出的怪物重用）。
+        self.trod.retain(|num, _| members.iter().any(|m| m.1 == *num));
+        for &(i, num) in &members {
+            self.swamp_step(i, num, cx);
+        }
         for (i, num) in members {
             let talk = self.talk.read(cx);
             let (asleep, poisoned) = (talk.npc_flag(num, ASLEEP), talk.npc_flag(num, POISONED));
@@ -125,6 +139,29 @@ impl GameView {
             if died {
                 self.bury(i, cx);
             }
+        }
+    }
+
+    /// 走上沼澤就中毒，除非穿著沼澤靴（Exult `Actor::step`）。
+    fn swamp_step(&mut self, i: usize, num: usize, cx: &mut Context<Self>) {
+        let Ok(l) = &self.data else { return };
+        let Some(n) = l.map.npcs.get(i) else { return };
+        let at = n.cur;
+        // 只在走到別格時判定：讀檔或解毒後站著不動不會再中，一下跳很遠的是傳送（Exult 不算踩到）。
+        let walked = self.trod.insert(num, at).is_some_and(|was| was != at && was.0.abs_diff(at.0).max(was.1.abs_diff(at.1)) <= 4);
+        if !walked || n.tz != 0 || !l.map.swamp(&l.infos, at) {
+            return;
+        }
+        // 聖者看穿戴欄；隊友身上最上層的靴子都算穿著。
+        let booted = if i == 0 {
+            // 穿戴記錄指的是該外形的第一件（蛇島的靴子靠影格分種類）。
+            self.worn.iter().filter_map(|w| self.inventory.iter().find(|it| it.shape == w.1)).any(|it| swamp_boots(self.is_si, it.shape, it.frame))
+        } else {
+            n.items.iter().any(|it| swamp_boots(self.is_si, it.shape, it.frame))
+        };
+        if !booted && self.afflict(i, POISONED, cx) && i == 0 {
+            self.status = "你踩進沼澤，中毒了".into();
+            cx.notify();
         }
     }
 
