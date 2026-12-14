@@ -430,6 +430,19 @@ impl GameView {
             Aim::Npc(t) => l.map.npcs.get(t).map_or(0, |n| n.tz),
             Aim::Tile(..) => l.map.npcs.get(attacker).map_or(0, |n| n.tz),
         };
+        // 追蹤型法術從施法者身上飄出去追人（Exult 同樣不另外射一發）。
+        let caster = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(attacker)).map(|n| (n.cur.0, n.cur.1, n.tz));
+        let prey = match aim {
+            Aim::Npc(t) => Some(t),
+            Aim::Tile(..) => None,
+        };
+        if let Some(at) = caster {
+            // 打向空地的停在目標位置。
+            let start = if prey.is_some() { at } else { (to.0, to.1, z) };
+            if self.release_vortex(start, prey, weapon, strength, attacker == 0) {
+                return;
+            }
+        }
         if self.flies(weapon, (from.0.into(), from.1.into()), (to.0.into(), to.1.into())) {
             self.shoot(attacker, to, weapon, None, false);
         }

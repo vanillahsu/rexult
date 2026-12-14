@@ -17,12 +17,15 @@ struct Weapon {
     family: i16,
     projectile: i16,
     spin: u8,
+    explodes: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Ammo {
     family: i16,
     sprite: i16,
+    explodes: bool,
+    homing: bool,
 }
 
 /// `WEAPONS.DAT`、`AMMO.DAT` 裡和飛行物外觀有關的欄位。
@@ -42,6 +45,11 @@ fn word(e: &[u8], at: usize) -> i16 {
     e.get(at..at + 2).and_then(|b| b.try_into().ok()).map_or(0, i16::from_le_bytes)
 }
 
+/// 兩個表的旗標都在第 8 個 byte。
+fn flag(e: &[u8]) -> u8 {
+    e.get(7).copied().unwrap_or(0)
+}
+
 fn shape_of(n: i16) -> u16 {
     n as u16 & 0x3ff
 }
@@ -54,9 +62,9 @@ impl Looks {
     fn parse(weapons: &[u8], ammo: &[u8]) -> Self {
         let weapons = rows(weapons, 21)
             .filter(|e| e.last() != Some(&0xff))
-            .map(|e| (shape_of(word(e, 0)), Weapon { family: word(e, 2), projectile: word(e, 4), spin: e.get(9).map_or(0, |b| b >> 4) }))
+            .map(|e| (shape_of(word(e, 0)), Weapon { family: word(e, 2), projectile: word(e, 4), spin: e.get(9).map_or(0, |b| b >> 4), explodes: flag(e) & 2 != 0 }))
             .collect();
-        let ammo = rows(ammo, 13).map(|e| (shape_of(word(e, 0)), Ammo { family: word(e, 2), sprite: word(e, 4) })).collect();
+        let ammo = rows(ammo, 13).map(|e| (shape_of(word(e, 0)), Ammo { family: word(e, 2), sprite: word(e, 4), explodes: flag(e) & 0x40 != 0, homing: flag(e) & 0x30 == 0x30 })).collect();
         Looks { weapons, ammo }
     }
 
@@ -85,6 +93,12 @@ impl Looks {
             Some(p) if p > 0 => shape_of(p),
             _ => FIREBALL,
         }
+    }
+
+    /// 打出去是一團會追人的東西（爆炸性且彈藥帶追蹤旗標）。
+    pub fn homing(&self, weapon: u16) -> bool {
+        let explodes = self.weapons.get(&weapon).is_some_and(|w| w.explodes);
+        self.ammo.get(&weapon).is_some_and(|a| a.homing && (explodes || a.explodes))
     }
 
     /// 飛行中每一步轉幾格（斧頭、回力鏢）。
@@ -217,6 +231,19 @@ mod tests {
         assert_eq!(looks.sprite(597, Some(554)), Some(856));
         assert_eq!(looks.sprite(552, None), Some(552));
         assert_eq!(looks.sprite(1, None), None);
+        assert!(!looks.homing(552));
+    }
+
+    #[test]
+    fn homing_needs_both_flags() {
+        let mut weapons = table(&[&[639, -1, 639], &[566, -1, 566]], 21);
+        let mut ammo = table(&[&[639, 639, 639], &[566, 566, 566]], 13);
+        // 第一筆武器會爆炸；兩筆彈藥都帶追蹤旗標。
+        weapons[1 + 7] = 2;
+        ammo[1 + 7] = 0x30;
+        ammo[1 + 13 + 7] = 0x30;
+        let looks = Looks::parse(&weapons, &ammo);
+        assert!(looks.homing(639) && !looks.homing(566));
     }
 
     #[test]

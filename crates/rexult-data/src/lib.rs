@@ -52,6 +52,7 @@ pub mod translation;
 pub mod trap;
 pub mod usecode;
 pub mod vm;
+pub mod vortex;
 pub mod walk;
 
 /// DOS 資料檔的文字是單位元組，這裡用 Latin-1 對應（byte → U+0000..U+00FF），

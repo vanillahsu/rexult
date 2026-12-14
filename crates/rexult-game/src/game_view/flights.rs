@@ -54,6 +54,7 @@ impl GameView {
     pub(super) fn overlays(&self) -> Vec<Sprite> {
         let mut out = self.effects.clone();
         out.extend(self.flights.iter().map(Shot::picture));
+        out.extend(self.vortex_pictures());
         let Ok(l) = &self.data else { return out };
         out.extend(self.missiles.iter().filter_map(|m| {
             let shape = l.looks.trap_sprite(m.weapon);

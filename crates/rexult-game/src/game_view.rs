@@ -232,6 +232,7 @@ mod slider;
 mod stacks;
 mod status;
 mod traps;
+mod vortices;
 mod walks;
 
 pub(crate) struct Loaded {
@@ -541,6 +542,7 @@ pub struct GameView {
     worn: Vec<(u8, u16)>,
     /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
     flights: Vec<rexult_data::projectile::Shot>,
+    vortices: Vec<rexult_data::vortex::Vortex>,
     /// 啟動中的陷阱。
     traps: Vec<traps::Trap>,
     missiles: Vec<rexult_data::trap::Missile>,
@@ -855,6 +857,7 @@ impl GameView {
             cur_root: (0.0, 0.0),
             worn: Vec::new(),
             flights: Vec::new(),
+            vortices: Vec::new(),
             traps: Vec::new(),
             missiles: Vec::new(),
             ending: None,
@@ -4722,6 +4725,7 @@ impl GameView {
         self.traps.clear();
         self.missiles.clear();
         self.flights.clear();
+        self.vortices.clear();
         self.scorched.clear();
         self.blasts.clear();
         self.bash = None;
