@@ -1469,7 +1469,8 @@ impl WorldMap {
                 }
                 continue;
             }
-            if gap > RANGE {
+            // 鏡頭看著的那一帶也要動（Exult 的活動範圍跟著 camera actor）。
+            if gap > RANGE && self.eye.is_none_or(|e| crate::map::dist(n.cur, e) > RANGE) {
                 continue;
             }
             // 34 = 走過來盤問的衛兵。
@@ -1626,7 +1627,9 @@ impl WorldMap {
                 continue;
             }
             let center = roam.center;
-            if crate::map::dist(n.cur, near) <= EARSHOT && proximity_odds(kind).is_some_and(|o| rand(o) + 1 == o) {
+            // 蛇島沒有路徑標記可走的巡邏者，Exult 改排閒逛，也照閒逛的機率開口。
+            let odds = proximity_odds(if kind == 29 && roam.patrol.lost && self.lost_patrol_loiters { 11 } else { kind });
+            if crate::map::dist(n.cur, self.eye.unwrap_or(near)) <= EARSHOT && odds.is_some_and(|o| rand(o) + 1 == o) {
                 self.barkers.push(i);
                 // 講完停一陣子，免得一直重複（tick 為 0.2 秒）。
                 roam.pause = 30 + rand(20) as u8;

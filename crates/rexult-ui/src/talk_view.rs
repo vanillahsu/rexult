@@ -859,6 +859,7 @@ impl TalkView {
                 | Event::CallGuards
                 | Event::StopArresting
                 | Event::Clone { .. }
+                | Event::Spawn { .. }
                 | Event::WizardEye { .. }
                 | Event::CloseGumps
                 | Event::ClearSay { .. }

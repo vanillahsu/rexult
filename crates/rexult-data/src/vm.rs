@@ -443,6 +443,15 @@ pub enum Event {
     Clone {
         npc: usize,
     },
+    /// `create_new_object`(`2`) 建出怪物外形：它是一個 NPC（排在清單最後面）；`at` = `None` 表示還沒放到世界上。
+    Spawn {
+        npc: usize,
+        shape: u16,
+        frame: u8,
+        at: Option<(i64, i64, i64)>,
+        /// 要不要配裝備（Exult 只有 `create_new_object2` 配）。
+        equip: bool,
+    },
     /// `wizard_eye`：聖者不動、讓玩家移動視線 `ticks` 個影格時間。
     WizardEye {
         ticks: i64,
@@ -737,6 +746,8 @@ pub struct WorldFacts {
     pub immunity: Arc<HashMap<u16, u8>>,
     /// 依 shape 的重量（十分之一石）。
     pub weights: Arc<Vec<u8>>,
+    /// MONSTERS.DAT 裡有資料的 shape：建出來的是 NPC。
+    pub monsters: Arc<std::collections::HashSet<u16>>,
 }
 
 /// 只有遊戲端知道的畫面狀態，執行前給。
@@ -866,6 +877,8 @@ pub struct Vm {
     /// `get_cont_items` 產生的暫存物件：快照索引 → (擁有者, 在其清單中的位置)；擁有者 `Ok(npc)` 或 `Err(物件索引)`。
     transient: std::collections::HashMap<usize, (Result<usize, usize>, usize)>,
     last_created: Option<usize>,
+    /// 最後建出的是怪物時，它的 NPC 編號（和 `last_created` 只會有一個有值）。
+    last_monster: Option<usize>,
     /// 查地圖用的資料；沒給就當作查不到。
     pub facts: Option<WorldFacts>,
     /// 快照裡代表「背包中正在使用的那件東西」的索引。
@@ -928,6 +941,7 @@ impl Vm {
             cont: Default::default(),
             transient: Default::default(),
             last_created: None,
+            last_monster: None,
             facts: None,
             held: None,
             keyring: BTreeSet::new(),
@@ -1410,6 +1424,24 @@ impl Vm {
         self.npcs.push(copy);
         self.events.push(Event::Clone { npc: n });
         Value::Ptr(self.npcs.len() as i32 - 1)
+    }
+
+    /// Exult `create_object`：有怪物資料或是人、怪類別的 shape 生出 NPC（待命、中立），其他是一般物件。
+    fn create_object(&mut self, shape: i64, at: Option<(i64, i64, i64)>, frame: Option<i64>, equip: bool) -> Value {
+        let shape = shape.clamp(0, 0x3ff) as u16;
+        let frame = frame.map_or(0, |f| f.clamp(0, 255) as u8);
+        let monster = self.facts.as_ref().is_some_and(|f| f.monsters.contains(&shape) || matches!(f.infos.get(shape).class, 12 | 13));
+        if monster {
+            let npc = self.npcs.len();
+            self.npcs.push(NpcInfo { shape: shape.into(), schedule: 15, pos: at.unwrap_or_default(), ..Default::default() });
+            (self.last_created, self.last_monster) = (None, Some(npc));
+            self.events.push(Event::Spawn { npc, shape, frame, at, equip });
+            return Value::Ptr(npc as i32);
+        }
+        self.objs.push(WorldObj { shape, frame, quality: 0, pos: at.unwrap_or_default(), removed: false, created: true, placed: at.is_some(), temporary: false });
+        let i = self.objs.len() - 1;
+        (self.last_created, self.last_monster) = (Some(i), None);
+        Value::Ptr(OBJ_BASE + i as i32)
     }
 
     /// 蓋上一張圖並等玩家點一下。
@@ -2438,6 +2470,7 @@ impl Vm {
     pub fn load_objects(&mut self, objs: Vec<WorldObj>) {
         self.objs = objs;
         self.last_created = None;
+        self.last_monster = None;
         self.held = None;
     }
 
@@ -2745,6 +2778,17 @@ impl Vm {
                 Value::Int(1)
             }
             "set_item_frame" => {
+                // 剛建出、遊戲端還沒生出來的怪物：改它出生時的影格。
+                if let Some(n) = self.npc_of(&p(0)) {
+                    let to = p(1).int().clamp(0, 255) as u8;
+                    for e in &mut self.events {
+                        if let Event::Spawn { npc, frame, .. } = e {
+                            if *npc == n {
+                                *frame = to;
+                            }
+                        }
+                    }
+                }
                 if let Some(i) = self.obj_of(&p(0)) {
                     let frame = p(1).int().clamp(0, 255) as u8;
                     self.objs[i].frame = frame;
@@ -3196,6 +3240,11 @@ impl Vm {
             }
             "is_on_keyring" => Value::Int(u16::try_from(p(0).int()).is_ok_and(|k| self.keyring.contains(&k)) as i64),
             "remove_item" => {
+                // 怪物也能拿掉（Exult 對角色一樣適用）。
+                if let Some(n) = self.npc_of(&p(0)).filter(|&n| self.monster_base.is_some_and(|b| n >= b)) {
+                    self.npcs[n].pos = crate::state::LIMBO;
+                    self.events.push(Event::Remove { npc: n });
+                }
                 if let Some(i) = self.obj_of(&p(0)) {
                     self.objs[i].removed = true;
                     if let Some((owner, at)) = self.transient.get(&i).copied() {
@@ -3206,17 +3255,25 @@ impl Vm {
                 }
                 Value::Int(1)
             }
-            "create_new_object" | "create_new_object2" => {
-                let shape = p(0).int().clamp(0, 0x3ff) as u16;
-                self.objs.push(WorldObj { shape, frame: 0, quality: 0, pos: (0, 0, 0), removed: false, created: true, placed: false, temporary: false });
-                let i = self.objs.len() - 1;
-                self.last_created = Some(i);
-                Value::Ptr(OBJ_BASE + i as i32)
+            "create_new_object" => self.create_object(p(0).int(), None, None, false),
+            "create_new_object2" => {
+                let at = self.pos_of(&p(1));
+                let frame = (parms.len() >= 3).then(|| p(2).int()).filter(|&f| f >= 0);
+                self.create_object(p(0).int(), at, frame, true)
             }
             "set_last_created" => {
                 self.last_created = self.obj_of(&p(0));
+                self.last_monster = None;
                 Value::Int(1)
             }
+            "update_last_created" if self.last_monster.is_some() => match (self.last_monster, self.pos_of(&p(0))) {
+                (Some(n), Some(to)) => {
+                    self.npcs[n].pos = to;
+                    self.events.push(Event::MoveNpc { npc: n, to });
+                    Value::Int(1)
+                }
+                _ => Value::Int(0),
+            },
             "update_last_created" => match (self.last_created, self.pos_of(&p(0))) {
                 (Some(i), Some(pos)) => {
                     self.objs[i].pos = pos;
@@ -3755,6 +3812,30 @@ mod tests {
     }
 
     #[test]
+    fn created_objects_take_the_given_spot_and_monsters_are_npcs() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        vm.facts = Some(WorldFacts {
+            col: Arc::new(Collision::empty()),
+            infos: Arc::new(ShapeInfos::default()),
+            weapons: Arc::default(),
+            armor: Arc::default(),
+            immunity: Arc::default(),
+            weights: Arc::default(),
+            monsters: Arc::new([495].into()),
+        });
+        vm.create_object(318, Some((10, 20, 0)), Some(3), true);
+        assert!(vm.objs.first().is_some_and(|o| o.placed && o.pos == (10, 20, 0) && o.frame == 3));
+        // 有怪物資料的 shape 生出 NPC：鏡頭、行程、變形才有對象。
+        let cat = vm.create_object(495, Some((2967, 32, 0)), None, true);
+        assert_eq!(vm.npc_of(&cat), Some(1));
+        assert!(vm.npcs.get(1).is_some_and(|n| n.shape == 495 && n.schedule == 15 && n.pos == (2967, 32, 0)));
+        assert!(matches!(vm.events.last(), Some(Event::Spawn { npc: 1, shape: 495, at: Some((2967, 32, 0)), .. })));
+        assert_eq!(vm.objs.len(), 1);
+    }
+
+    #[test]
     fn map_queries_use_the_facts_from_the_game() {
         let uc = one_function(0x500, b"", 0, 0, &[0x32]);
         let mut vm = Vm::new(GameKind::BlackGate, &uc);
@@ -3771,6 +3852,7 @@ mod tests {
             armor: Arc::default(),
             immunity: Arc::default(),
             weights: Arc::default(),
+            monsters: Arc::default(),
         });
         assert!(vm.is_water(&at(5, 5, 0)));
         assert!(!vm.is_water(&at(6, 5, 0)));
@@ -3834,6 +3916,7 @@ mod tests {
             armor: Arc::default(),
             immunity: Arc::default(),
             weights: Arc::default(),
+            monsters: Arc::default(),
         });
         assert!(vm.set_to_attack(&avatar, &other, 547));
         let tile = Value::Array(vec![Value::Int(0), Value::Int(40), Value::Int(50), Value::Int(0)]);

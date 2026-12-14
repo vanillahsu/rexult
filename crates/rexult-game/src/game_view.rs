@@ -594,6 +594,8 @@ pub struct GameView {
     telekinesis: Option<u16>,
     /// 水晶球影像的快取：（中心, 倍率）→ 圖。
     area_art: Option<((u16, u16, u32), Arc<gpui::RenderImage>)>,
+    /// 上一個 tick 的視線中心（聖者或鏡頭看著的人）：清除暫時怪物用。
+    cache_center: Option<(u16, u16)>,
     /// `set_to_attack` 還沒出手的：攻擊者 → (瞄準處, 武器)。
     pending_attacks: std::collections::HashMap<usize, (rexult_data::vm::Aim, u16)>,
     labels: Vec<Label>,
@@ -884,6 +886,7 @@ impl GameView {
             striding: false,
             telekinesis: None,
             area_art: None,
+            cache_center: None,
             pending_attacks: Default::default(),
             labels: Vec::new(),
             weather: (0, 0),
@@ -1227,6 +1230,8 @@ impl GameView {
         let r = &l.renderer;
         let has = |s, f| r.has_frame(s, f);
         let mut approaching = None;
+        l.map.lost_patrol_loiters = self.is_si;
+        l.map.eye = self.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n)).map(|n| n.cur);
         if let Some(at) = l.map.npcs.first().map(|a| a.cur) {
             let rng = &mut self.rng;
             approaching = l.map.roam_npcs(&l.col, &self.closed_doors, at, &mut |n| {
@@ -1254,6 +1259,7 @@ impl GameView {
         }
         self.schedule_chatter();
         self.errands_tick(cx);
+        self.drop_temporaries(cx);
         self.proximity(cx);
     }
 
@@ -1265,18 +1271,22 @@ impl GameView {
             || self.combat
             || self.right.hold().is_some()
             || self.drag.as_ref().is_some_and(|d| d.active)
-            || self.fade.level() > 0.0
             || !self.calls.is_empty()
             || self.scripts.iter().any(|r| !r.script.endless())
             || self.avatar_down()
         {
             return;
         }
+        let watched = self.camera.and_then(|(npc, ..)| npc);
         let Ok(l) = &self.data else { return };
-        let Some(&i) = l.map.barkers.first() else { return };
+        let Some(&i) = l.map.barkers.iter().find(|&&i| Some(i) == watched).or_else(|| l.map.barkers.first()) else { return };
+        // 淡出中不插話；鏡頭正看著的人除外：觀看畫面要靠牠的函式淡入（水晶球的貓）。
+        if self.fade.level() > 0.0 && Some(i) != watched {
+            return;
+        }
         let Some(n) = l.map.npcs.get(i).filter(|n| !n.unused && !n.knocked_out()) else { return };
-        // 蛋孵出的怪物沒有 NPC 函式，用外形的。
-        let function = if i >= l.base_npcs { n.shape } else { 0x400 + n.num as u16 };
+        // 怪物沒有 NPC 函式，用生出來時的外形（Exult 在建立時就定下，變形不換）。
+        let function = if i >= l.base_npcs { l.map.polymorphed.get(&i).copied().unwrap_or(n.shape) } else { 0x400 + n.num as u16 };
         let call = scripts::Call { function, at: (n.cur.0, n.cur.1, n.tz), shape: n.shape, frame: n.frame, event: 0, npc: Some(i) };
         self.run_call(call, cx);
     }
@@ -3496,6 +3506,7 @@ impl GameView {
             armor: l.shared_armor.clone(),
             immunity: l.immunity.clone(),
             weights: l.shared_weights.clone(),
+            monsters: Arc::new(l.monsters.keys().copied().collect()),
         });
         self.talk.update(cx, |t, _| {
             if let Some(facts) = facts {
@@ -4424,12 +4435,15 @@ impl GameView {
     fn frozen(&self, cx: &Context<Self>) -> bool {
         let done = if self.is_si { SI_DID_FIRST_SCENE } else { BG_DID_FIRST_SCENE };
         let talk = self.talk.read(cx);
-        talk.npc_flag(0, DONT_MOVE) && (!talk.global_flag(done) || self.story_running())
+        // usecode 讓鏡頭跟著別人時也要定住：走一步鏡頭就回來，收尾就不會跑了。
+        let watching = self.camera.is_some_and(|c| c.0.is_some());
+        talk.npc_flag(0, DONT_MOVE) && (!talk.global_flag(done) || self.story_running() || watching)
     }
 
     fn save_game(&mut self, cx: &mut Context<Self>) {
         // 劇情播到一半的狀態（排著的 script、替身）不在存檔裡。
-        if self.frozen(cx) || !self.walks.is_empty() {
+        // 觀看畫面（水晶球等）的收尾靠場上的臨時角色，存了讀回來會卡住。
+        if self.frozen(cx) || self.camera.is_some() || !self.walks.is_empty() {
             self.status = "劇情進行中，不能存檔".into();
             cx.notify();
             return;
@@ -4606,6 +4620,7 @@ impl GameView {
             None => l.map.barges.iter_mut().for_each(|b| b.moving = false),
         }
         (self.light, self.ambient, self.time_stop, self.camera) = (0, false, 0, None);
+        self.cache_center = None;
         self.wizard_eye = 0;
         self.opened_doors.clear();
         self.telekinesis = None;
@@ -5159,9 +5174,11 @@ impl GameView {
             self.camera = None;
         }
         let Ok(l) = &self.data else { return };
-        // 鏡頭被移開時看那邊；屋頂仍依聖者所在判斷。
-        let (ax, ay) = self.camera.map_or(avatar, |(npc, at, _)| npc.and_then(|n| l.map.npcs.get(n)).map_or(at, |n| n.cur));
-        let az = l.map.npcs.first().map_or(0, |a| a.tz as i32);
+        // 鏡頭被移開時看那邊。跟著某人時，屋頂與地城依那個人判斷（Exult 用 camera actor）。
+        let watched = self.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n));
+        let (ax, ay) = watched.map_or_else(|| self.camera.map_or(avatar, |c| c.1), |n| n.cur);
+        let above = watched.map_or(avatar, |n| n.cur);
+        let az = watched.or_else(|| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
         let view = View {
             tx: ax as i32 - w / 2,
@@ -5169,7 +5186,7 @@ impl GameView {
             w,
             h,
             // 頭上有屋頂或樓板時，隱藏它與更高的東西（Exult 的 skip_above_actor），才看得到室內。
-            lift_cutoff: l.col.ceiling(avatar.0 as i32, avatar.1 as i32, az).map_or(255, |c| c.clamp(1, 255) as u8),
+            lift_cutoff: l.col.ceiling(above.0 as i32, above.1 as i32, az).map_or(255, |c| c.clamp(1, 255) as u8),
             layers: rexult_data::map::ALL_LAYERS,
         };
         self.view_origin = (view.tx, view.ty);
@@ -5178,7 +5195,7 @@ impl GameView {
         let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
         // 地城裡不分日夜都是暗的（Exult 用和夜晚同一個調色盤）。
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
-        let dungeon = indoors && l.map.in_dungeon(kind, &l.infos, (avatar.0, avatar.1, az.clamp(0, 255) as u8));
+        let dungeon = indoors && l.map.in_dungeon(kind, &l.infos, (above.0, above.1, az.clamp(0, 255) as u8));
         // 日夜色調（Exult 用調色盤變化；這裡直接調亮度與偏藍）。和 Exult 一樣只看時間與地城，
         // 屋子裡到晚上也是暗的，要靠燈。
         let night = night_level(self.clock as i32, dungeon);

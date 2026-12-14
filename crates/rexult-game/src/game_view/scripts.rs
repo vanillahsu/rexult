@@ -591,6 +591,10 @@ impl GameView {
                     self.attack_avatar();
                     continue;
                 }
+                Event::Spawn { npc, shape, frame, at, equip } => {
+                    self.spawn_created(npc, shape, frame, at, equip);
+                    continue;
+                }
                 Event::Clone { npc } => {
                     self.clone_npc(npc);
                     continue;

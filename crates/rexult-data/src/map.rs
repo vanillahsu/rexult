@@ -232,6 +232,10 @@ pub struct WorldMap {
     pub reshaped: bool,
     /// 這一輪想執行「靠近」usecode（事件 0）的 NPC 索引，由 `roam_npcs` 填入、遊戲端取走。
     pub barkers: Vec<usize>,
+    /// 鏡頭被 usecode 移開時看的地方：那一帶的人也會開口。
+    pub eye: Option<(u16, u16)>,
+    /// 蛇島：找不到路徑標記的巡邏者改成閒逛（會自言自語）；黑門不會。
+    pub lost_patrol_loiters: bool,
     /// 劇情換過日程的 NPC → 資料檔原本的日程。
     pub rescheduled: std::collections::BTreeMap<usize, Vec<crate::state::ScheduleEntry>>,
     /// 聖者暫時不畫（黑月之門開場：還沒從月之門出來）。
@@ -356,6 +360,8 @@ impl WorldMap {
             bed_shapes: Vec::new(),
             reshaped: false,
             barkers: Vec::new(),
+            eye: None,
+            lost_patrol_loiters: false,
             forge_tops: Default::default(),
             hide_avatar: false,
             on_errand: None,

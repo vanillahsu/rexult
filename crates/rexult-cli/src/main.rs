@@ -487,6 +487,7 @@ fn run() -> R<()> {
                         | Event::Speech(_)
                         | Event::StopArresting
                         | Event::Clone { .. }
+                        | Event::Spawn { .. }
                         | Event::WizardEye { .. }
                         | Event::CloseGumps
                         | Event::ResetFace

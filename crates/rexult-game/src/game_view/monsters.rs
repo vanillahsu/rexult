@@ -1,6 +1,7 @@
 //! 怪物的生成與特殊能力（瞬移、召喚、隱形），照 Exult 的 `Combat_schedule`。
 
 use super::{scripts::Call, GameView, Loaded};
+use gpui_kit::Context;
 use rexult_data::game::GameKind;
 use rexult_data::monsters::{abilities, monster_gear, MonsterInfo};
 use rexult_data::text::display_name;
@@ -82,6 +83,55 @@ impl GameView {
                     self.dirty = true;
                 }
             }
+        }
+    }
+
+    /// usecode 建出的怪物：VM 已經把它排在清單最後面，這裡生出同一個編號的 NPC。
+    pub(super) fn spawn_created(&mut self, num: usize, shape: u16, frame: u8, at: Option<(i64, i64, i64)>, equip: bool) {
+        let Ok(l) = &mut self.data else { return };
+        let info = l.monsters.get(&shape).copied().unwrap_or_default();
+        let off = rexult_data::state::LIMBO;
+        let (x, y, z) = at.unwrap_or(off);
+        let spot = (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16, z.clamp(0, 15) as u8);
+        // 編號對不上（中途又生了蛋怪）時不要生，免得後面的事件改到別人。
+        if l.map.npcs.len() != num {
+            return;
+        }
+        spawn_with_gear(l, &mut self.rng, shape, frame, spot, 0, &info);
+        let r = &l.renderer;
+        // 還沒放上世界的先待在場外，`update_last_created` 會移過去。
+        if let Some(n) = l.map.npcs.get_mut(num) {
+            n.set_activity(15, &|s, f| r.has_frame(s, f));
+            if !equip {
+                n.items.clear();
+            }
+        }
+        l.map.sync_npc_objects();
+        self.dirty = true;
+    }
+
+    /// 暫時的怪物（物件旗標 18，例如水晶球用的替身）：原本在聖者或鏡頭附近、視線移開後離遠了就消失。
+    /// 照 Exult `emulate_cache`，剛建在遠處、鏡頭還沒移過去的不動。
+    pub(super) fn drop_temporaries(&mut self, cx: &mut Context<Self>) {
+        const TEMPORARY: u32 = 18;
+        /// Exult 保留中心前後兩個區塊。
+        const KEPT: i32 = 40;
+        let watched = self.camera.and_then(|(npc, ..)| npc);
+        let Ok(l) = &mut self.data else { return };
+        let Some(center) = watched.and_then(|n| l.map.npcs.get(n)).or_else(|| l.map.npcs.first()).map(|n| n.cur) else { return };
+        let Some(before) = self.cache_center.replace(center).filter(|&b| b != center) else { return };
+        let talk = self.talk.read(cx);
+        let mut gone = false;
+        for (i, n) in l.map.npcs.iter_mut().enumerate().skip(l.base_npcs) {
+            let near = |at: (u16, u16)| rexult_data::map::dist(n.cur, at) <= KEPT;
+            if !n.unused && near(before) && !near(center) && talk.npc_flag(i, TEMPORARY) {
+                n.unused = true;
+                gone = true;
+            }
+        }
+        if gone {
+            l.map.sync_npc_objects();
+            self.dirty = true;
         }
     }
 
