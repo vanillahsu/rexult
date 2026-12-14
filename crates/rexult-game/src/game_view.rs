@@ -4115,15 +4115,37 @@ impl GameView {
                 cx.notify();
             }
         }
-        let Some(d) = &mut self.drag else { return };
-        d.pos = pos;
-        let (dx, dy) = (f32::from(pos.x - d.start.x), f32::from(pos.y - d.start.y));
-        if !d.active && dx * dx + dy * dy > 36.0 {
-            d.active = true;
+        // 牆、門、大型家具（重量 0）一開始就拖不動（Exult `Dragging_info::start`）。
+        let moved = |d: &Drag| {
+            let (dx, dy) = (f32::from(pos.x - d.start.x), f32::from(pos.y - d.start.y));
+            !d.active && dx * dx + dy * dy > 36.0
+        };
+        if let Some((shape, frame)) = self.drag.as_ref().filter(|d| moved(d) && matches!(d.src, DragSrc::World(..))).map(|d| (d.shape, d.frame)) {
+            if self.immovable(shape) {
+                self.refuse_drag(shape, frame, cx);
+                return;
+            }
         }
+        let Some(d) = &mut self.drag else { return };
+        d.active |= moved(d);
+        d.pos = pos;
         if d.active {
             cx.notify();
         }
+    }
+
+    /// 重量 0 代表搬不動。
+    fn immovable(&self, shape: u16) -> bool {
+        self.data.as_ref().is_ok_and(|l| l.weights.get(usize::from(shape)).copied().unwrap_or(0) == 0)
+    }
+
+    fn refuse_drag(&mut self, shape: u16, frame: u8, cx: &mut Context<Self>) {
+        self.drag = None;
+        let name = self.object_name(shape, frame, None, 1);
+        self.status = format!("{name}拿不起來").into();
+        // 黑門的 76 號音效；蛇島同一個聲音是 43 號（Exult `bgconv`）。
+        self.music.sfx(if self.is_si { 43 } else { 76 });
+        cx.notify();
     }
 
     fn drag_end(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
