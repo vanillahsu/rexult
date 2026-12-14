@@ -65,16 +65,19 @@ fn unwrap_px(p: i32, anchor: i32) -> i32 {
     anchor + (p - anchor + PIXELS / 2).rem_euclid(PIXELS) - PIXELS / 2
 }
 
+/// usecode 看得到多遠（格）。原版不限距離，劇情常搜 80、100 格內的機關。
+const SNAPSHOT: i32 = 100;
+
 /// usecode 看得到的周圍物件：世界位置與交給 VM 的快照（兩者索引相同）。
 type SnapshotMap = Vec<(usize, usize, rexult_data::map::ObjKind)>;
 
 fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_data::vm::WorldObj>) {
     let (mut map, mut base) = (Vec::new(), Vec::new());
     {
-        for chunk in rexult_data::map::chunks_near(ix, iy, 40) {
+        for chunk in rexult_data::map::chunks_near(ix, iy, SNAPSHOT) {
             let Some(list) = world.objects.get(chunk) else { continue };
             for (j, o) in list.iter().enumerate() {
-                if o.kind == rexult_data::map::ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > 40 || rexult_data::map::delta(iy, o.ty.into()).abs() > 40 {
+                if o.kind == rexult_data::map::ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > SNAPSHOT || rexult_data::map::delta(iy, o.ty.into()).abs() > SNAPSHOT {
                     continue;
                 }
                 map.push((chunk, j, o.kind));
@@ -93,7 +96,7 @@ fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_
     }
     // 蛋不是世界物件，但 usecode 找得到、能啟動；用 Npc 當作「不套回」的記號。
     for g in &world.eggs {
-        if g.gone() || rexult_data::map::delta(ix, g.tx.into()).abs() > 40 || rexult_data::map::delta(iy, g.ty.into()).abs() > 40 {
+        if g.gone() || rexult_data::map::delta(ix, g.tx.into()).abs() > SNAPSHOT || rexult_data::map::delta(iy, g.ty.into()).abs() > SNAPSHOT {
             continue;
         }
         map.push((0, 0, rexult_data::map::ObjKind::Npc));
@@ -3116,9 +3119,9 @@ impl GameView {
         let mut base = Vec::new();
         let mut item_idx = 0;
         {
-            for cj in rexult_data::map::chunks_near(ix, iy, 40) {
+            for cj in rexult_data::map::chunks_near(ix, iy, SNAPSHOT) {
                 for (j, o) in l.map.objects[cj].iter().enumerate() {
-                    if o.kind == ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > 40 || rexult_data::map::delta(iy, o.ty.into()).abs() > 40 {
+                    if o.kind == ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > SNAPSHOT || rexult_data::map::delta(iy, o.ty.into()).abs() > SNAPSHOT {
                         continue;
                     }
                     if (cj, j) == (ci, i) {
@@ -3183,9 +3186,9 @@ impl GameView {
         let mut map = Vec::new();
         let mut base = Vec::new();
         {
-            for cj in rexult_data::map::chunks_near(ix, iy, 40) {
+            for cj in rexult_data::map::chunks_near(ix, iy, SNAPSHOT) {
                 for (j, o) in l.map.objects[cj].iter().enumerate() {
-                    if o.kind == ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > 40 || rexult_data::map::delta(iy, o.ty.into()).abs() > 40 {
+                    if o.kind == ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > SNAPSHOT || rexult_data::map::delta(iy, o.ty.into()).abs() > SNAPSHOT {
                         continue;
                     }
                     map.push((cj, j, o.kind));
