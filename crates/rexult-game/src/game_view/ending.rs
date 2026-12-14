@@ -1,12 +1,14 @@
 //! 通關結局（usecode `run_endgame`，流程照 Exult `BG_Game::end_game`）。
-//! 黑門播 `ENDGAME.DAT` 的動畫與語音、`ENDSCORE.XMI` 的配樂；字幕和結語是自己寫的中文摘要，
-//! 不收原版文字。原版播完接製作名單再離開遊戲，這裡是回到世界。
+//! 黑門播 `ENDGAME.DAT` 的動畫與語音、`ENDSCORE.XMI` 的配樂。原版台詞和結局字卡的譯文放在
+//! `translations/`，這裡不收；沒有譯文檔就沒有字幕、字卡整張跳過。原版播完接製作名單再離開遊戲，
+//! 這裡是回到世界。
 //! 蛇島的結局與片頭播 `INTRO.DAT`（時間表照 Exult `SI_Game::end_game`）；片頭只挑主要畫面，
 //! 不是逐格重現。黑門的片頭是用圖形拼的，畫面在 `bg_intro`。
 
 use super::bg_intro::{self as bg, Art};
 use super::*;
 use rexult_data::fli::{self, Fli};
+use rexult_data::translation::VoiceCaptions;
 use std::time::Instant;
 
 /// FLI 一格的毫秒數（原版速度值 7）。
@@ -19,6 +21,8 @@ struct Cue {
     /// 0 代表停到玩家按掉。
     ms: u64,
     caption: &'static str,
+    /// 原版文字的字卡編號；內容在字幕檔的 `段落名:card:N`。
+    card: Option<u8>,
     /// `ENDGAME.DAT` 裡第幾段語音。
     speech: Option<usize>,
     /// 配樂檔裡第幾首。
@@ -30,7 +34,7 @@ struct Cue {
 }
 
 const fn cue(fli: Option<(usize, usize, usize)>, ms: u64, caption: &'static str) -> Cue {
-    Cue { fli, ms, caption, speech: None, song: None, frame_ms: FRAME_MS, art: None }
+    Cue { fli, ms, caption, card: None, speech: None, song: None, frame_ms: FRAME_MS, art: None }
 }
 
 const WON: &[Cue] = &[
@@ -38,12 +42,12 @@ const WON: &[Cue] = &[
     cue(Some((0, 1, 149)), 10_500, ""),
     Cue { speech: Some(0), ..cue(Some((0, 150, 203)), 5_000, "") },
     Cue { speech: Some(1), song: Some(2), ..cue(Some((1, 0, 50)), 10_500, "") },
-    cue(None, 4_000, ""),
-    cue(None, 4_000, ""),
+    card(0, 4_000),
+    card(1, 4_000),
     Cue { speech: Some(2), ..cue(Some((2, 0, usize::MAX)), 30_000, "") },
-    cue(None, 10_000, ""),
-    cue(None, 10_000, ""),
-    cue(None, 10_000, ""),
+    card(2, 10_000),
+    card(3, 10_000),
+    card(4, 10_000),
     cue(None, 0, "通關\n不列顛尼亞暫時安全了。\n按一下回到世界。"),
 ];
 /// 整段重複播。
@@ -52,6 +56,21 @@ const LOOP: usize = usize::MAX;
 /// 用第 `n` 段動畫的第 `from`～`to` 格，一格 `frame_ms`。
 const fn scene(n: usize, from: usize, to: usize, frame_ms: u64, ms: u64, caption: &'static str) -> Cue {
     Cue { frame_ms, ..cue(Some((n, from, to)), ms, caption) }
+}
+
+/// 全黑畫面上的一張字卡。
+const fn card(n: u8, ms: u64) -> Cue {
+    Cue { card: Some(n), ..cue(None, ms, "") }
+}
+
+/// 字卡 `n` 的譯文；沒有譯文檔就沒有。
+fn card_text<'a>(captions: &'a VoiceCaptions, show: &str, n: u8) -> Option<&'a str> {
+    subtitle(captions.get(&format!("{show}:card:{n}"))?, u64::MAX)
+}
+
+/// 這次要播的畫面：沒有內容的字卡不播，免得停在全黑畫面。
+fn playable(cues: &'static [Cue], captions: &VoiceCaptions, show: &str) -> Vec<&'static Cue> {
+    cues.iter().filter(|c| c.card.is_none_or(|n| card_text(captions, show, n).is_some())).collect()
 }
 
 const fn voiced(speech: usize, c: Cue) -> Cue {
@@ -107,7 +126,7 @@ const LOST: &[Cue] = &[cue(None, 0, "守護者降臨，不列顛尼亞淪陷。\
 type Shown = ((usize, usize, u32), std::sync::Arc<gpui::RenderImage>);
 
 pub(super) struct Ending {
-    cues: &'static [Cue],
+    cues: Vec<&'static Cue>,
     at: usize,
     since: Instant,
     started: bool,
@@ -197,6 +216,8 @@ impl GameView {
         let resume = self.music.current;
         self.music.stop();
         self.music.hush();
+        // 片頭沒有字卡，所以段落名固定用結局的就好。
+        let cues = playable(cues, &self.voice_captions, "endgame");
         self.ending =
             Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, songs: Vec::new(), resume, shown: None, art: None, from_menu: false, show: "endgame", voice: None });
         cx.notify();
@@ -226,9 +247,9 @@ impl GameView {
     /// 時間到了換下一段，並放這段的配樂與語音。繪製和 tick 都會呼叫：視窗被遮住時不重畫。
     pub(super) fn step_ending(&mut self, cx: &mut Context<Self>) {
         let Some(e) = &mut self.ending else { return };
-        let Some(mut cue) = e.cues.get(e.at) else { return };
+        let Some(mut cue) = e.cues.get(e.at).copied() else { return };
         if cue.ms > 0 && e.since.elapsed().as_millis() as u64 >= cue.ms {
-            let Some(next) = e.cues.get(e.at + 1) else {
+            let Some(next) = e.cues.get(e.at + 1).copied() else {
                 // 片頭沒有停住的最後一格，播完直接進選單。
                 if e.from_menu {
                     self.skip_ending(cx);
@@ -260,7 +281,7 @@ impl GameView {
     pub(super) fn ending_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         self.step_ending(cx);
         let e = self.ending.as_mut()?;
-        let cue = e.cues.get(e.at)?;
+        let cue = e.cues.get(e.at).copied()?;
         // 放得下的最大整數倍。
         let scale = ((self.view_w / 320.0).min(self.view_h / 200.0).floor() as u32).max(1);
         let k = scale as f32;
@@ -307,7 +328,8 @@ impl GameView {
             }
         }
         let spoken = e.voice.and_then(|(n, since)| subtitle(self.voice_captions.get(&format!("{}:{n}", e.show))?, since.elapsed().as_millis() as u64));
-        let caption = spoken.unwrap_or(cue.caption);
+        let card = cue.card.and_then(|n| card_text(&self.voice_captions, e.show, n));
+        let caption = spoken.or(card).unwrap_or(cue.caption);
         if !caption.is_empty() {
             let text =
                 div().flex().flex_col().items_center().px_2().bg(gpui::rgba(0x000000aa)).text_color(rgb(0xf0e0b0)).text_size(px(9.0 * k)).children(caption.lines().map(|l| div().child(l.to_string())));
@@ -328,7 +350,7 @@ fn subtitle(lines: &[(u64, String)], ms: u64) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{subtitle, BLACK_INTRO, LOST, SERPENT_INTRO, WON, WON_SERPENT};
+    use super::{playable, subtitle, VoiceCaptions, BLACK_INTRO, LOST, SERPENT_INTRO, WON, WON_SERPENT};
 
     #[test]
     fn subtitles_follow_the_speech_clock() {
@@ -345,6 +367,15 @@ mod tests {
             assert_eq!(cues.last().map(|c| c.ms), Some(0));
             assert!(cues.iter().rev().skip(1).all(|c| c.ms > 0));
         }
+    }
+
+    #[test]
+    fn cards_play_only_with_a_translation() {
+        let mut captions = VoiceCaptions::new();
+        let without = playable(WON, &captions, "endgame").len();
+        assert_eq!(without, WON.iter().filter(|c| c.card.is_none()).count());
+        captions.insert("endgame:card:0".into(), vec![(0, "字卡".into())]);
+        assert_eq!(playable(WON, &captions, "endgame").len(), without + 1);
     }
 
     #[test]
