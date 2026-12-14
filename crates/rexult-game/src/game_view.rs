@@ -3834,6 +3834,7 @@ impl GameView {
             }
         }
         l.map.rekey_contents(&moved);
+        scripts::retarget(&mut self.scripts, &mut self.calls, &moved);
         for o in &mut self.open {
             if let Root::World(key) = &mut o.r.root {
                 if let Some(&(_, to)) = moved.iter().find(|m| m.0 == *key) {

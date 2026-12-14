@@ -73,6 +73,28 @@ pub(crate) struct Running {
     wait: u64,
 }
 
+/// 物件在世界裡的鍵：`(x, y, z, shape)`。
+type Key = (u16, u16, u8, u16);
+
+/// usecode 搬動或換了外形的物件 `(舊鍵, 新鍵)`：排著的 script 與呼叫跟著改，否則接下來就找不到
+/// 對象了（蛇島的城門一格一格抬起，每一格都是同一個 script 再呼叫一次）。
+pub(super) fn retarget(scripts: &mut [Running], calls: &mut [Call], moved: &[(Key, Key)]) {
+    // 一次查一張表：A→B、B→C 同時發生時不能讓 A 一路跟到 C。
+    let to = |key: Key| moved.iter().find(|m| m.0 == key).map(|m| m.1);
+    for r in scripts {
+        if let Target::Obj { x, y, z, shape } = r.target {
+            if let Some((x, y, z, shape)) = to((x, y, z, shape)) {
+                r.target = Target::Obj { x, y, z, shape };
+            }
+        }
+    }
+    for c in calls.iter_mut().filter(|c| c.npc.is_none()) {
+        if let Some((x, y, z, shape)) = to((c.at.0, c.at.1, c.at.2, c.shape)) {
+            (c.at, c.shape) = ((x, y, z), shape);
+        }
+    }
+}
+
 impl Running {
     pub fn npc(&self) -> Option<usize> {
         match self.target {
@@ -952,6 +974,16 @@ mod tests {
 
     fn four_lines() -> Batch {
         ["a", "b", "c", "d"].iter().enumerate().map(|(i, t)| say(PARROT, t, 1 + 16 * i as u64)).collect()
+    }
+
+    #[test]
+    fn scripts_and_calls_follow_a_moved_object() {
+        let gate = Target::Obj { x: 791, y: 2745, z: 0, shape: 271 };
+        let mut scripts = vec![Running { target: gate, script: Script::new(Vec::new()), wait: 0 }];
+        let mut calls = vec![Call { function: 1543, at: (791, 2745, 0), shape: 271, frame: 0, event: 2, npc: None }];
+        retarget(&mut scripts, &mut calls, &[((791, 2745, 0, 271), (791, 2745, 1, 271)), ((791, 2745, 1, 271), (0, 0, 0, 1))]);
+        assert_eq!(scripts.first().and_then(Running::object_at), Some((791, 2745, 1)));
+        assert_eq!(calls.first().map(|c| c.at), Some((791, 2745, 1)));
     }
 
     #[test]
