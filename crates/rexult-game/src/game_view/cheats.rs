@@ -14,6 +14,8 @@ pub(super) struct Cheats {
     pub(super) open: bool,
     /// 正在地圖上挑傳送地點。
     pub(super) map: bool,
+    /// 正在 NPC 清單裡挑人。
+    pub(super) npcs: bool,
     pub(super) god: bool,
     /// 搬不動的東西也能拖。
     pub(super) hack_mover: bool,
@@ -35,6 +37,23 @@ fn map_tile(si: bool, px: f32, py: f32) -> (u16, u16) {
     let (x, y) = if si { ((px - 18.0) * 16.0, (py - 9.4) * 16.0) } else { ((px - 5.0) * 16.05, (py - 4.0) * 15.95) };
     let clamp = |v: f32| v.round().clamp(0.0, 3071.0) as u16;
     (clamp(x), clamp(y))
+}
+
+impl Cheats {
+    /// 選單或它的子畫面開著。
+    pub(super) fn showing(&self) -> bool {
+        self.open || self.map || self.npcs
+    }
+
+    pub(super) fn close(&mut self) {
+        (self.open, self.map, self.npcs) = (false, false, false);
+    }
+}
+
+/// NPC 清單的搜尋：名字或種類含有關鍵字（不分大小寫），或編號相符。
+fn matches_npc(query: &str, num: usize, name: &str, kind: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    q.is_empty() || name.to_lowercase().contains(&q) || kind.to_lowercase().contains(&q) || q.parse() == Ok(num)
 }
 
 /// 治好一個人：生命、法力、肚子都補滿，解掉中毒等狀態。
@@ -138,6 +157,14 @@ impl GameView {
                 self.cheats.open = false;
                 self.cheats.map = true;
             }
+            "9" => {
+                let n = self.revive_party(cx);
+                self.status = if n > 0 { format!("復活了 {n} 位隊友") } else { "沒有陣亡的隊友".to_string() }.into();
+            }
+            "0" => {
+                self.cheats.open = false;
+                self.cheats.npcs = true;
+            }
             _ => return,
         }
         cx.notify();
@@ -146,23 +173,113 @@ impl GameView {
     /// 選單或地圖開著時的按鍵。
     pub(super) fn cheat_key(&mut self, key: &str, cx: &mut Context<Self>) {
         if matches!(key, "escape" | "f2") {
-            self.cheats.open = false;
-            self.cheats.map = false;
+            self.cheats.close();
             cx.notify();
         } else if self.cheats.open {
             self.cheat(key, cx);
         }
     }
 
-    pub(super) fn teleport(&mut self, (x, y): (u16, u16), cx: &mut Context<Self>) {
-        self.cheats.map = false;
+    /// 陣亡的隊友回到聖者身邊活過來，屍體上的東西一起拿回。回傳人數。
+    fn revive_party(&mut self, cx: &mut Context<Self>) -> usize {
+        let dead = self.talk.update(cx, |t, _| t.revive_party());
+        let Some((x, y, z)) = self.data.as_ref().ok().and_then(|l| l.map.npcs.first().map(|a| (a.cur.0, a.cur.1, a.tz))) else { return 0 };
+        for &n in &dead {
+            self.revivals.push((n, None));
+        }
+        self.settle_deaths(cx);
+        // 屍體可能在別處：活過來以後一個一個帶到身邊。
+        for &n in &dead {
+            self.bring_npc(n, (x, y, z), cx);
+        }
+        dead.len()
+    }
+
+    /// 整隊傳送到 `(x, y, z)` 附近。
+    pub(super) fn teleport(&mut self, (x, y, z): (u16, u16, u8), cx: &mut Context<Self>) {
+        self.cheats.close();
         // 點到水面或牆裡就找附近能站的地方。
-        let (x, y, z) = self.free_spot((x.into(), y.into()), 0, 12).unwrap_or((x, y, 0));
+        let (x, y, z) = self.free_spot((x.into(), y.into()), z.into(), 12).unwrap_or((x, y, z));
         self.path.clear();
         self.moves.push((None, (x.into(), y.into(), z.into())));
         self.settle_deaths(cx);
         self.status = format!("傳送到 ({x}, {y})").into();
         cx.notify();
+    }
+
+    /// 把一位 NPC 帶到 `(x, y, z)` 旁邊的空位。
+    fn bring_npc(&mut self, num: usize, (x, y, z): (u16, u16, u8), cx: &mut Context<Self>) {
+        let (x, y, z) = self.free_spot((x.into(), y.into()), z.into(), 6).unwrap_or((x, y, z));
+        self.moves.push((Some(num), (x.into(), y.into(), z.into())));
+        self.settle_deaths(cx);
+    }
+
+    /// 清單上的「前往」（`bring` 為假）與「叫來」。
+    fn visit_npc(&mut self, num: usize, bring: bool, cx: &mut Context<Self>) {
+        self.cheats.close();
+        let Ok(l) = &self.data else { return };
+        let at = |n: &rexult_data::state::Npc| (n.cur.0, n.cur.1, n.tz);
+        let (Some(him), Some(me)) = (l.map.npcs.get(num).map(|n| (at(n), n.name.clone())), l.map.npcs.first().map(at)) else { return };
+        if bring {
+            self.bring_npc(num, me, cx);
+            self.status = format!("{}來到身邊", him.1).into();
+        } else {
+            self.teleport(him.0, cx);
+            self.status = format!("前往{}身邊", him.1).into();
+        }
+        cx.notify();
+    }
+
+    /// 在世界上、有名字的 NPC 中符合搜尋字串的。
+    fn listed_npcs(&self, query: &str) -> Vec<(usize, String)> {
+        let Ok(l) = &self.data else { return Vec::new() };
+        l.map
+            .npcs
+            .iter()
+            .enumerate()
+            .take(l.base_npcs)
+            .skip(1)
+            .filter(|(_, n)| !n.unused && n.shape != 0 && !n.name.is_empty())
+            .filter_map(|(i, n)| {
+                let kind = self.item_name(n.shape);
+                // 有些外形的名字就是本人的名字，不用寫兩次。
+                let extra = if kind == n.name { String::new() } else { format!("　{kind}") };
+                matches_npc(query, i, &n.name, &kind).then(|| (i, format!("{i}　{}{extra}", n.name)))
+            })
+            .collect()
+    }
+
+    fn npc_list(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let query = self.cheat_search.read(cx).value().to_string();
+        let button =
+            |id: (&'static str, usize), label: &'static str| div().id(id).px_2().cursor_pointer().border_1().border_color(rgb(0x6b4a1c)).rounded_sm().hover(|d| d.bg(rgb(0xd0bc80))).child(label);
+        let rows: Vec<_> = self
+            .listed_npcs(&query)
+            .into_iter()
+            .map(|(num, label)| {
+                h_flex()
+                    .gap_2()
+                    .py_0p5()
+                    .child(div().flex_1().child(label))
+                    .child(button(("go", num), "前往").on_click(cx.listener(move |t, _, _, cx| t.visit_npc(num, false, cx))))
+                    .child(button(("call", num), "叫來").on_click(cx.listener(move |t, _, _, cx| t.visit_npc(num, true, cx))))
+            })
+            .collect();
+        let empty = rows.is_empty();
+        let panel = v_flex()
+            .gap_2()
+            .p_4()
+            .w(px(420.0))
+            .bg(rgb(0xe8dab0))
+            .border_2()
+            .border_color(rgb(0x6b4a1c))
+            .rounded_md()
+            .text_color(rgb(0x2b1a0a))
+            .child(div().font_weight(FontWeight::BOLD).child("NPC 傳送"))
+            .child(div().border_b_1().border_color(rgb(0x6b4a1c)).child(Input::new(&self.cheat_search).appearance(false)))
+            .child(div().id("npc-rows").h(px((self.view_h - 180.0).clamp(120.0, 480.0))).overflow_y_scroll().children(rows).when(empty, |d| d.child("找不到符合的人")))
+            .child(div().text_sm().child("輸入名字、種類或編號搜尋，Esc 關閉"));
+        div().id("npc-picker").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().child(panel).into_any_element()
     }
 
     fn cheat_map(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -174,8 +291,8 @@ impl GameView {
             cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
                 let origin = t.view_bounds().origin;
                 let (rx, ry) = (f32::from(ev.position.x - origin.x), f32::from(ev.position.y - origin.y));
-                let tile = map_tile(t.is_si, (rx - left) / k, (ry - top) / k);
-                t.teleport(tile, cx);
+                let (x, y) = map_tile(t.is_si, (rx - left) / k, (ry - top) / k);
+                t.teleport((x, y, 0), cx);
             }),
         );
         // 紅點是現在的位置。
@@ -192,6 +309,9 @@ impl GameView {
         if self.cheats.map {
             return self.cheat_map(cx);
         }
+        if self.cheats.npcs {
+            return Some(self.npc_list(cx));
+        }
         if !self.cheats.open {
             return None;
         }
@@ -205,6 +325,8 @@ impl GameView {
             ("6", "金幣 +100".to_string()),
             ("7", "時間快轉到下一時段".to_string()),
             ("8", "地圖傳送".to_string()),
+            ("9", "復活隊友".to_string()),
+            ("0", "NPC 傳送".to_string()),
         ];
         let rows = items.into_iter().map(|(key, label)| {
             div()
@@ -234,7 +356,16 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_point, map_tile};
+    use super::{map_point, map_tile, matches_npc};
+
+    #[test]
+    fn npcs_are_found_by_name_kind_or_number() {
+        assert!(matches_npc("", 1, "Iolo", "男子"));
+        assert!(matches_npc(" iol ", 1, "Iolo", "男子"));
+        assert!(matches_npc("男", 1, "Iolo", "男子"));
+        assert!(matches_npc("12", 12, "Iolo", "男子"));
+        assert!(!matches_npc("12", 1, "Iolo", "男子"));
+    }
 
     #[test]
     fn clicking_the_map_lands_where_the_marker_would_be_drawn() {

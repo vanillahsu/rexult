@@ -326,6 +326,16 @@ impl TalkView {
         self.vm.as_ref().map_or(Vec::new(), |vm| vm.party_list())
     }
 
+    /// 復活所有陣亡的隊友（只改虛擬機裡的狀態），回傳他們的編號。
+    pub fn revive_party(&mut self) -> Vec<usize> {
+        let Ok(vm) = &mut self.vm else { return Vec::new() };
+        let dead = vm.dead_party();
+        for &n in &dead {
+            vm.clear_death(n);
+        }
+        dead
+    }
+
     /// 執行前：蛋孵出的怪物（編號 `base` 以後）也要讓 usecode 看得到、打得到。
     pub fn sync_monsters(&mut self, base: usize, monsters: &[rexult_data::vm::MonsterState]) {
         if let Ok(vm) = &mut self.vm {

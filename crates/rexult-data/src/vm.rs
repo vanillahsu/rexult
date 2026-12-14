@@ -1626,6 +1626,19 @@ impl Vm {
         (1..self.npcs.len()).filter(|&n| self.npcs[n].flags >> FLAG_IN_PARTY & 1 != 0 && !self.dead(n)).collect()
     }
 
+    /// 陣亡的隊友（保留著隊伍旗標）。
+    pub fn dead_party(&self) -> Vec<usize> {
+        (1..self.npcs.len()).filter(|&n| self.npcs[n].flags >> FLAG_IN_PARTY & 1 != 0 && self.dead(n)).collect()
+    }
+
+    /// 解除死亡和死時身上的狀態（Exult `Actor::resurrect`）：隱形、睡著、魅惑、詛咒、麻痺、中毒、保護。
+    pub fn clear_death(&mut self, n: usize) {
+        if let Some(i) = self.npcs.get_mut(n) {
+            i.flags &= !(1 << FLAG_DEAD | 1 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 9);
+            i.props[3] = i.props[0];
+        }
+    }
+
     fn dead(&self, n: usize) -> bool {
         self.npcs.get(n).is_some_and(|i| i.flags >> FLAG_DEAD & 1 != 0)
     }
@@ -1640,11 +1653,7 @@ impl Vm {
 
     fn revive(&mut self, n: usize, body: Option<usize>) -> Value {
         let body = body.and_then(|i| self.objs.get(i)).map(|o| (o.pos.0, o.pos.1, o.pos.2, o.shape));
-        if let Some(i) = self.npcs.get_mut(n) {
-            // 復活的人身上的狀態一併解除（Exult `Actor::resurrect`）：隱形、睡著、魅惑、詛咒、麻痺、中毒、保護。
-            i.flags &= !(1 << FLAG_DEAD | 1 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 9);
-            i.props[3] = i.props[0];
-        }
+        self.clear_death(n);
         self.events.push(Event::Resurrect { npc: n, body });
         Value::Ptr(n as i32)
     }

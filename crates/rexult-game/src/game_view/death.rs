@@ -9,6 +9,8 @@ use rexult_data::map::{FixedObject, ObjKind};
 use rexult_data::state::Item;
 
 const DEAD: u64 = 1 << 4;
+/// 隱形、睡著、魅惑、詛咒、麻痺、中毒、保護。
+const AFFLICTIONS: u64 = 1 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 9;
 
 /// 從物品清單（含袋中袋）拿掉第一具 `number` 的屍體，回傳它的內容物。
 fn take_body(items: &mut Vec<Item>, shape: u16, number: u8) -> Option<Vec<Item>> {
@@ -112,7 +114,8 @@ impl GameView {
         let r = &l.renderer;
         let Some(n) = l.map.npcs.get_mut(num) else { return };
         n.unused = false;
-        n.flags &= !DEAD;
+        // 死時身上的狀態一併解除，否則中毒的人復活後繼續扣血、睡著的人爬不起來（Exult `Actor::resurrect`）。
+        n.flags &= !(DEAD | AFFLICTIONS);
         n.items.extend(items);
         n.props[3] = n.props[0];
         n.path.clear();

@@ -521,9 +521,11 @@ pub struct GameView {
     /// 主選單與角色創建畫面；`choosing` 時顯示。
     front: front::Front,
     cheats: cheats::Cheats,
+    cheat_search: Entity<InputState>,
     /// 片頭與結局語音的中文字幕（`translations/` 裡有才顯示）。
     voice_captions: rexult_data::translation::VoiceCaptions,
     name_focused: bool,
+    search_focused: bool,
     is_si: bool,
     show_help: bool,
     music: crate::audio::Music,
@@ -857,9 +859,11 @@ impl GameView {
             choosing: true,
             name_input: cx.new(|cx| InputState::new(window, cx).placeholder("聖者")),
             name_focused: false,
+            search_focused: false,
             name_sub: None,
             front: Default::default(),
             cheats: Default::default(),
+            cheat_search: cx.new(|cx| InputState::new(window, cx).placeholder("搜尋 NPC")),
             voice_captions: Default::default(),
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
             show_help: true,
@@ -2180,8 +2184,7 @@ impl GameView {
 
     /// Esc、施法時：全部關掉。
     fn close_all(&mut self) {
-        self.cheats.open = false;
-        self.cheats.map = false;
+        self.cheats.close();
         self.show_inventory = false;
         self.npc_view = None;
         self.show_stats = false;
@@ -2200,15 +2203,7 @@ impl GameView {
 
     fn paused(&self) -> bool {
         let story = self.story_running();
-        let gump = self.cheats.open
-            || self.cheats.map
-            || self.saves_open()
-            || self.show_inventory
-            || self.npc_view.is_some()
-            || self.show_stats
-            || self.show_spells
-            || self.split.is_some()
-            || !self.open.is_empty();
+        let gump = self.cheats.showing() || self.saves_open() || self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || self.split.is_some() || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
     }
 
@@ -5424,7 +5419,16 @@ impl Render for GameView {
             self.name_focused = true;
             self.name_input.update(cx, |s, cx| s.focus(window, cx));
         }
-        if !self.talking && !naming && !self.focus.is_focused(window) {
+        // NPC 清單的搜尋框：打開時清空並取得焦點。
+        let searching = self.cheats.npcs;
+        if searching && !std::mem::replace(&mut self.search_focused, true) {
+            self.cheat_search.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
+        }
+        self.search_focused &= searching;
+        if !self.talking && !naming && !searching && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
         let theme = cx.theme();
@@ -5628,12 +5632,13 @@ impl Render for GameView {
                             }
                             return;
                         }
-                        if k == "f" && !ev.keystroke.modifiers.platform {
-                            window.toggle_fullscreen();
+                        // 要在全螢幕鍵之前：NPC 搜尋框裡打 f 不能切全螢幕。
+                        if t.cheats.showing() {
+                            t.cheat_key(k, cx);
                             return;
                         }
-                        if t.cheats.open || t.cheats.map {
-                            t.cheat_key(k, cx);
+                        if k == "f" && !ev.keystroke.modifiers.platform {
+                            window.toggle_fullscreen();
                             return;
                         }
                         if t.talking {
