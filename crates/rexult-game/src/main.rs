@@ -6,7 +6,7 @@
 use gpui_kit::*;
 use rexult_data::game::GameDir;
 use rexult_data::patch;
-use rexult_data::translation::{load_sign_captions, TranslationFile};
+use rexult_data::translation::{load_sign_captions, load_voice_captions, TranslationFile};
 use std::path::PathBuf;
 
 mod audio;
@@ -70,6 +70,7 @@ fn main() {
     };
     let (patch, names) = load_translation(&game);
     let signs = load_sign_captions(&find_file(&format!("translations/{}.signs.zh-TW.json", game.kind.code())));
+    let voices = load_voice_captions(&find_file(&format!("translations/{}.voices.zh-TW.json", game.kind.code())));
     let title = game.kind.title().to_string();
     rexult_ui::scale::set_mode(rexult_ui::scale::Mode::Sharp);
     gpui_kit::application().run(move |cx| {
@@ -87,6 +88,7 @@ fn main() {
                 g.set_patch(patch, cx);
                 g.set_item_names(names, cx);
                 g.set_sign_captions(signs);
+                g.set_voice_captions(voices);
                 g
             })
         })

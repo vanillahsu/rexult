@@ -72,7 +72,7 @@ const WON_SERPENT: &[Cue] = &[
     voiced(12, scene(12, 0, LOOP, 75, 7_750, "聖者獨自漂浮在虛空中")),
     voiced(13, scene(13, 0, 59, 75, 4_500, "一隻巨手伸了過來")),
     voiced(14, scene(13, 60, 120, 75, 7_000, "新的恩怨就此開始")),
-    cue(None, 0, "通關\n蛇之島的故事到此告一段落。\n按一下回到世界。"),
+    cue(None, 0, "通關\n蛇島的故事到此告一段落。\n按一下回到世界。"),
 ];
 
 /// 蛇島片頭：城堡、謁見廳、啟航、穿過蛇柱。
@@ -84,7 +84,7 @@ const SERPENT_INTRO: &[Cue] = &[
     voiced(3, scene(2, 56, 80, 120, 3_200, "")),
     voiced(4, scene(3, 0, 60, 100, 6_500, "")),
     voiced(5, scene(4, 0, LOOP, 100, 19_500, "守護者現身")),
-    voiced(6, scene(5, 0, 60, 120, 7_500, "啟航，前往蛇之島")),
+    voiced(6, scene(5, 0, 60, 120, 7_500, "啟航，前往蛇島")),
     scene(6, 0, 60, 120, 7_300, ""),
     scene(7, 0, 60, 100, 6_100, ""),
 ];
@@ -123,6 +123,10 @@ pub(super) struct Ending {
     art: Option<Art>,
     /// 從開場或主選單播的（片頭、重看結局）：播完回主選單。
     from_menu: bool,
+    /// 字幕檔裡的段落名。
+    show: &'static str,
+    /// 正在（或剛剛）念的語音與開始時間。
+    voice: Option<(usize, Instant)>,
 }
 
 impl GameView {
@@ -166,6 +170,7 @@ impl GameView {
         }
         if let Some(e) = &mut self.ending {
             e.from_menu = true;
+            e.show = "intro";
         }
     }
 
@@ -192,7 +197,8 @@ impl GameView {
         let resume = self.music.current;
         self.music.stop();
         self.music.hush();
-        self.ending = Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, songs: Vec::new(), resume, shown: None, art: None, from_menu: false });
+        self.ending =
+            Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, songs: Vec::new(), resume, shown: None, art: None, from_menu: false, show: "endgame", voice: None });
         cx.notify();
     }
 
@@ -241,6 +247,12 @@ impl GameView {
             }
             if let Some(v) = cue.speech.and_then(|n| e.voices.get(n)) {
                 self.music.speak_voc(v);
+            }
+            // 字幕跟著語音走，語音可能跨到下一段畫面；換到全黑的字卡就收掉。
+            if let Some(n) = cue.speech {
+                e.voice = Some((n, Instant::now()));
+            } else if cue.fli.is_none() && cue.art.is_none() {
+                e.voice = None;
             }
         }
     }
@@ -294,11 +306,14 @@ impl GameView {
                 layer = layer.child(div().absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h)).child(img(image.clone()).w(px(w)).h(px(h))));
             }
         }
-        if !cue.caption.is_empty() {
-            let text = div().flex().flex_col().items_center().text_color(rgb(0xf0e0b0)).text_size(px(9.0 * k)).children(cue.caption.lines().map(|l| div().child(l)));
+        let spoken = e.voice.and_then(|(n, since)| subtitle(self.voice_captions.get(&format!("{}:{n}", e.show))?, since.elapsed().as_millis() as u64));
+        let caption = spoken.unwrap_or(cue.caption);
+        if !caption.is_empty() {
+            let text =
+                div().flex().flex_col().items_center().px_2().bg(gpui::rgba(0x000000aa)).text_color(rgb(0xf0e0b0)).text_size(px(9.0 * k)).children(caption.lines().map(|l| div().child(l.to_string())));
             let area = div().absolute().left(px(0.0)).right(px(0.0)).flex().justify_center();
-            // 有動畫時字幕放在畫面下方，全黑時置中。
-            let area = if cue.fli.is_some() { area.top(px(top + h - 44.0 * k)) } else { area.top(px(self.view_h / 2.0 - 20.0 * k)) };
+            // 有畫面時字幕貼著畫面下緣，全黑時置中。
+            let area = if cue.fli.is_some() || cue.art.is_some() { area.bottom(px(self.view_h - top - h + 4.0 * k)) } else { area.top(px(self.view_h / 2.0 - 20.0 * k)) };
             layer = layer.child(area.child(text));
         }
         window.request_animation_frame();
@@ -306,9 +321,23 @@ impl GameView {
     }
 }
 
+/// 語音播到第 `ms` 毫秒時的字幕；還沒到第一句或已經收掉就沒有。
+fn subtitle(lines: &[(u64, String)], ms: u64) -> Option<&str> {
+    lines.iter().take_while(|l| l.0 <= ms).last().map(|l| l.1.as_str()).filter(|t| !t.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BLACK_INTRO, LOST, SERPENT_INTRO, WON, WON_SERPENT};
+    use super::{subtitle, BLACK_INTRO, LOST, SERPENT_INTRO, WON, WON_SERPENT};
+
+    #[test]
+    fn subtitles_follow_the_speech_clock() {
+        let lines = [(250, "一".to_string()), (900, "二".to_string()), (2000, String::new())];
+        assert_eq!(subtitle(&lines, 0), None);
+        assert_eq!(subtitle(&lines, 250), Some("一"));
+        assert_eq!(subtitle(&lines, 1999), Some("二"));
+        assert_eq!(subtitle(&lines, 2000), None);
+    }
 
     #[test]
     fn every_ending_stops_at_a_screen_the_player_closes() {

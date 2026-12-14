@@ -150,6 +150,15 @@ pub fn load_sign_captions(path: &std::path::Path) -> std::collections::HashMap<S
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// 過場語音的字幕。鍵是「哪一段:第幾段語音」，值是（語音開始後的毫秒數, 字幕）依序排列；
+/// 空字串表示收掉。
+pub type VoiceCaptions = std::collections::HashMap<String, Vec<(u64, String)>>;
+
+/// 讀過場字幕檔；沒有或壞掉就是沒有字幕。台詞的譯文和其他譯文一樣放在 `translations/`，不進版本庫。
+pub fn load_voice_captions(path: &std::path::Path) -> VoiceCaptions {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -512,6 +512,8 @@ pub struct GameView {
     name_sub: Option<Subscription>,
     /// 主選單與角色創建畫面；`choosing` 時顯示。
     front: front::Front,
+    /// 片頭與結局語音的中文字幕（`translations/` 裡有才顯示）。
+    voice_captions: rexult_data::translation::VoiceCaptions,
     name_focused: bool,
     is_si: bool,
     show_help: bool,
@@ -848,6 +850,7 @@ impl GameView {
             name_focused: false,
             name_sub: None,
             front: Default::default(),
+            voice_captions: Default::default(),
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
             show_help: true,
             battle: 0,
@@ -1014,6 +1017,10 @@ impl GameView {
     /// 由編輯器提供依目前譯文產生的 usecode 補丁。
     pub fn set_patch(&mut self, patch: Option<Vec<u8>>, cx: &mut Context<Self>) {
         self.talk.update(cx, |t, _| t.set_patch(patch));
+    }
+
+    pub fn set_voice_captions(&mut self, captions: rexult_data::translation::VoiceCaptions) {
+        self.voice_captions = captions;
     }
 
     /// 告示牌的中文說明。
