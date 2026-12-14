@@ -176,17 +176,32 @@ impl TalkView {
     }
 
     /// 遊戲內嵌：隱藏清單，永遠套用譯文（有的話），並以遊戲時間開始對話。
-    pub fn start_in_game(&mut self, npc: usize, hour: i64) {
+    /// `approached`：是 NPC 走過來開口，不是玩家雙擊他。
+    pub fn start_in_game(&mut self, npc: usize, hour: i64, approached: bool) {
         if !self.compact {
             self.compact = true;
             self.avatar_face = self.face_image(0, 0);
         }
         self.use_patch = self.patch.is_some();
         self.hour = hour;
-        self.start(npc);
+        self.start_with(npc, approached);
+    }
+
+    /// 剛執行的 usecode 把 `npc` 排成「交談」行程（要走過來開口）。
+    pub fn wants_chat(&self, npc: usize) -> bool {
+        const TALK: u8 = 3;
+        self.scripts.iter().any(|e| matches!(e, Event::Schedule { npc: n, kind: TALK } if *n == npc))
     }
 
     pub fn start(&mut self, npc: usize) {
+        self.start_with(npc, true);
+        // 預覽沒有「走過來開口」這回事：事件 9 沒話說的（如蛇島的 Flicken）改用雙擊（事件 1）。
+        if !self.active() && self.log.is_empty() {
+            self.start_with(npc, false);
+        }
+    }
+
+    fn start_with(&mut self, npc: usize, approached: bool) {
         if !self.ensure_vm() {
             return;
         }
@@ -207,7 +222,8 @@ impl TalkView {
             vm.cont = conts;
         }
         let started = match &mut self.vm {
-            Ok(vm) => vm.start_conversation(npc as i32),
+            Ok(vm) if approached => vm.start_conversation(npc as i32),
+            Ok(vm) => vm.activate_npc(npc as i32),
             Err(_) => return,
         };
         match started {

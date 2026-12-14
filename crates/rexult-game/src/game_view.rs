@@ -539,6 +539,8 @@ pub struct GameView {
     /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
     flights: Vec<rexult_data::projectile::Shot>,
     vortices: Vec<rexult_data::vortex::Vortex>,
+    /// 等著開口的隊友（NPC 索引）。
+    chat_with: Option<usize>,
     /// 啟動中的陷阱。
     traps: Vec<traps::Trap>,
     missiles: Vec<rexult_data::trap::Missile>,
@@ -852,6 +854,7 @@ impl GameView {
             worn: Vec::new(),
             flights: Vec::new(),
             vortices: Vec::new(),
+            chat_with: None,
             traps: Vec::new(),
             missiles: Vec::new(),
             ending: None,
@@ -1244,6 +1247,11 @@ impl GameView {
         if let Some(n) = approaching {
             self.hail(n, cx);
         }
+        if let Some(n) = self.chat_with {
+            if self.hail(n, cx) {
+                self.chat_with = None;
+            }
+        }
         self.schedule_chatter();
         self.errands_tick(cx);
         self.proximity(cx);
@@ -1274,7 +1282,7 @@ impl GameView {
     }
 
     /// 「走過來講話」行程的 NPC 到了：聖者有空就開始對話（Exult `Talk_schedule`）。
-    fn hail(&mut self, n: usize, cx: &mut Context<Self>) {
+    fn hail(&mut self, n: usize, cx: &mut Context<Self>) -> bool {
         let busy = self.talking
             || self.session.is_some()
             || self.confirm_quit
@@ -1286,12 +1294,12 @@ impl GameView {
             || self.scripts.iter().any(|r| !r.script.endless())
             || self.avatar_down();
         if busy {
-            return;
+            return false;
         }
-        let Ok(l) = &mut self.data else { return };
-        let Some((ax, ay)) = l.map.npcs.first().map(|a| a.cur) else { return };
+        let Ok(l) = &mut self.data else { return false };
+        let Some((ax, ay)) = l.map.npcs.first().map(|a| a.cur) else { return false };
         let r = &l.renderer;
-        let Some(npc) = l.map.npcs.get_mut(n) else { return };
+        let Some(npc) = l.map.npcs.get_mut(n) else { return false };
         // 開口前先轉向聖者。
         let (dx, dy) = (rexult_data::map::delta(npc.cur.0.into(), ax.into()), rexult_data::map::delta(npc.cur.1.into(), ay.into()));
         npc.facing = if dy.abs() >= dx.abs() {
@@ -1313,8 +1321,9 @@ impl GameView {
         if arresting {
             self.arrest(n, cx);
         } else {
-            self.talk_with(num, cx);
+            self.talk_with(num, true, cx);
         }
+        true
     }
 
     /// 聖者到了 `to`（從 `from` 來）：依 Exult 的啟動條件處理蛋。開新遊戲時 `from` 給界外座標，
@@ -2852,7 +2861,7 @@ impl GameView {
                 // 與 Exult 相同：不論距離立刻對話，不必先走到他身邊。
                 if !target.ignores_talk() {
                     self.path.clear();
-                    self.talk_with(n, cx);
+                    self.talk_with(n, false, cx);
                 }
             } else {
                 self.status = format!("{name}（雙擊對話）").into();
@@ -4723,6 +4732,7 @@ impl GameView {
         self.missiles.clear();
         self.flights.clear();
         self.vortices.clear();
+        self.chat_with = None;
         self.scorched.clear();
         self.blasts.clear();
         self.bash = None;
@@ -5043,7 +5053,8 @@ impl GameView {
         }
     }
 
-    fn talk_with(&mut self, num: usize, cx: &mut Context<Self>) {
+    /// `approached`：是對方走過來開口（[`Self::hail`]），否則是玩家找他。
+    fn talk_with(&mut self, num: usize, approached: bool, cx: &mut Context<Self>) {
         if self.data.as_ref().is_ok_and(|l| num >= l.base_npcs) {
             self.status = "牠不會說話".into();
             cx.notify();
@@ -5067,10 +5078,19 @@ impl GameView {
         self.push_props(cx);
         self.talk.update(cx, |t, _| {
             t.set_surroundings(base, npc_pos, conts);
-            t.start_in_game(num, hour);
+            t.start_in_game(num, hour, approached);
         });
-        self.talking = true;
-        self.status = format!("與 {name} 對話").into();
+        if self.talk.read(cx).active() {
+            self.talking = true;
+            self.status = format!("與 {name} 對話").into();
+        } else {
+            // 只喊一聲或排了行程：不開對話框，直接套用效果。隊友照著隊伍走、不照行程，
+            // 不會自己走過來，有空就讓他開口。
+            if !approached && self.talk.read(cx).wants_chat(num) {
+                self.chat_with = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == num && n.follow));
+            }
+            self.finish_object(cx);
+        }
         cx.notify();
     }
 
@@ -5096,7 +5116,7 @@ impl GameView {
         match best {
             Some((_, num, _)) => {
                 self.path.clear();
-                self.talk_with(num, cx);
+                self.talk_with(num, false, cx);
                 return;
             }
             None => self.status = "附近沒有人可以交談".into(),
@@ -5341,6 +5361,7 @@ impl Render for GameView {
                         t.combat = !t.combat;
                         t.combat_paused = false;
                         if t.combat {
+                            t.chat_with = None;
                             t.stop_barges();
                         }
                         cx.notify();
@@ -5569,6 +5590,7 @@ impl Render for GameView {
                                 t.combat = !t.combat;
                                 t.combat_paused = false;
                                 if t.combat {
+                                    t.chat_with = None;
                                     t.stop_barges();
                                 }
                                 cx.notify();

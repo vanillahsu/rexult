@@ -1066,11 +1066,16 @@ impl Vm {
         !self.frames.is_empty()
     }
 
-    /// 開始與某個 NPC 對話：呼叫 usecode 函式 `0x400 + npc`（事件 1 = 雙擊）。
+    /// 雙擊某個 NPC：兩代都是以事件 1 呼叫 `0x400 + npc`。蛇島多半只喊一聲、把自己排成
+    /// 「交談」行程，走到聖者身邊才由 [`Self::start_conversation`] 開口；少數直接開口。
+    pub fn activate_npc(&mut self, npc: i32) -> Result<(), String> {
+        self.start(0x400 + npc as u32, Value::Ptr(npc), 1, &[])
+    }
+
+    /// NPC 開口（走到聖者身邊時）：呼叫 usecode 函式 `0x400 + npc`。
     pub fn start_conversation(&mut self, npc: i32) -> Result<(), String> {
         let id = 0x400 + npc as u32;
-        // 黑門：雙擊（事件 1）直接進入對話。
-        // 蛇島：雙擊只會讓 NPC 走向主角並設為「交談」日程，真正的對話由事件 9（chat）觸發。
+        // 黑門用事件 1（雙擊），蛇島用事件 9（chat），同 Exult 的 `Talk_schedule`。
         let event = if self.game == GameKind::SerpentIsle { 9 } else { 1 };
         self.start(id, Value::Ptr(npc), event, &[])
     }
