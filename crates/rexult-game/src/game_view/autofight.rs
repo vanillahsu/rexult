@@ -33,7 +33,7 @@ impl GameView {
         if self.data.as_ref().is_ok_and(|l| l.map.npcs.first().is_some_and(|a| a.scripted)) {
             return;
         }
-        if !self.path.is_empty() || self.pending_talk.is_some() || self.right.hold().is_some() || self.session.is_some() || self.confirm_quit || self.idle < 4 {
+        if !self.path.is_empty() || self.right.hold().is_some() || self.session.is_some() || self.confirm_quit || self.idle < 4 {
             return;
         }
         let Some(range) = self.weapon_reach().map(|r| r.range) else { return };

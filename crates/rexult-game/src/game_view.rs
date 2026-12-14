@@ -472,10 +472,6 @@ pub struct GameView {
     view_origin: (i32, i32),
     /// 主角待走的路徑（反向存放，尾端是下一步）。
     path: Vec<(u16, u16)>,
-    /// 走到之後要交談的 NPC。
-    pending_talk: Option<usize>,
-    /// 走向交談對象時，對方走開而重新尋路的次數。
-    talk_retries: u8,
     /// 戰鬥模式：雙擊 NPC 改為攻擊。
     combat: bool,
     /// 戰鬥中按空白鍵暫停。
@@ -814,8 +810,6 @@ impl GameView {
             img_bounds: Bounds::default(),
             view_origin: (0, 0),
             path: Vec::new(),
-            pending_talk: None,
-            talk_retries: 0,
             right: RightMouse::default(),
             next_step: Instant::now(),
             path_ms: PATH_STEP_MS,
@@ -1232,7 +1226,7 @@ impl GameView {
         let mut approaching = None;
         if let Some(at) = l.map.npcs.first().map(|a| a.cur) {
             let rng = &mut self.rng;
-            approaching = l.map.roam_npcs(&l.col, &self.closed_doors, at, self.pending_talk, &mut |n| {
+            approaching = l.map.roam_npcs(&l.col, &self.closed_doors, at, &mut |n| {
                 *rng ^= *rng << 13;
                 *rng ^= *rng >> 7;
                 *rng ^= *rng << 17;
@@ -1261,7 +1255,6 @@ impl GameView {
             || self.session.is_some()
             || self.confirm_quit
             || self.combat
-            || self.pending_talk.is_some()
             || self.right.hold().is_some()
             || self.drag.as_ref().is_some_and(|d| d.active)
             || self.fade.level() > 0.0
@@ -1286,7 +1279,6 @@ impl GameView {
             || self.session.is_some()
             || self.confirm_quit
             || self.combat
-            || self.pending_talk.is_some()
             || self.right.hold().is_some()
             || self.drag.as_ref().is_some_and(|d| d.active)
             || self.fade.level() > 0.0
@@ -2716,6 +2708,21 @@ impl GameView {
         (wx.floor() as i32, wy.floor() as i32)
     }
 
+    /// 游標下的人物：和 Exult 的 `find_object` 一樣只看不透明像素，被前面的物件擋住就點不到。
+    fn person_at(&self, wx: i32, wy: i32) -> Option<usize> {
+        let l = self.data.as_ref().ok()?;
+        let (n, (z, y, x)) = l.map.npc_hit(wx, wy, self.lift_cutoff, &|o| l.renderer.object_hit(o, wx, wy))?;
+        let hidden = rexult_data::map::chunks_near(x.into(), y.into(), 16).into_iter().any(|ci| {
+            l.map.objects[ci].iter().any(|o| {
+                let nearer = o.tz > z || (o.tz == z && rexult_data::map::delta(x.into(), o.tx.into()) + rexult_data::map::delta(y.into(), o.ty.into()) > 0);
+                // 貼在地上的扁平東西（地毯、血跡）不算擋住。
+                let stands = o.tz > z || l.infos.get(o.shape).height > 0;
+                o.kind != rexult_data::map::ObjKind::Npc && o.tz < self.lift_cutoff && nearer && stands && l.renderer.object_hit(o, wx, wy)
+            })
+        });
+        (!hidden).then_some(n)
+    }
+
     /// 規劃主角走到 `goal` 的路徑；找不到回傳 false。
     fn walk_to(&mut self, goal: (u16, u16)) -> bool {
         let Ok(l) = &self.data else { return false };
@@ -2738,7 +2745,7 @@ impl GameView {
         self.status = "".into();
         let (wx, wy) = self.world_px(pos);
         let Ok(l) = &self.data else { return };
-        // 人物和物件一樣只看不透明像素（一般點擊用的方框太寬，站在旁邊會搶走目標）。
+        // 人物和物件一樣只看不透明像素。
         let npc = l.map.npc_hit(wx, wy, self.lift_cutoff, &|o| l.renderer.object_hit(o, wx, wy));
         // 和一般點擊同一套優先順序：高的、可移動的、有 usecode 的優先。
         let mut hit: Option<(usize, (u8, bool, bool, u16, u16))> = None;
@@ -2795,9 +2802,7 @@ impl GameView {
         }
         let (wx, wy) = self.world_px(pos);
         self.right.clear_hold();
-        self.pending_talk = None;
-        let Ok(l) = &self.data else { return };
-        let npc = l.map.npc_at_pixel(wx, wy);
+        let npc = self.person_at(wx, wy);
         // 劇情定住時只能看名字，不能動手（Exult `double_clicked` 直接返回）。
         if clicks >= 2 && self.frozen(cx) {
             return;
@@ -2823,7 +2828,6 @@ impl GameView {
         } else if let Some(n) = npc {
             let Some(target) = l.map.npcs.iter().find(|x| x.num == n) else { return };
             let name = target.name.clone();
-            let (x, y, _) = target.display_pos();
             // 與 Exult 相同：已經開著物品視窗、或在戰鬥模式時，雙擊隊友是看他的物品；否則是對話。
             if clicks >= 2 && target.follow && (self.show_inventory || self.combat) {
                 self.npc_view = Some(n);
@@ -2836,7 +2840,7 @@ impl GameView {
                 cx.notify();
                 return;
             }
-            if clicks >= 2 && self.combat {
+            if clicks >= 2 && self.combat && !self.combat_paused {
                 self.path.clear();
                 // Exult `set_target`：之後自動追著這個對象打。
                 self.auto.target = Some(n);
@@ -2845,16 +2849,10 @@ impl GameView {
                 return;
             }
             if clicks >= 2 {
-                let near = self.avatar().is_some_and(|(ax, ay)| rexult_data::map::dist((x, y), (ax, ay)) <= TALK_RANGE);
-                if near {
+                // 與 Exult 相同：不論距離立刻對話，不必先走到他身邊。
+                if !target.ignores_talk() {
                     self.path.clear();
                     self.talk_with(n, cx);
-                } else if self.walk_to((x, y)) {
-                    self.pending_talk = Some(n);
-                    self.talk_retries = 0;
-                    self.status = format!("走向 {name}…").into();
-                } else {
-                    self.status = format!("走不到 {name}").into();
                 }
             } else {
                 self.status = format!("{name}（雙擊對話）").into();
@@ -4181,7 +4179,7 @@ impl GameView {
                     None => return,
                 },
                 Some(Win::Stats | Win::Spells) => return,
-                None => match l.map.npc_at_pixel(wx, wy) {
+                None => match self.person_at(wx, wy) {
                     // 和原版一樣：拖到主角身上就是收進背包。
                     Some(0) if matches!(&d.src, DragSrc::Item(r, _) if r.root == Root::Inv) => return,
                     Some(0) => Some(inv_top.clone()),
@@ -4719,7 +4717,6 @@ impl GameView {
             }
         }
         self.path.clear();
-        self.pending_talk = None;
         self.session = None;
         self.swept_at = None;
         self.traps.clear();
@@ -4828,7 +4825,6 @@ impl GameView {
         let Some(release) = self.right.up(pos, Instant::now()) else { return };
         self.striding = false;
         self.path.clear();
-        self.pending_talk = None;
         if let Release::Path(p) = release {
             let (wx, wy) = self.world_px(p);
             self.walk_to_pixel(wx, wy);
@@ -4839,7 +4835,6 @@ impl GameView {
 
     /// 走到 `(tx, ty)`；走不到就試半徑 `r` 內由近到遠的其他格子。
     fn walk_to_near(&mut self, tx: i32, ty: i32, r: i32) {
-        self.pending_talk = None;
         let mut cands: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).collect();
         // 同樣近的先試靠聖者這一側的（牆的另一邊多半走不到）。
         let (ax, ay) = self.avatar().map_or((tx, ty), |(x, y)| (x as i32, y as i32));
@@ -4872,13 +4867,6 @@ impl GameView {
         let (tx, ty) = ((wx + 4 * tz).div_euclid(8), (wy + 4 * tz).div_euclid(8));
         // 指到牆裡或岩壁裡時，走到最近能到的地方。
         self.walk_to_near(tx, ty, 3);
-    }
-
-    fn in_talk_range(&self, n: usize) -> bool {
-        let Ok(l) = &self.data else { return false };
-        let (Some(t), Some((ax, ay))) = (l.map.npcs.iter().find(|x| x.num == n), self.avatar()) else { return false };
-        let (x, y, _) = t.display_pos();
-        rexult_data::map::dist((x, y), (ax, ay)) <= TALK_RANGE
     }
 
     /// 按住右鍵時朝滑鼠走一步（Exult `start_actor_alt`）：量化成 8 個方向，被擋住試鄰向；
@@ -4993,7 +4981,6 @@ impl GameView {
         }
         if let Some(p) = self.right.hold() {
             self.path.clear();
-            self.pending_talk = None;
             self.next_step = now + Duration::from_millis(self.speed_for(p));
             self.walk_towards(p, cx);
             return;
@@ -5020,32 +5007,18 @@ impl GameView {
                 self.path_ms = speed;
                 self.next_step = now + Duration::from_millis(300);
                 return;
-            } else if self.blocked_tries < 3 && !self.pending_talk.is_some_and(|n| self.in_talk_range(n)) {
+            } else if self.blocked_tries < 3 {
                 // Exult 的 `Path_walking_actor_action`：被擋住先等一下再試，三次都不行才放棄。
                 self.blocked_tries += 1;
                 self.path.push(next);
                 self.next_step = now + Duration::from_millis(300);
                 return;
             } else {
-                // 留著 `pending_talk`：下面依距離決定能不能交談（目的地那格就是對方站著的地方）。
                 self.blocked_tries = 0;
                 self.path.clear();
             }
         }
         if self.path.is_empty() {
-            if let Some(n) = self.pending_talk.take() {
-                let now_at = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(n)).map(|t| t.cur);
-                if self.in_talk_range(n) {
-                    self.talk_with(n, cx);
-                } else if self.talk_retries < 3 && now_at.is_some_and(|at| self.walk_to(at)) {
-                    // 對方在路上走開了：改走向現在的位置。
-                    self.talk_retries += 1;
-                    self.pending_talk = Some(n);
-                } else {
-                    self.status = "對方已經走遠了".into();
-                    cx.notify();
-                }
-            }
             self.idle += 1;
             if self.idle == 2 {
                 if let Ok(l) = &mut self.data {
@@ -5551,7 +5524,6 @@ impl Render for GameView {
                                 // 系統的按鍵重複不用：步速固定，由 `avatar_tick` 接手。
                                 if let Some(d) = arrow(k).filter(|_| !ev.is_held) {
                                     t.path.clear();
-                                    t.pending_talk = None;
                                     t.step(d.0, d.1, true, cx);
                                     t.key_walk = Some(d);
                                     t.next_step = Instant::now() + Duration::from_millis(KEY_HOLD_MS);

@@ -58,7 +58,6 @@ impl GameView {
         let (npc, to) = (self.walks[i].npc, self.walks[i].goal);
         if npc == 0 {
             let from = self.avatar()?;
-            self.pending_talk = None;
             self.path.clear();
             return spots(to).find(|&g| g == from || self.walk_to(g));
         }

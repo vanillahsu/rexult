@@ -165,6 +165,14 @@ impl Npc {
         self.follow || self.num == 0
     }
 
+    /// 雙擊他沒有反應：睡著了，或不是隊友卻正忙著打鬥（Exult `Actor::activate`）。
+    pub fn ignores_talk(&self) -> bool {
+        const COMBAT: u8 = 0;
+        const SLEEP: u8 = 14;
+        let dozing = self.flags & (1 << 1) != 0 || (self.schedule_type == SLEEP && self.frame & 15 == SLEEP_FRAME);
+        dozing || (self.schedule_type == COMBAT && !self.follow)
+    }
+
     pub fn knocked_out(&self) -> bool {
         self.can_faint() && self.props[3] <= 0
     }
@@ -1415,16 +1423,9 @@ impl WorldMap {
 
     /// 走動類行程（閒逛、顧店、吃草、漫遊、踱步）：到定點後歇一下再挑下一個目的地。
     /// 只處理 `near` 附近的 NPC（遠處的 Exult 也不活動）。`rand(n)` 回傳 `0..n`。
-    /// NPC 不會開門，所以不走穿過 `closed`（關著的門）的路；`except` 是聖者正要找的人，停下來等。
+    /// NPC 不會開門，所以不走穿過 `closed`（關著的門）的路。
     /// 回傳走到聖者身邊、想開口的 NPC（開口後用 [`Self::mark_talked`] 記下）。
-    pub fn roam_npcs(
-        &mut self,
-        col: &crate::walk::Collision,
-        closed: &std::collections::HashSet<(u16, u16)>,
-        near: (u16, u16),
-        except: Option<usize>,
-        rand: &mut dyn FnMut(u32) -> u32,
-    ) -> Option<usize> {
+    pub fn roam_npcs(&mut self, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>, near: (u16, u16), rand: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
         const RANGE: i32 = 48;
         const FOLLOW_LIMIT: i32 = 40;
         /// Exult `Talk_schedule`：這麼近就可以開口。
@@ -1446,13 +1447,6 @@ impl WorldMap {
         let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
         for (i, n) in self.npcs.iter_mut().enumerate() {
             if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() || n.immobile() || on_errand == Some(i) {
-                continue;
-            }
-            if except == Some(i) {
-                if n.roam.is_some() {
-                    n.path.clear();
-                    n.path_goal = Some(n.cur);
-                }
                 continue;
             }
             let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
@@ -2356,9 +2350,9 @@ mod egg_tests {
         map.npcs[m].action = None;
         let col = crate::walk::Collision::open();
         let none = Default::default();
-        map.roam_npcs(&col, &none, (105, 100), None, &mut |_| 0);
+        map.roam_npcs(&col, &none, (105, 100), &mut |_| 0);
         assert_eq!(map.npcs[m].action, None, "聖者還在旁邊");
-        map.roam_npcs(&col, &none, (130, 100), None, &mut |_| 0);
+        map.roam_npcs(&col, &none, (130, 100), &mut |_| 0);
         assert_eq!(map.npcs[m].action, Some(12));
     }
 

@@ -2093,7 +2093,7 @@ fn loitering_npcs_move_within_their_area() {
         }
         let mut moved = 0;
         for _ in 0..400 {
-            world.roam_npcs(&col, &closed, avatar, None, &mut rand);
+            world.roam_npcs(&col, &closed, avatar, &mut rand);
             world.advance_npcs(1, &col, &has);
             assert_heights(&world, &col);
             for (k, &i) in picked.iter().enumerate() {
@@ -2114,7 +2114,7 @@ fn loitering_npcs_move_within_their_area() {
     world.settle_heights(&col);
     let at = world.npcs[i].cur;
     for _ in 0..40 {
-        world.roam_npcs(&col, &closed, at, None, &mut rand);
+        world.roam_npcs(&col, &closed, at, &mut rand);
         world.advance_npcs(1, &col, &has);
     }
     assert!(world.npcs[i].roam.is_some());
@@ -2158,7 +2158,7 @@ fn patrolling_npcs_follow_path_marks() {
             let mut moved = false;
             for _ in 0..600 {
                 moved |= m.npcs[i].cur != at;
-                m.roam_npcs(&col, &closed, at, None, &mut rand);
+                m.roam_npcs(&col, &closed, at, &mut rand);
                 m.advance_npcs(1, &col, &has);
                 assert_heights(&m, &col);
                 let n = &m.npcs[i];
@@ -2213,7 +2213,7 @@ fn talk_schedule_approaches_once() {
     n.set_activity(3, &has);
     let mut wanted = None;
     for _ in 0..200 {
-        wanted = m.roam_npcs(&col, &closed, at, None, &mut rand).filter(|&w| w == i);
+        wanted = m.roam_npcs(&col, &closed, at, &mut rand).filter(|&w| w == i);
         if wanted.is_some() {
             break;
         }
@@ -2223,13 +2223,13 @@ fn talk_schedule_approaches_once() {
     let c = m.npcs[i].cur;
     assert!((c.0 as i32 - at.0 as i32).abs().max((c.1 as i32 - at.1 as i32).abs()) <= 5);
     m.mark_talked(i);
-    assert_ne!(m.roam_npcs(&col, &closed, at, None, &mut rand), Some(i));
+    assert_ne!(m.roam_npcs(&col, &closed, at, &mut rand), Some(i));
     m.npcs[i].set_activity(3, &has);
-    assert_eq!(m.roam_npcs(&col, &closed, at, None, &mut rand), Some(i));
+    assert_eq!(m.roam_npcs(&col, &closed, at, &mut rand), Some(i));
     // 玩家先開口（走動狀態可能還沒建立）也算講過。
     m.npcs[i].set_activity(3, &has);
     m.mark_talked(i);
-    assert_eq!(m.roam_npcs(&col, &closed, at, None, &mut rand).filter(|&w| w == i), None);
+    assert_eq!(m.roam_npcs(&col, &closed, at, &mut rand).filter(|&w| w == i), None);
 }
 
 /// 跳舞的 NPC 停在定點時，動作影格會持續變化。
@@ -2251,7 +2251,7 @@ fn dancers_keep_animating_between_moves() {
     let mut rand = |_: u32| 0;
     let at = m.npcs[i].cur;
     for _ in 0..20 {
-        m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+        m.roam_npcs(&col, &Default::default(), at, &mut rand);
         m.advance_npcs(1, &col, &has);
         let n = &m.npcs[i];
         if n.path.is_empty() {
@@ -2310,7 +2310,7 @@ fn farmers_and_miners_change_what_they_work_on() {
         let mut regrown = false;
         let mut last = count(&m);
         for tick in 0..3000 {
-            m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+            m.roam_npcs(&col, &Default::default(), at, &mut rand);
             m.advance_npcs(1, &col, &has);
             if kind == 6 && tick % 10 == 0 {
                 let now = count(&m);
@@ -2362,7 +2362,7 @@ fn hounds_follow_shy_npcs_flee_and_grazers_eat() {
         n.set_activity(kind, &has);
         let mut frames = std::collections::BTreeSet::new();
         for _ in 0..ticks {
-            m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+            m.roam_npcs(&col, &Default::default(), at, &mut rand);
             m.advance_npcs(1, &col, &has);
             frames.insert(m.npcs[i].frame % 16);
         }
@@ -2400,14 +2400,14 @@ fn shy_npcs_still_reach_their_schedule_spot() {
     let mut rand = |_: u32| 0;
     // 路徑在背景算好之前先跑幾個 tick。
     for _ in 0..5 {
-        m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+        m.roam_npcs(&col, &Default::default(), at, &mut rand);
     }
     m.apply_path(req, path);
     for _ in 0..1500 {
         if m.npcs[i].cur == goal {
             break;
         }
-        m.roam_npcs(&col, &Default::default(), at, None, &mut rand);
+        m.roam_npcs(&col, &Default::default(), at, &mut rand);
         m.advance_npcs(1, &col, &has);
     }
     assert_eq!(m.npcs[i].cur, goal, "{}", m.npcs[i].name);
@@ -2484,7 +2484,7 @@ fn shopkeepers_bark_when_the_avatar_is_near() {
     let mut count = |m: &mut WorldMap, near: (u16, u16)| {
         let mut c = 0;
         for _ in 0..600 {
-            m.roam_npcs(&col, &Default::default(), near, None, &mut rand);
+            m.roam_npcs(&col, &Default::default(), near, &mut rand);
             m.advance_npcs(1, &col, &has);
             c += usize::from(m.barkers.contains(&i));
         }
@@ -2554,7 +2554,7 @@ fn blacksmiths_work_the_forge() {
             let over = |b: (u16, u16, u8), o: (u16, u16, u8)| b.2 == o.2 && b.0.abs_diff(o.0) <= 4 && b.1.abs_diff(o.1) <= 4;
             let start: Vec<_> = shape(&m, 668).iter().map(|b| (b.0, b.1, b.2)).collect();
             for _ in 0..800 {
-                m.roam_npcs(&col, &closed, at, None, &mut rand);
+                m.roam_npcs(&col, &closed, at, &mut rand);
                 m.advance_npcs(1, &col, &has);
                 assert_heights(&m, &col);
                 // 附近可能原本就有別的劍胚，看全部。

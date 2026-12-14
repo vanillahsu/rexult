@@ -174,7 +174,6 @@ impl GameView {
         self.combat = false;
         self.battle = 0;
         self.auto = Default::default();
-        self.pending_talk = None;
         self.path.clear();
         self.close_all();
         self.calls.push(call);

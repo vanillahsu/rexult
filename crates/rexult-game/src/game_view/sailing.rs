@@ -24,7 +24,6 @@ impl GameView {
             return false;
         }
         self.path.clear();
-        self.pending_talk = None;
         let Some(p) = self.right.hold() else { return true };
         self.next_step = now + Duration::from_millis(self.speed_for(p));
         let (dx, dy) = self.mouse_offset(p);
