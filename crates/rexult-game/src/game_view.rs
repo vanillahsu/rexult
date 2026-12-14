@@ -536,6 +536,8 @@ pub struct GameView {
     /// 下一次主角可以走步的時間，與沿路徑走時每步的間隔。
     next_step: Instant,
     path_ms: u64,
+    /// 目前這條路徑終點的高度（開門後重算路徑要用）。
+    path_floor: i32,
     /// 路徑上連續被擋住的次數。
     blocked_tries: u8,
     /// 譯文提供的物品名稱（shape 編號 → 名稱），優先於原文。
@@ -838,6 +840,7 @@ impl GameView {
             right: RightMouse::default(),
             next_step: Instant::now(),
             path_ms: PATH_STEP_MS,
+            path_floor: 0,
             blocked_tries: 0,
             combat: false,
             combat_paused: false,
@@ -2777,21 +2780,46 @@ impl GameView {
         (!hidden).then_some(n)
     }
 
-    /// 規劃主角走到 `goal` 的路徑；找不到回傳 false。
+    /// 規劃主角走到同一層樓 `goal` 的路徑；找不到回傳 false。
     fn walk_to(&mut self, goal: (u16, u16)) -> bool {
+        let Ok(l) = &self.data else { return false };
+        let z = l.map.npcs.first().map_or(0, |a| a.tz as i32);
+        self.walk_to_level(goal, z, 120_000)
+    }
+
+    /// 同 [`Self::walk_to`]，但終點在高度 `goal_z` 那一層（經樓梯上下樓）。
+    fn walk_to_level(&mut self, goal: (u16, u16), goal_z: i32, budget: usize) -> bool {
         let Ok(l) = &self.data else { return false };
         let Some(a) = l.map.npcs.first() else { return false };
         let avoid = l.map.door_path_blocks(&l.infos, (a.cur.0, a.cur.1, a.tz), 64);
-        match l.col.find_path_avoiding(a.cur, goal, a.tz as i32, 120_000, &avoid) {
+        match l.col.find_path_avoiding(a.cur, goal, a.tz as i32, goal_z, budget, &avoid) {
             Some(mut p) => {
                 p.reverse();
                 self.path = p;
+                self.path_floor = goal_z;
                 self.path_ms = PATH_STEP_MS;
                 self.blocked_tries = 0;
                 true
             }
             None => false,
         }
+    }
+
+    /// 點到的是別層樓的地板（從樓下點二樓，或反過來）就走樓梯過去；不是或走不到回傳 false。
+    fn walk_to_other_floor(&mut self, wx: i32, wy: i32) -> bool {
+        let Ok(l) = &self.data else { return false };
+        let tz = l.map.npcs.first().map_or(0, |a| a.tz as i32);
+        // 屋裡看不到被藏起來的樓層。
+        let Some((x, y, z)) = l.col.floor_under(wx, wy, i32::from(self.lift_cutoff).min(15)) else { return false };
+        if z.div_euclid(5) == tz.div_euclid(5) {
+            return false;
+        }
+        // 找不到樓梯（多半是屋頂、樹頂）要快點放棄。
+        let found = self.walk_to_level((rexult_data::map::wrap(x), rexult_data::map::wrap(y)), z, 40_000);
+        if found {
+            self.status = format!("走向 ({x},{y})").into();
+        }
+        found
     }
 
     /// usecode 在等目標（`click_on_item`）：把這次點擊換成物件或地面座標回覆給 VM。
@@ -3046,8 +3074,10 @@ impl GameView {
         // 點到屋頂、樓板這類高處又沒有互動的東西：當成點到它底下的地面（高度會讓畫面位置偏移），走過去。
         let az = l.map.npcs.first().map_or(0, |a| a.tz);
         if o.tz > az + 2 && o.kind != ObjKind::Loose && !has_uc(o.shape) && l.infos.get(o.shape).class != 6 {
-            let (tx, ty) = ((wx + 4 * o.tz as i32).div_euclid(8), (wy + 4 * o.tz as i32).div_euclid(8));
-            self.walk_to_near(tx, ty, 2);
+            if !self.walk_to_other_floor(wx, wy) {
+                let (tx, ty) = ((wx + 4 * o.tz as i32).div_euclid(8), (wy + 4 * o.tz as i32).div_euclid(8));
+                self.walk_to_near(tx, ty, 2);
+            }
             return;
         }
         let uc = has_uc(o.shape);
@@ -4971,6 +5001,9 @@ impl GameView {
     }
 
     fn walk_to_pixel(&mut self, wx: i32, wy: i32) {
+        if self.walk_to_other_floor(wx, wy) {
+            return;
+        }
         let Ok(l) = &self.data else { return };
         let tz = l.map.npcs.first().map_or(0, |a| a.tz as i32);
         let (tx, ty) = ((wx + 4 * tz).div_euclid(8), (wy + 4 * tz).div_euclid(8));
@@ -5110,7 +5143,7 @@ impl GameView {
                 // 開了門之後門板換了位置，照原目的地重算路徑。
                 let goal = self.path.first().copied().unwrap_or(next);
                 let speed = self.path_ms;
-                if !self.walk_to(goal) {
+                if !self.walk_to_level(goal, self.path_floor, 120_000) {
                     self.path.clear();
                 }
                 self.path_ms = speed;

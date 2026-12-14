@@ -257,9 +257,24 @@ impl Collision {
         self.search(from, to, z, goal_z, budget, &|_, _| false)
     }
 
-    /// 同 [`Self::find_path`]，但不走 `avoid` 裡的格子（終點除外）。
-    pub fn find_path_avoiding(&self, from: (u16, u16), to: (u16, u16), z: i32, budget: usize, avoid: &HashSet<(u16, u16)>) -> Option<Vec<(u16, u16)>> {
-        self.search(from, to, z, z, budget, &|x, y| avoid.contains(&(x as u16, y as u16)))
+    /// 同 [`Self::find_path_to`]，但不走 `avoid` 裡的格子（終點除外）。
+    pub fn find_path_avoiding(&self, from: (u16, u16), to: (u16, u16), z: i32, goal_z: i32, budget: usize, avoid: &HashSet<(u16, u16)>) -> Option<Vec<(u16, u16)>> {
+        self.search(from, to, z, goal_z, budget, &|x, y| avoid.contains(&(x as u16, y as u16)))
+    }
+
+    /// 高度 `lift` 上有沒有可以站的地板：地面，或腳下正好是某個東西的頂面，而且頭上淨空。
+    pub fn floor_at(&self, x: i32, y: i32, lift: i32) -> bool {
+        if lift == 0 {
+            return !self.blocked(x, y, 0);
+        }
+        let iv = self.intervals(x, y);
+        iv.iter().any(|&(_, b)| b == lift) && !iv.iter().any(|&(a, b)| a < lift + NPC_HEIGHT && b > lift)
+    }
+
+    /// 畫面上世界像素 `(wx, wy)` 那一點看得到的最上層地板（高度不超過 `top`）。
+    /// 高處畫在左上方，每階 4 像素。回傳 tile 與高度。
+    pub fn floor_under(&self, wx: i32, wy: i32, top: i32) -> Option<(i32, i32, i32)> {
+        (0..=top).rev().map(|l| ((wx + 4 * l).div_euclid(8), (wy + 4 * l).div_euclid(8), l)).find(|&(x, y, l)| self.floor_at(x, y, l))
     }
 
     fn search(&self, from: (u16, u16), to: (u16, u16), z: i32, goal_z: i32, budget: usize, avoid: &dyn Fn(i32, i32) -> bool) -> Option<Vec<(u16, u16)>> {
@@ -366,12 +381,12 @@ mod line_tests {
         let col = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
         // 直線上擋一排，終點即使在清單裡也到得了。
         let avoid: HashSet<(u16, u16)> = (18..=22).map(|y| (12, y)).chain([(15, 20)]).collect();
-        let path = col.find_path_avoiding((10, 20), (15, 20), 0, 4_000, &avoid).unwrap();
+        let path = col.find_path_avoiding((10, 20), (15, 20), 0, 0, 4_000, &avoid).unwrap();
         assert_eq!(path.last(), Some(&(15, 20)));
         assert!(path.iter().take(path.len() - 1).all(|p| !avoid.contains(p)));
         // 斜走不擦過避開的格子：右邊那格被避開，就不能斜著走到右下。
         let corner: HashSet<(u16, u16)> = [(11, 20)].into();
-        assert_eq!(col.find_path_avoiding((10, 20), (11, 21), 0, 4_000, &corner).unwrap(), vec![(10, 21), (11, 21)]);
+        assert_eq!(col.find_path_avoiding((10, 20), (11, 21), 0, 0, 4_000, &corner).unwrap(), vec![(10, 21), (11, 21)]);
     }
 
     #[test]
@@ -399,6 +414,26 @@ mod line_tests {
         assert!(col.find_path((10, 20), (25, 20), 0, 4_000).is_some());
         // 目標在二樓時，只有走到那一層才算。
         assert!(col.find_path_to((10, 20), (25, 20), 0, 5, 4_000).is_none());
+    }
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+
+    #[test]
+    fn clicks_pick_the_floor_that_is_drawn_there() {
+        let mut col = Collision::open();
+        // 二樓地板：佔高度 4，站上去是 5。
+        col.add_solid(20, 20, 4, 5);
+        assert!(col.floor_at(20, 20, 5) && !col.floor_at(20, 20, 4));
+        // 地板畫在左上方 5 × 4 像素。
+        let (wx, wy) = (20 * 8 - 20, 20 * 8 - 20);
+        assert_eq!(col.floor_under(wx, wy, 15), Some((20, 20, 5)));
+        // 樓層被藏起來（在屋裡）時看到的是地面。
+        assert_eq!(col.floor_under(wx, wy, 4).map(|f| f.2), Some(0));
+        // 旁邊沒有地板的地方是地面。
+        assert_eq!(col.floor_under(400, 400, 15), Some((50, 50, 0)));
     }
 }
 
