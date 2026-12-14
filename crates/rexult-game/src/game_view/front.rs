@@ -44,6 +44,8 @@ pub(super) enum Choice {
     Credits,
     Quotes,
     Endgame,
+    /// 回到挑遊戲的畫面。
+    Return,
 }
 
 impl Choice {
@@ -55,15 +57,17 @@ impl Choice {
             Choice::Credits => CREDITS_ITEM,
             Choice::Quotes => QUOTES_ITEM,
             Choice::Endgame => ENDGAME_ITEM,
+            Choice::Return => RETURN_ITEM,
         }
     }
 }
 
 /// 選單的項目：名言要看完過製作名單、結局要通關過才出現（同原版）。
-fn choices(quotes: bool, endgame: bool) -> Vec<Choice> {
+fn choices(quotes: bool, endgame: bool, can_leave: bool) -> Vec<Choice> {
     let mut v = vec![Choice::Intro, Choice::NewGame, Choice::Journey, Choice::Credits];
     v.extend(quotes.then_some(Choice::Quotes));
     v.extend(endgame.then_some(Choice::Endgame));
+    v.extend(can_leave.then_some(Choice::Return));
     v
 }
 
@@ -210,10 +214,28 @@ fn black() -> Vec<u8> {
     [0, 0, 0, 255].repeat((W * H) as usize)
 }
 
+/// 主選單背景的標題圖，裁掉下面的空白；挑遊戲的畫面用。回傳影像與顯示的寬高。
+pub(crate) fn title_picture(game: &rexult_data::game::GameDir, scale: u32) -> Option<(Arc<gpui::RenderImage>, f32, f32)> {
+    let read = |name: &str| game.file(name).ok().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    let main = read("MAINSHP.FLX");
+    let (file, entry) = if game.kind == GameKind::SerpentIsle { (main.clone(), 26) } else { (read("INTROPAL.DAT"), 6) };
+    let palette = Flex::from_bytes(file).ok().and_then(|f| Palette::from_flex(&f, entry).ok());
+    let mut canvas = black();
+    Art::new(main, Vec::new(), palette, None).paint(&mut canvas, TITLE, 0, 0, 0);
+    let row = W as usize * 4;
+    let rows: Vec<usize> = canvas.chunks(row).enumerate().filter(|(_, r)| r.chunks(4).any(|p| p.iter().take(3).any(|&c| c > 40))).map(|(y, _)| y).collect();
+    let (top, bottom) = (*rows.first()?, *rows.last()? + 1);
+    let cut = canvas.get(top * row..bottom * row)?;
+    let height = (bottom - top) as u32;
+    let image = rexult_ui::make_image(cut, W as u32, height, scale)?;
+    Some((image, (W as u32 * scale) as f32, (height * scale) as f32))
+}
+
 #[derive(Default)]
 pub(super) struct Front {
     pub(super) screen: Screen,
     selected: usize,
+    pub(super) can_leave: bool,
     /// 按了「踏上旅途」但還沒有任何存檔。
     notice: bool,
     art: Option<Art>,
@@ -246,7 +268,7 @@ impl GameView {
     }
 
     fn menu_choices(&self) -> Vec<Choice> {
-        choices(self.front_flag("quotes").exists(), self.front_flag("endgame").exists())
+        choices(self.front_flag("quotes").exists(), self.front_flag("endgame").exists(), self.front.can_leave)
     }
 
     fn art(&mut self) -> &mut Art {
@@ -326,6 +348,10 @@ impl GameView {
             Choice::Credits => self.open_scroll(true, cx),
             Choice::Quotes => self.open_scroll(false, cx),
             Choice::Endgame => self.replay_ending(cx),
+            Choice::Return => {
+                self.music.stop();
+                cx.emit(LeaveGame);
+            }
         }
     }
 
@@ -520,8 +546,8 @@ mod tests {
 
     #[test]
     fn quotes_and_endgame_appear_only_once_earned() {
-        assert_eq!(choices(false, false), [Choice::Intro, Choice::NewGame, Choice::Journey, Choice::Credits]);
-        assert_eq!(choices(true, true)[4..], [Choice::Quotes, Choice::Endgame]);
+        assert_eq!(choices(false, false, false), [Choice::Intro, Choice::NewGame, Choice::Journey, Choice::Credits]);
+        assert_eq!(choices(true, true, true)[4..], [Choice::Quotes, Choice::Endgame, Choice::Return]);
     }
 
     #[test]

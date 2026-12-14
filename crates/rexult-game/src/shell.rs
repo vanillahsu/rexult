@@ -1,0 +1,191 @@
+//! 最外層畫面：兩套遊戲都在時先讓玩家挑（Exult 的 `ExultMenu`），挑了才建立 [`GameView`]。
+
+use crate::game_view::{self, title_picture, GameView, LeaveGame};
+use gpui_kit::*;
+use rexult_data::game::{GameDir, GameKind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// `dir` 是某一套遊戲時，連同旁邊資料夾的另一套一起回傳，第二個值是指定的那一套；
+/// `dir` 是上層資料夾時只回傳底下找到的。
+pub fn find_games(dir: &Path) -> (Vec<GameDir>, Option<GameKind>) {
+    let chosen = GameDir::detect(dir, None).ok();
+    let kind = chosen.as_ref().map(|g| g.kind);
+    let root = match &chosen {
+        Some(g) => {
+            let root = match g.static_dir.file_name() {
+                Some(n) if n.eq_ignore_ascii_case("STATIC") => g.static_dir.parent(),
+                _ => Some(g.static_dir.as_path()),
+            };
+            root.and_then(Path::parent).map(Path::to_path_buf)
+        }
+        None => Some(dir.to_path_buf()),
+    };
+    let mut games: Vec<GameDir> = chosen.into_iter().collect();
+    for name in ["blackgate", "serpentisle"] {
+        let Some(found) = root.as_deref().and_then(|r| GameDir::detect(r.join(name), None).ok()) else { continue };
+        if games.iter().all(|g| g.kind != found.kind) {
+            games.push(found);
+        }
+    }
+    games.sort_by_key(|g| g.kind == GameKind::SerpentIsle);
+    (games, kind)
+}
+
+/// 遊戲譯文：`path` 指定譯文檔，沒指定就找 `translations/`。
+pub struct Texts {
+    pub patch: Option<Vec<u8>>,
+    pub names: std::collections::HashMap<usize, String>,
+    pub signs: std::collections::HashMap<String, String>,
+    pub voices: rexult_data::translation::VoiceCaptions,
+}
+
+type Loader = Box<dyn Fn(&GameDir) -> Texts>;
+
+/// 標題圖和它顯示的寬高。
+type Picture = Option<(Arc<RenderImage>, f32, f32)>;
+
+enum Stage {
+    Pick,
+    /// 訂閱要跟畫面一起活著。
+    Play {
+        view: Entity<GameView>,
+        _leave: Subscription,
+    },
+}
+
+pub struct Shell {
+    games: Vec<(GameDir, Picture)>,
+    load: Loader,
+    stage: Stage,
+    selected: usize,
+    focus: FocusHandle,
+}
+
+impl Shell {
+    pub fn new(games: Vec<GameDir>, start: Option<GameKind>, load: Loader, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let games: Vec<_> = games.into_iter().map(|g| (g, None)).collect();
+        let only = (games.len() == 1).then(|| games.first().map(|g| g.0.kind)).flatten();
+        let mut shell = Self { games, load, stage: Stage::Pick, selected: 0, focus: cx.focus_handle() };
+        match start.or(only).and_then(|k| shell.games.iter().position(|g| g.0.kind == k)) {
+            Some(i) => shell.play(i, window, cx),
+            None => shell.show_picker(window, cx),
+        }
+        shell
+    }
+
+    fn show_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (game, picture) in &mut self.games {
+            if picture.is_none() {
+                *picture = title_picture(game, 2);
+            }
+        }
+        self.stage = Stage::Pick;
+        window.set_window_title("rexult");
+        window.focus(&self.focus, cx);
+        // 這裡沒有進度可丟，關視窗直接離開（也蓋掉上一個遊戲畫面留下的確認框）。
+        window.on_window_should_close(cx, |_, cx| {
+            cx.quit();
+            true
+        });
+        cx.notify();
+    }
+
+    /// 開始第 `i` 套遊戲；超過清單就是「離開」。
+    fn play(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((game, _)) = self.games.get(i) else {
+            cx.quit();
+            return;
+        };
+        self.selected = i;
+        let texts = (self.load)(game);
+        window.set_window_title(&format!("rexult — {}", game.kind.title()));
+        let can_leave = self.games.len() > 1;
+        let view = cx.new(|cx| {
+            let mut g = GameView::new(game, window, cx);
+            g.set_patch(texts.patch, cx);
+            g.set_item_names(texts.names, cx);
+            g.set_sign_captions(texts.signs);
+            g.set_voice_captions(texts.voices);
+            g.set_can_leave(can_leave);
+            g
+        });
+        let sub = cx.subscribe_in(&view, window, |shell, _, _: &LeaveGame, window, cx| shell.show_picker(window, cx));
+        self.stage = Stage::Play { view, _leave: sub };
+        cx.notify();
+    }
+
+    fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // 最後一格是「離開」。
+        let n = self.games.len() + 1;
+        match key {
+            "up" | "left" => self.selected = (self.selected + n - 1) % n,
+            "down" | "right" | "tab" => self.selected = (self.selected + 1) % n,
+            "enter" | "space" => self.play(self.selected, window, cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Stage::Play { view, .. } = &self.stage {
+            return div().size_full().child(view.clone()).into_any_element();
+        }
+        let entry = |i: usize, cx: &mut Context<Self>| {
+            let chosen = i == self.selected;
+            div()
+                .id(("game", i))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .px_6()
+                .py_3()
+                .cursor_pointer()
+                .border_2()
+                .border_color(if chosen { rgb(0xc8a050) } else { rgb(0x000000) })
+                .text_color(if chosen { rgb(0xffe8a0) } else { rgb(0xa09070) })
+                .on_mouse_move(cx.listener(move |t, _, _, cx| {
+                    if std::mem::replace(&mut t.selected, i) != i {
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |t, _, window, cx| t.play(i, window, cx)))
+        };
+        let mut layer = div()
+            .id("picker")
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .bg(rgb(0x000000))
+            .track_focus(&self.focus)
+            .on_action(|_: &game_view::Quit, _, cx| cx.quit())
+            .on_key_down(cx.listener(|t, ev: &KeyDownEvent, window, cx| t.key(ev.keystroke.key.as_str(), window, cx)));
+        for (i, (game, picture)) in self.games.iter().enumerate() {
+            let label = match game.kind {
+                GameKind::BlackGate => "黑月之門",
+                GameKind::SerpentIsle => "蛇島",
+            };
+            let mut item = entry(i, cx);
+            if let Some((image, w, h)) = picture {
+                item = item.child(img(image.clone()).w(px(*w)).h(px(*h)));
+            }
+            layer = layer.child(item.child(label));
+        }
+        let quit = self.games.len();
+        layer.child(entry(quit, cx).child("離開")).into_any_element()
+    }
+}
+
+/// 指定的目錄：命令列第一個參數，其次環境變數，最後是 Exult 的安裝位置。
+pub fn requested_dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::args().skip(1).find(|a| !a.starts_with('-')) {
+        return Some(p.into());
+    }
+    std::env::var_os("REXULT_GAME_DIR").map(Into::into)
+}

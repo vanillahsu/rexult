@@ -12,16 +12,7 @@ use std::path::PathBuf;
 mod audio;
 mod game_view;
 mod mouse;
-
-fn locate_game_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::args().skip(1).find(|a| !a.starts_with('-')) {
-        return Some(p.into());
-    }
-    if let Ok(p) = std::env::var("REXULT_GAME_DIR") {
-        return Some(p.into());
-    }
-    ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"].iter().map(PathBuf::from).find(|p| p.exists())
-}
+mod shell;
 
 /// 依序找：目前目錄、執行檔往上幾層（從 target/release 直接執行時能找到專案的 translations/）。
 fn find_file(name: &str) -> PathBuf {
@@ -33,9 +24,8 @@ fn find_file(name: &str) -> PathBuf {
 }
 
 /// 讀譯文檔，回傳 usecode 補丁與物品名稱譯文；沒有譯文就都是空的。
-fn load_translation(game: &GameDir) -> (Option<Vec<u8>>, std::collections::HashMap<usize, String>) {
-    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
-    let path = args.get(1).map(PathBuf::from).unwrap_or_else(|| find_file(&format!("translations/{}.zh-TW.json", game.kind.code())));
+fn load_translation(game: &GameDir, path: Option<PathBuf>) -> (Option<Vec<u8>>, std::collections::HashMap<usize, String>) {
+    let path = path.unwrap_or_else(|| find_file(&format!("translations/{}.zh-TW.json", game.kind.code())));
     let Ok(file) = TranslationFile::load(&path) else {
         eprintln!("沒有譯文檔（{}），使用原文。", path.display());
         return (None, Default::default());
@@ -57,43 +47,34 @@ fn load_translation(game: &GameDir) -> (Option<Vec<u8>>, std::collections::HashM
 }
 
 fn main() {
-    let Some(dir) = locate_game_dir() else {
-        eprintln!("用法：rexult-game <遊戲目錄> [譯文檔.json]\n（或設定環境變數 REXULT_GAME_DIR）");
+    let requested = shell::requested_dir();
+    let dir = requested.clone().unwrap_or_else(|| "/Library/Application Support/Exult".into());
+    let (games, chosen) = shell::find_games(&dir);
+    if games.is_empty() {
+        eprintln!("用法：rexult-game [遊戲目錄] [譯文檔.json]\n（或設定環境變數 REXULT_GAME_DIR）\n{} 底下找不到遊戲。", dir.display());
         std::process::exit(2);
-    };
-    let game = match GameDir::detect(&dir, None) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("錯誤：{e}");
-            std::process::exit(1);
-        }
-    };
-    let (patch, names) = load_translation(&game);
-    let signs = load_sign_captions(&find_file(&format!("translations/{}.signs.zh-TW.json", game.kind.code())));
-    let voices = load_voice_captions(&find_file(&format!("translations/{}.voices.zh-TW.json", game.kind.code())));
-    let title = game.kind.title().to_string();
+    }
+    // 有指定目錄才直接進那一套，否則先挑。
+    let start = chosen.filter(|_| requested.is_some());
+    // 第二個參數指定的譯文檔只用在指定的那一套。
+    let custom = std::env::args().skip(1).filter(|a| !a.starts_with('-')).nth(1).map(PathBuf::from);
+    let load = Box::new(move |game: &GameDir| {
+        let (patch, names) = load_translation(game, custom.clone().filter(|_| Some(game.kind) == start));
+        let signs = load_sign_captions(&find_file(&format!("translations/{}.signs.zh-TW.json", game.kind.code())));
+        let voices = load_voice_captions(&find_file(&format!("translations/{}.voices.zh-TW.json", game.kind.code())));
+        shell::Texts { patch, names, signs, voices }
+    });
     rexult_ui::scale::set_mode(rexult_ui::scale::Mode::Sharp);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", game_view::Quit, None)]);
         cx.set_menus(vec![gpui::Menu { name: "rexult".into(), items: vec![gpui::MenuItem::action("離開 rexult", game_view::Quit)], disabled: false }]);
         let options = WindowOptions {
-            titlebar: Some(TitlebarOptions { title: Some(format!("rexult — {title}").into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("rexult".into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1240.), px(780.)), cx))),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| {
-                let mut g = game_view::GameView::new(&game, window, cx);
-                g.set_patch(patch, cx);
-                g.set_item_names(names, cx);
-                g.set_sign_captions(signs);
-                g.set_voice_captions(voices);
-                g
-            })
-        })
-        .map(|(handle, _)| handle)
-        .ok();
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| shell::Shell::new(games, start, load, window, cx))).map(|(handle, _)| handle).ok();
         cx.activate(true);
     });
 }

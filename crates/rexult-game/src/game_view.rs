@@ -283,6 +283,13 @@ pub(crate) struct Loaded {
 
 gpui::actions!(rexult, [Quit]);
 
+/// 主選單選了「返回」：回到挑遊戲的畫面。
+pub struct LeaveGame;
+
+impl EventEmitter<LeaveGame> for GameView {}
+
+pub(crate) use front::title_picture;
+
 /// 沒有原版主角 gump 圖時（蛇島用紙娃娃，圖不在資料檔裡）改畫的素色面板。
 const PANEL: u16 = u16::MAX;
 /// 蛇島的紙娃娃底圖（`PAPERDOL.VGA` #123）。
@@ -1000,7 +1007,8 @@ impl GameView {
         }));
         // 開程式先播片頭，看完（或按掉）進主選單。
         v.begin_intro(cx);
-        let e = cx.entity();
+        // 弱參考：換遊戲後這個畫面要能整個丟掉（計時器跟著停）。
+        let e = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             e.update(cx, |t, cx| {
                 if t.quitting {
@@ -1010,6 +1018,7 @@ impl GameView {
                 cx.notify();
                 false
             })
+            .unwrap_or(true)
         });
         v
     }
@@ -1017,6 +1026,11 @@ impl GameView {
     /// 由編輯器提供依目前譯文產生的 usecode 補丁。
     pub fn set_patch(&mut self, patch: Option<Vec<u8>>, cx: &mut Context<Self>) {
         self.talk.update(cx, |t, _| t.set_patch(patch));
+    }
+
+    /// 有另一套遊戲可以換時，主選單多一個「返回」。
+    pub fn set_can_leave(&mut self, can_leave: bool) {
+        self.front.can_leave = can_leave;
     }
 
     pub fn set_voice_captions(&mut self, captions: rexult_data::translation::VoiceCaptions) {
