@@ -64,6 +64,7 @@ pub struct TalkView {
     log: Vec<Line>,
     state: State,
     face: Option<Arc<RenderImage>>,
+    area_height: f32,
     /// 主角的臉（遊戲內對話畫面左下角）。
     avatar_face: Option<Arc<RenderImage>>,
     female: bool,
@@ -127,6 +128,7 @@ impl TalkView {
             log: Vec::new(),
             state: State::Idle,
             face: None,
+            area_height: 0.0,
             avatar_face: None,
             female: false,
             avatar_name: None,
@@ -973,7 +975,35 @@ impl TalkView {
     }
 }
 
+/// 對話畫面高 `area`、有 `rows` 個頭像（含主角）時，每個頭像最高能有多高，才不會把人擠出畫面。
+fn face_limit(area: f32, rows: usize) -> f32 {
+    // 上下內距、列與列的間隔、每個頭像的邊框。
+    const PADDING: f32 = 32.0;
+    const GAP: f32 = 8.0;
+    const BORDER: f32 = 4.0;
+    const SMALLEST: f32 = 48.0;
+    if area < SMALLEST {
+        // 還不知道畫面多高。
+        return f32::MAX;
+    }
+    let rows = rows.max(1) as f32;
+    ((area - PADDING - GAP * (rows - 1.0)) / rows - BORDER).max(SMALLEST)
+}
+
+/// 頭像框；太高就等比例縮小。
+fn portrait(im: Arc<RenderImage>, limit: f32, edge: Rgba) -> Div {
+    let size = im.size(0);
+    let (w, h) = (i32::from(size.width) as f32, i32::from(size.height).max(1) as f32);
+    let shown = h.min(limit);
+    div().flex_none().border_2().border_color(edge).child(img(im).w(px(w * shown / h)).h(px(shown)))
+}
+
 impl TalkView {
+    /// 遊戲內對話畫面的高度（由外層在繪製時告知）。
+    pub fn set_area_height(&mut self, height: f32) {
+        self.area_height = height;
+    }
+
     /// 遊戲內的對話畫面（仿原版）：NPC 的臉與台詞框在畫面上方，主角的臉與可選的關鍵字在下方，世界仍看得見。
     fn render_compact(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.sign.is_some() || self.reading.is_some() || self.picture.is_some() {
@@ -1000,6 +1030,8 @@ impl TalkView {
             let speaker = self.faces_on.speaker;
             self.faces_on.slots.iter().map(|f| (Some((f.shape, f.frame)), f.lines.clone(), Some(f.shape) == speaker)).collect()
         };
+        // 主角也佔一列。
+        let limit = face_limit(self.area_height, slots.len() + usize::from(self.avatar_face.is_some()));
         let mut rows = Vec::new();
         for (idx, (face, lines, speaking)) in slots.into_iter().enumerate() {
             let im = match face {
@@ -1016,7 +1048,7 @@ impl TalkView {
             let who = face.map_or(self.selected, |(shape, _)| usize::try_from(shape).ok());
             let name = who.and_then(|n| self.npcs.iter().find(|(i, _)| *i == n).map(|(_, s)| s.clone()));
             rows.push(
-                h_flex().gap_2().items_start().when_some(im, |d, im| d.child(div().flex_none().border_2().border_color(edge).child(img(im)))).child(
+                h_flex().flex_none().gap_2().items_start().when_some(im, |d, im| d.child(portrait(im, limit, edge))).child(
                     v_flex()
                         .id(("npc-speech", idx))
                         .flex_1()
@@ -1042,7 +1074,7 @@ impl TalkView {
                 ),
             );
         }
-        let top = v_flex().gap_2().p_2().children(rows);
+        let top = v_flex().id("talk-faces").flex_1().min_h_0().overflow_y_scroll().gap_2().p_2().children(rows);
         let choices: gpui::AnyElement = match state {
             State::Idle => div().into_any_element(),
             State::Click => div()
@@ -1084,12 +1116,13 @@ impl TalkView {
             }
         };
         let bottom = h_flex()
+            .flex_none()
             .gap_2()
             .items_end()
             .p_2()
-            .when_some(self.avatar_face.clone(), |d, im| d.child(div().flex_none().border_2().border_color(edge).child(img(im))))
+            .when_some(self.avatar_face.clone(), |d, im| d.child(portrait(im, limit, edge)))
             .child(v_flex().flex_1().min_w_0().px_3().py_2().bg(parchment).text_color(ink).border_2().border_color(edge).rounded_md().child(choices));
-        v_flex().size_full().justify_between().child(top).child(bottom).into_any_element()
+        v_flex().size_full().child(top).child(bottom).into_any_element()
     }
 }
 
@@ -1349,6 +1382,17 @@ mod face_tests {
 
     fn text(f: &Faces, shape: i64) -> Vec<&str> {
         f.slots.iter().find(|s| s.shape == shape).map_or(Vec::new(), |s| s.lines.iter().map(|l| l.1.as_str()).collect())
+    }
+
+    #[test]
+    fn faces_shrink_until_everyone_fits() {
+        // 四個人擠進 482 高的畫面。
+        let h = super::face_limit(482.0, 4);
+        assert!((100.0..110.0).contains(&h));
+        assert!(h * 4.0 < 482.0);
+        // 畫面夠高、或高度未知時不縮。
+        assert!(super::face_limit(1000.0, 4) > 200.0);
+        assert!(super::face_limit(0.0, 4) > 1000.0);
     }
 
     #[test]
