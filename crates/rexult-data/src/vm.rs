@@ -3552,8 +3552,10 @@ impl Vm {
             }
             "get_weather" => Value::Int(self.weather),
             "play_music" => {
-                // play_music(曲號, 物件)：曲號 255 = 停止；Exult 預設重複播放。
-                self.music = Some((p(0).int(), true));
+                // play_music(曲號, 物件)：低 8 位元是曲號（255 = 停止），第 8 位元是要不要重複（同 Exult）。
+                // 樂器演奏的短曲沒有這個位元，只播一次。
+                let v = p(0).int();
+                self.music = Some((v & 0xff, v & 0x100 != 0));
                 Value::Undef
             }
             "reduce_health" => {
@@ -3779,6 +3781,19 @@ mod tests {
         out.extend_from_slice(&(body.len() as u16).to_le_bytes());
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn music_repeats_only_when_asked() {
+        // play_music(曲號, 物件)：豎琴是 58，只播一次；帶第 8 位元的才重複。
+        for (value, want) in [(58u16, (58, false)), (0x100 | 31, (31, true)), (0xff, (255, false))] {
+            let [lo, hi] = value.to_le_bytes();
+            let uc = one_function(0x500, b"\0", 0, 0, &[0x1f, 0, 0, 0x1f, lo, hi, 0x39, 0x2e, 0, 2, 0x25]);
+            let mut vm = Vm::new(GameKind::BlackGate, &uc);
+            assert!(vm.start(0x500, Value::Undef, 1, &[]).is_ok());
+            vm.run();
+            assert_eq!(vm.music, Some(want));
+        }
     }
 
     #[test]

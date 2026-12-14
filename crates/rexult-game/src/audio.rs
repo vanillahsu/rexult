@@ -411,7 +411,7 @@ impl Music {
             self.stop();
             self.current = cur;
         } else if let Some(t) = self.current {
-            self.play(t as i64, true);
+            self.play(t as i64, self.repeat);
         }
     }
 }
