@@ -1028,6 +1028,9 @@ impl WorldMap {
         self.barges = barges;
         self.contents = contents.into_iter().collect();
         self.books = books.into_iter().collect();
+        if game.kind == crate::game::GameKind::SerpentIsle {
+            self.fix_silver_seed_lever();
+        }
         if files.contains_key("npc.dat") {
             let (npcs, skipped) = read_initial_npcs(game, infos)?;
             rep.skipped_entries += skipped;
@@ -1125,6 +1128,23 @@ impl WorldMap {
         let Some(n) = self.npcs.get_mut(i) else { return };
         let old = std::mem::replace(&mut n.schedule, entries);
         self.rescheduled.entry(i).or_insert(old);
+    }
+
+    /// 修正原版蛇島資料的錯位（照 Exult `read_ireg_objects`）：銀種子洞穴裡的拉桿卡在底座裡面、
+    /// 拉不動，移到底座上。讀舊存檔後也要再做一次。
+    pub fn fix_silver_seed_lever(&mut self) {
+        const LEVER: u16 = 787;
+        const FROM: (u16, u16) = (2936, 2726);
+        const TO: (u16, u16, u8) = (2937, 2727, 2);
+        let chunk = |x: u16, y: u16| (y as usize / 16) * 192 + x as usize / 16;
+        let near = |o: &FixedObject| o.shape == LEVER && o.kind != ObjKind::Npc && crate::map::dist((o.tx, o.ty), FROM) <= 5;
+        let Some(list) = self.objects.get_mut(chunk(FROM.0, FROM.1)) else { return };
+        let Some(at) = list.iter().position(near) else { return };
+        let mut lever = list.remove(at);
+        (lever.tx, lever.ty, lever.tz) = TO;
+        if let Some(list) = self.objects.get_mut(chunk(TO.0, TO.1)) {
+            list.push(lever);
+        }
     }
 
     /// `set_polymorph`：換成別的外形；換回原本的（聖者換成任一種聖者外形也算）就解除。

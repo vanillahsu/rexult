@@ -2868,3 +2868,22 @@ fn black_gate_ship_sails_across_the_seam() {
     }
     assert_eq!(map.barges[i].pos, (1, 1500, 0));
 }
+
+#[test]
+fn silver_seed_lever_sits_on_its_pedestal() {
+    use rexult_data::map::{ObjKind, ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let mut map = WorldMap::load(&g).unwrap();
+    map.add_initial_state(&g, &ShapeInfos::load(&g).unwrap()).unwrap();
+    let levers = |m: &WorldMap| -> Vec<(u16, u16, u8)> {
+        m.objects.iter().flatten().filter(|o| o.shape == 787 && o.kind != ObjKind::Npc && o.tx.abs_diff(2936) <= 5 && o.ty.abs_diff(2726) <= 5).map(|o| (o.tx, o.ty, o.tz)).collect()
+    };
+    assert_eq!(levers(&map), [(2937, 2727, 2)]);
+    // 舊存檔裡還在原位的，讀進來再修一次；重複做不會多搬。
+    for o in map.objects.iter_mut().flatten().filter(|o| o.shape == 787 && (o.tx, o.ty, o.tz) == (2937, 2727, 2)) {
+        (o.tx, o.ty, o.tz) = (2936, 2726, 0);
+    }
+    map.fix_silver_seed_lever();
+    map.fix_silver_seed_lever();
+    assert_eq!(levers(&map), [(2937, 2727, 2)]);
+}

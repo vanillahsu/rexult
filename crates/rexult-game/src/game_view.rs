@@ -4609,6 +4609,9 @@ impl GameView {
         self.mark_scripted();
         let Ok(l) = &mut self.data else { return };
         sd.apply_world(&mut l.map);
+        if self.is_si {
+            l.map.fix_silver_seed_lever();
+        }
         for &(egg, criteria, distance) in sd.world.iter().flat_map(|w| &w.eggs) {
             if let Some(g) = l.map.eggs.get_mut(egg as usize) {
                 g.set(criteria, distance, &l.infos);
