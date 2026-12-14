@@ -172,3 +172,11 @@ cargo run -p rexult-cli -- patch "<遊戲目錄>" translations/bg.zh-TW.json -o 
 
 ## 路線
 shapes/調色盤 → 地圖與物件顯示 → NPC 與日程 → usecode VM（對話）→ NPC 走動與日程動作 → 引擎主迴圈（玩家控制、滑鼠、門）→ 樓梯／傳送／物品互動 → 物件 usecode、容器、背包、存檔 → 隊伍、戰鬥、怪物、魔法 → OPL 音樂 → 把譯文與 CJK 字型接進遊戲內文字。
+
+## 授權
+
+本專案的程式碼以 GNU General Public License 第 2 版或（任你選擇）任何更新版本授權（`GPL-2.0-or-later`），全文見 [`COPYING`](COPYING)。
+
+- 行為與部分表格參考 [Exult](https://exult.info)（同為 GPL-2.0-or-later）；`crates/rexult-data/data/` 的資料取自 Exult。
+- 相依套件中有 Apache-2.0 授權者（如 gpui），散布編譯好的執行檔時須以 GPL 第 3 版的條款進行。
+- 版本庫不包含任何遊戲資料。執行需要自備《Ultima VII》原版檔案，其著作權屬於原權利人。
