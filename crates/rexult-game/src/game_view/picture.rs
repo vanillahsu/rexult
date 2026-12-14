@@ -30,7 +30,7 @@ impl GameView {
                 let outdoors = self.lift_cutoff == 255;
                 if let Some((ax, ay)) = self.avatar().filter(|_| locate && outdoors) {
                     let (ax, ay) = (ax as f32, ay as f32);
-                    let (x, y) = if self.is_si { (ax / 16.0 + 18.0, ay / 16.0 + 9.4) } else { (ax / 16.05 + 5.0, ay / 15.95 + 4.0) };
+                    let (x, y) = cheats::map_point(self.is_si, ax, ay);
                     let (x, y) = (left + x.round() * k, top + y.round() * k);
                     let red = rgb(0xe01818);
                     layer = layer.child(place(x, y - 2.0 * k, k, 5.0 * k).bg(red)).child(place(x - 2.0 * k, y, 5.0 * k, k).bg(red));

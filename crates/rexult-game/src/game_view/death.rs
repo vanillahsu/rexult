@@ -35,7 +35,7 @@ impl GameView {
         if let Some(&original) = l.map.polymorphed.get(&num) {
             l.map.polymorph(num, original);
         }
-        let Some(t) = l.map.npcs.get_mut(num).filter(|_| num > 0) else { return };
+        let Some(t) = l.map.npcs.get_mut(num).filter(|t| num > 0 && !t.invulnerable) else { return };
         t.flags |= DEAD;
         t.unused = true;
         t.follow = false;

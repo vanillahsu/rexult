@@ -137,6 +137,8 @@ pub struct Npc {
     pub attack_mode: u8,
     /// 亂挑對手的攻擊方式目前盯上的那一個。
     pub picked: Option<usize>,
+    /// 作弊選單的無敵模式：打不倒。
+    pub invulnerable: bool,
 }
 
 impl Npc {
@@ -174,7 +176,7 @@ impl Npc {
     }
 
     pub fn knocked_out(&self) -> bool {
-        self.can_faint() && self.props[3] <= 0
+        !self.invulnerable && self.can_faint() && self.props[3] <= 0
     }
 
     /// 聖者與隊友昏迷、睡著（物件旗標 1）或麻痺（旗標 7）：不能行動。
@@ -189,7 +191,9 @@ impl Npc {
 
     /// 傷重到會死：聖者與隊友要低於 −力量/3（Exult `is_dying`），其他人歸零就死。
     pub fn is_dying(&self) -> bool {
-        if self.can_faint() {
+        if self.invulnerable {
+            false
+        } else if self.can_faint() {
             self.props[3] < -(self.props[0] / 3)
         } else {
             self.props[3] <= 0
@@ -818,6 +822,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             swing: 0,
             attack_mode: 0,
             picked: None,
+            invulnerable: false,
             items: Vec::new(),
             action: None,
             draw: None,
@@ -2181,6 +2186,7 @@ impl WorldMap {
             swing: 0,
             attack_mode: 0,
             picked: None,
+            invulnerable: false,
             items: Vec::new(),
             action: None,
             draw: None,

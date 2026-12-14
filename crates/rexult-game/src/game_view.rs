@@ -213,6 +213,7 @@ mod ambient;
 mod autofight;
 mod bash;
 mod bg_intro;
+mod cheats;
 mod death;
 mod doors;
 mod effects;
@@ -519,6 +520,7 @@ pub struct GameView {
     name_sub: Option<Subscription>,
     /// 主選單與角色創建畫面；`choosing` 時顯示。
     front: front::Front,
+    cheats: cheats::Cheats,
     /// 片頭與結局語音的中文字幕（`translations/` 裡有才顯示）。
     voice_captions: rexult_data::translation::VoiceCaptions,
     name_focused: bool,
@@ -857,6 +859,7 @@ impl GameView {
             name_focused: false,
             name_sub: None,
             front: Default::default(),
+            cheats: Default::default(),
             voice_captions: Default::default(),
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
             show_help: true,
@@ -1194,6 +1197,7 @@ impl GameView {
             self.fields_tick(cx);
             self.status_tick(cx);
             self.split_slimes();
+            self.apply_god_mode();
             self.check_avatar_death();
         }
         self.mend_party();
@@ -2176,6 +2180,8 @@ impl GameView {
 
     /// Esc、施法時：全部關掉。
     fn close_all(&mut self) {
+        self.cheats.open = false;
+        self.cheats.map = false;
         self.show_inventory = false;
         self.npc_view = None;
         self.show_stats = false;
@@ -2194,7 +2200,15 @@ impl GameView {
 
     fn paused(&self) -> bool {
         let story = self.story_running();
-        let gump = self.saves_open() || self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || self.split.is_some() || !self.open.is_empty();
+        let gump = self.cheats.open
+            || self.cheats.map
+            || self.saves_open()
+            || self.show_inventory
+            || self.npc_view.is_some()
+            || self.show_stats
+            || self.show_spells
+            || self.split.is_some()
+            || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
     }
 
@@ -4135,7 +4149,7 @@ impl GameView {
             !d.active && dx * dx + dy * dy > 36.0
         };
         if let Some((shape, frame)) = self.drag.as_ref().filter(|d| moved(d) && matches!(d.src, DragSrc::World(..))).map(|d| (d.shape, d.frame)) {
-            if self.immovable(shape) {
+            if !self.cheats.hack_mover && self.immovable(shape) {
                 self.refuse_drag(shape, frame, cx);
                 return;
             }
@@ -4231,7 +4245,7 @@ impl GameView {
             }
             DragSrc::World(ci, i) => {
                 let Some(o) = l.map.objects.get(*ci).and_then(|v| v.get(*i)).copied().filter(|o| o.shape == d.shape && o.kind == ObjKind::Loose) else { return };
-                if l.weights.get(o.shape as usize).copied().unwrap_or(0) == 0 {
+                if !self.cheats.hack_mover && l.weights.get(o.shape as usize).copied().unwrap_or(0) == 0 {
                     self.status = format!("{name}拿不起來").into();
                     return;
                 }
@@ -5272,7 +5286,7 @@ impl GameView {
         let dungeon = indoors && l.map.in_dungeon(kind, &l.infos, (above.0, above.1, az.clamp(0, 255) as u8));
         // 日夜色調（Exult 用調色盤變化；這裡直接調亮度與偏藍）。和 Exult 一樣只看時間與地城，
         // 屋子裡到晚上也是暗的，要靠燈。
-        let night = night_level(self.clock as i32, dungeon);
+        let night = if self.cheats.infravision { 0.0 } else { night_level(self.clock as i32, dungeon) };
         // 光明法術、或身邊有火把與燈時夜色淡很多。
         let night = if self.light > 0 || self.ambient {
             night * 0.2
@@ -5618,6 +5632,10 @@ impl Render for GameView {
                             window.toggle_fullscreen();
                             return;
                         }
+                        if t.cheats.open || t.cheats.map {
+                            t.cheat_key(k, cx);
+                            return;
+                        }
                         if t.talking {
                             if !t.talk.read(cx).targeting() && t.talk.update(cx, |v, cx| v.key(k, cx)) {
                                 return;
@@ -5670,6 +5688,8 @@ impl Render for GameView {
                             "b" => t.toggle_spells(cx),
                             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => t.show_member(k.parse::<usize>().map_or(0, |n| n - 1), cx),
                             "o" => t.toggle_saves(cx),
+                            "f2" => t.toggle_cheats(cx),
+                            "h" if ev.keystroke.modifiers.control => t.toggle_cheats(cx),
                             "f5" => t.save_game(cx),
                             "f9" => t.load_game(cx),
                             "v" => t.cycle_scaling(cx),
@@ -5714,7 +5734,7 @@ impl Render for GameView {
                             "方向鍵：移動　空白鍵：與附近的人對話",
                             "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
                             "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位",
-                            "V：切換畫質（原始像素／銳利放大／平滑放大）",
+                            "V：切換畫質（原始像素／銳利放大／平滑放大）　F2 或 Ctrl-H：作弊選單",
                             "1–8：聖者與隊友的物品　B：法術書　Z：狀態　W：懷錶　X：六分儀　Ctrl-S/R：快速存讀檔",
                         ];
                         d.child(
@@ -5738,6 +5758,7 @@ impl Render for GameView {
                     .children(self.ending_ui(window, cx))
                     .children((self.choosing && self.ending.is_none()).then(|| self.front_ui(window, cx)))
                     .children(self.saves_panel(cx))
+                    .children(self.cheat_ui(cx))
                     .when(self.confirm_quit, |d| {
                         d.child(
                             div().id("quit-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(
