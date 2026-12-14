@@ -111,6 +111,7 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
 - 對話：空白鍵／Enter 繼續或離開，數字鍵 1–9 選關鍵字。
 - 畫質：遊戲畫面、gump、游標與臉孔即時放大，按 V 在「原始像素」「銳利放大」（Scale2x 規則，預設）「平滑放大」（xBR 規則，有透明處的圖仍用銳利）之間切換；中文字本來就用螢幕解析度畫。
 - 語音：usecode 的 `start_speech` 會念出 `U7SPEECH.SPC`／`SISPEECH.SPC` 的原版語音，同時顯示字幕（套用譯文時是中文）；M 鍵靜音時一併關掉。台詞不會等語音念完，提早按掉字幕、下一段語音會直接蓋過前一段。
+- 音效：預設用遊戲的 AdLib 資料合成。若裝了 [Exult 的數位音效包](https://exult.info/download.html)（黑門 `sqsfxbg.flx` 或 `jmsfx.flx`，蛇島 `sqsfxsi.flx` 或 `jmsisfx.flx`），改播錄音；兩種都有時用 Roland MT-32 版（`sqsfx*`）。放在 Exult 的 `data` 資料夾或遊戲資料夾都找得到。只支援包內的 WAV／VOC。
 - 存檔：「存檔（F5）」「讀檔（F9）」寫到 `~/Library/Application Support/rexult/<bg|si>.sav`（自訂格式 `RXSV1`，與原版存檔無關）。內容有時間、主角、背包、usecode 旗標、所有非 NPC 物件、容器內容、蛋的狀態、物品歸屬，以及正在打鬥的人和他們的位置。進行中的 usecode `script` 與排隊的呼叫也會存，讀檔後接著播（走路中不能存檔）。蛋孵出的怪物劇情與法術看得到、打得到。
 - 蛋（egg）：讀進 `u7iregNN` 的蛋，照 Exult 的 `is_active` 判斷啟動（主角靠近／踩上／離開、機率、夜間、一次性、自動重設）；傳送蛋會把主角傳到目的地（座標或品質編號對應的路徑蛋）。usecode 蛋以蛋當 item、事件 3 執行函式（黑門 553 個中 550 個能跑完）；其他種類（怪物、音效、天氣…）只讀不執行。
 - 碰撞：主角與 NPC 互相不穿過；NPC 前方有人會等，卡太久才硬走過去。地形資料裡的非平面圖磚（牆、樹、城牆、水邊）依 Exult 當作物件畫出並擋路；點擊會跳過被隱藏的屋頂，點屋頂會走到它底下的地面。

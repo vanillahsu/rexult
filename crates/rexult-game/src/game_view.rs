@@ -871,7 +871,7 @@ impl GameView {
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
             show_help: true,
             battle: 0,
-            music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir)),
+            music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir), game.kind),
             name_override: Default::default(),
             inventory: inv0,
             pushed: None,

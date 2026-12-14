@@ -1,31 +1,41 @@
 //! 音樂播放：`ADLIBMUS.DAT` 的曲目經 [`rexult_audio`] 的 OPL 模擬器合成，再由 cpal 送到喇叭。
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use rexult_audio::{opl::RATE, sfx, synth, tvfx, voc, xmidi::Xmidi};
+use rexult_audio::{opl::RATE, sample, sfx, synth, tvfx, voc, xmidi::Xmidi};
 use rexult_data::flex::Flex;
-use std::path::Path;
+use rexult_data::game::GameKind;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const SPEECH_GAIN: f32 = 0.6;
 /// 貼著聲源時的主音量（和其他音效相同）。
 const AMBIENT_GAIN: f32 = 0.6;
+/// 音效包錄音的音量。
+const SAMPLE_GAIN: f32 = 0.6;
 
-/// 播放中的語音：取樣與目前位置。
+/// 播放中的錄音（語音，或音效包的音效）：取樣與目前位置。
 struct Speaking {
     voice: voc::Voice,
     pos: f64,
+    gain: f32,
+    looping: bool,
 }
 
+/// 一個錄音聲道；`None` 是沒在播。
+type Channel = Arc<Mutex<Option<Speaking>>>;
+
 impl Speaking {
-    /// 把語音疊到 `out`（`channels` 聲道、每秒 `rate` 格）；播完回傳 `false`。
+    /// 把錄音疊到 `out`（`channels` 聲道、每秒 `rate` 格）；播完回傳 `false`。
     fn mix(&mut self, out: &mut [f32], channels: usize, rate: f64) -> bool {
         let step = self.voice.rate as f64 / rate;
         for frame in out.chunks_mut(channels.max(1)) {
+            if self.looping && self.pos as usize >= self.voice.samples.len() {
+                self.pos %= self.voice.samples.len().max(1) as f64;
+            }
             let i = self.pos as usize;
             let Some(&a) = self.voice.samples.get(i) else { return false };
             let b = self.voice.samples.get(i + 1).copied().unwrap_or(a);
-            // 原版語音錄得比合成音樂大聲很多。
-            let v = (a + (b - a) * (self.pos - i as f64) as f32) * SPEECH_GAIN;
+            let v = (a + (b - a) * (self.pos - i as f64) as f32) * self.gain;
             for s in frame {
                 *s = (*s + v).clamp(-1.0, 1.0);
             }
@@ -39,6 +49,27 @@ type Timbres = std::collections::HashMap<(u8, u8), synth::Inst>;
 
 fn find_static(game_dir: &Path, name: &str) -> Option<std::path::PathBuf> {
     std::fs::read_dir(game_dir.join("static")).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+}
+
+/// Exult 的數位音效包。兩種都裝時和 Exult 一樣先用 Roland MT-32 版。編號就是這款遊戲的音效編號。
+fn open_pack(game_dir: &Path, kind: GameKind) -> Option<Flex> {
+    let names = match kind {
+        GameKind::BlackGate => ["sqsfxbg.flx", "jmsfx.flx"],
+        GameKind::SerpentIsle => ["sqsfxsi.flx", "jmsisfx.flx"],
+    };
+    // Exult 的資料夾和遊戲資料夾放在一起，或在使用者自己的資料夾裡。
+    let mut dirs: Vec<PathBuf> = vec![game_dir.to_path_buf(), game_dir.join("static"), game_dir.join("data")];
+    dirs.extend(game_dir.parent().map(|d| d.join("data")));
+    dirs.extend(std::env::var_os("HOME").map(|h| Path::new(&h).join("Library/Application Support/Exult/data")));
+    let path = find_pack(&dirs, &names)?;
+    let pack = Flex::open(&path).ok()?;
+    eprintln!("使用音效包 {}", path.display());
+    Some(pack)
+}
+
+/// 照 `names` 的順序在 `dirs` 裡找檔案（不分大小寫）。
+fn find_pack(dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
+    names.iter().find_map(|name| dirs.iter().find_map(|d| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))))
 }
 
 /// 音效資料：黑門每項直接是 TVFX 音色，蛇島每項是一段序列。
@@ -107,7 +138,11 @@ pub struct Music {
     ambient_player: Arc<Mutex<synth::Player>>,
     /// 正在播的是出手聲（可以被下一個出手聲蓋掉）。
     swinging: bool,
-    voice: Arc<Mutex<Option<Speaking>>>,
+    voice: Channel,
+    /// 有音效包時，它有的音效改播錄音；沒有的照舊合成。
+    pack: Option<Flex>,
+    effect_sample: Channel,
+    ambient_sample: Channel,
     _stream: Option<cpal::Stream>,
     pub current: Option<usize>,
     /// 目前這首要不要重複（存檔用）。
@@ -117,7 +152,7 @@ pub struct Music {
 }
 
 impl Music {
-    pub fn new(game_dir: &Path) -> Self {
+    pub fn new(game_dir: &Path, kind: GameKind) -> Self {
         // 黑門用 U7VOICE.FLX 第 1 項的音色庫（Exult 也是），蛇島用 XMIDI.AD。
         let find = |name: &str| find_static(game_dir, name);
         let u7 = find("U7VOICE.FLX").and_then(|p| Flex::open(p).ok()).and_then(|f| f.get(1).map(synth::parse_u7voice)).filter(|t| !t.is_empty());
@@ -129,11 +164,13 @@ impl Music {
         let player = Arc::new(Mutex::new(synth::Player::new(timbres.clone())));
         let songs = find("ADLIBMUS.DAT").and_then(|p| Flex::open(p).ok());
         let speech = find("U7SPEECH.SPC").or_else(|| find("SISPEECH.SPC")).and_then(|p| Flex::open(p).ok());
-        let voice = Arc::new(Mutex::new(None));
+        let voice: Channel = Default::default();
+        let (effect_sample, ambient_sample): (Channel, Channel) = Default::default();
+        let pack = open_pack(game_dir, kind);
         let effects = Effects::open(game_dir);
         let effect_player = Arc::new(Mutex::new(Effects::player(effects.as_ref())));
         let ambient_player = Arc::new(Mutex::new(Effects::player(effects.as_ref())));
-        let (stream, status) = match Self::open_stream(player.clone(), [effect_player.clone(), ambient_player.clone()], voice.clone()) {
+        let (stream, status) = match Self::open_stream(player.clone(), [effect_player.clone(), ambient_player.clone()], [voice.clone(), effect_sample.clone(), ambient_sample.clone()]) {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("沒有音訊輸出：{e}")),
         };
@@ -150,6 +187,9 @@ impl Music {
             ambient_player,
             swinging: false,
             voice,
+            pack,
+            effect_sample,
+            ambient_sample,
             _stream: stream,
             current: None,
             repeat: false,
@@ -158,7 +198,7 @@ impl Music {
         }
     }
 
-    fn open_stream(player: Arc<Mutex<synth::Player>>, effects: [Arc<Mutex<synth::Player>>; 2], voice: Arc<Mutex<Option<Speaking>>>) -> Result<cpal::Stream, String> {
+    fn open_stream(player: Arc<Mutex<synth::Player>>, effects: [Arc<Mutex<synth::Player>>; 2], recorded: [Channel; 3]) -> Result<cpal::Stream, String> {
         let host = cpal::default_host();
         let dev = host.default_output_device().ok_or("找不到輸出裝置")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
@@ -198,9 +238,11 @@ impl Music {
                     out[f * channels + c] = v;
                 }
             }
-            if let Ok(mut voice) = voice.lock() {
-                if voice.as_mut().is_some_and(|s| !s.mix(out, channels, rate)) {
-                    *voice = None;
+            for channel in &recorded {
+                if let Ok(mut playing) = channel.lock() {
+                    if playing.as_mut().is_some_and(|s| !s.mix(out, channels, rate)) {
+                        *playing = None;
+                    }
                 }
             }
         };
@@ -252,7 +294,8 @@ impl Music {
 
     /// 出手聲：打鬥時很密，不蓋掉劇情、爆炸等其他音效。
     pub fn swing(&mut self, num: i64) {
-        if !self.swinging && self.effect_player.lock().is_ok_and(|p| p.busy()) {
+        let busy = self.effect_player.lock().is_ok_and(|p| p.busy()) || self.effect_sample.lock().is_ok_and(|s| s.is_some());
+        if !self.swinging && busy {
             return;
         }
         self.sfx(num);
@@ -261,29 +304,47 @@ impl Music {
 
     /// 播第 `num` 號音效（目前這款遊戲的編號），蓋掉正在播的。
     pub fn sfx(&mut self, num: i64) {
-        let Some(e) = self.effects.as_ref().filter(|_| !self.muted) else { return };
+        if self.muted {
+            return;
+        }
         let Ok(num) = usize::try_from(num) else { return };
         self.swinging = false;
-        if let Ok(mut p) = self.effect_player.lock() {
-            e.play(num, &mut p, false);
+        self.effect(num, false, &self.effect_player, &self.effect_sample, SAMPLE_GAIN);
+    }
+
+    /// 在指定的聲道播第 `num` 號：音效包有就播錄音，否則合成。兩邊同時只留一個。
+    fn effect(&self, num: usize, looping: bool, player: &Mutex<synth::Player>, channel: &Channel, gain: f32) {
+        let recorded = self.pack.as_ref().and_then(|p| p.get(num)).and_then(sample::parse);
+        if let Ok(mut p) = player.lock() {
+            p.stop();
+            if recorded.is_none() {
+                if let Some(e) = &self.effects {
+                    e.play(num, &mut p, looping);
+                }
+            }
+        }
+        if let Ok(mut c) = channel.lock() {
+            *c = recorded.map(|voice| Speaking { voice, pos: 0.0, gain, looping });
         }
     }
 
     /// 調整環境音的音量（0–1）；回傳現在是不是還在播。
     pub fn ambient_busy(&mut self, volume: f32) -> bool {
-        self.ambient_player.lock().is_ok_and(|mut p| {
+        let synthesized = self.ambient_player.lock().is_ok_and(|mut p| {
             p.gain = AMBIENT_GAIN * volume;
             p.busy()
-        })
+        });
+        let recorded = self.ambient_sample.lock().is_ok_and(|mut c| c.as_mut().map(|s| s.gain = SAMPLE_GAIN * volume).is_some());
+        synthesized || recorded
     }
 
     /// 播一個環境音；`looping` 的一直響到 [`Self::hush_ambient`]。
     pub fn ambient(&mut self, num: i64, looping: bool) {
-        let Some(e) = self.effects.as_ref().filter(|_| !self.muted) else { return };
-        let Ok(num) = usize::try_from(num) else { return };
-        if let Ok(mut p) = self.ambient_player.lock() {
-            e.play(num, &mut p, looping);
+        if self.muted {
+            return;
         }
+        let Ok(num) = usize::try_from(num) else { return };
+        self.effect(num, looping, &self.ambient_player, &self.ambient_sample, SAMPLE_GAIN);
     }
 
     /// 附近沒有聲源了。
@@ -292,6 +353,9 @@ impl Music {
             if p.busy() {
                 p.stop();
             }
+        }
+        if let Ok(mut c) = self.ambient_sample.lock() {
+            *c = None;
         }
     }
 
@@ -309,7 +373,7 @@ impl Music {
         }
         let Some(voice) = voc::parse(data) else { return };
         if let Ok(mut v) = self.voice.lock() {
-            *v = Some(Speaking { voice, pos: 0.0 });
+            *v = Some(Speaking { voice, pos: 0.0, gain: SPEECH_GAIN, looping: false });
         }
     }
 
@@ -403,6 +467,9 @@ impl Music {
             if let Ok(mut p) = self.effect_player.lock() {
                 p.stop();
             }
+            if let Ok(mut c) = self.effect_sample.lock() {
+                *c = None;
+            }
             self.hush_ambient();
         }
         self.muted = m;
@@ -418,11 +485,26 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn packs_are_found_by_preference_in_any_folder() {
+        let root = std::env::temp_dir().join(format!("rexult-pack-{}", std::process::id()));
+        let (game, data) = (root.join("game"), root.join("data"));
+        assert!(std::fs::create_dir_all(&game).is_ok() && std::fs::create_dir_all(&data).is_ok());
+        let names = ["sqsfxbg.flx", "jmsfx.flx"];
+        let dirs = [game.clone(), data.clone()];
+        assert_eq!(super::find_pack(&dirs, &names), None);
+        // 後面的資料夾裡有偏好的那一種，要贏過前面資料夾的另一種。
+        assert!(std::fs::write(game.join("jmsfx.flx"), b"").is_ok());
+        assert!(std::fs::write(data.join("SQSFXBG.FLX"), b"").is_ok());
+        assert_eq!(super::find_pack(&dirs, &names), Some(data.join("SQSFXBG.FLX")));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     use super::{voc, Speaking, SPEECH_GAIN};
 
     #[test]
     fn speech_is_resampled_over_the_music_and_ends() {
-        let mut s = Speaking { voice: voc::Voice { samples: vec![0.0, 0.5], rate: 1 }, pos: 0.0 };
+        let mut s = Speaking { voice: voc::Voice { samples: vec![0.0, 0.5], rate: 1 }, pos: 0.0, gain: SPEECH_GAIN, looping: false };
         let mut out = [0.1f32; 4];
         // 輸出速率是語音的兩倍、雙聲道。
         assert!(s.mix(&mut out, 2, 2.0));
@@ -431,5 +513,8 @@ mod tests {
         let mut rest = [0.0f32; 8];
         assert!(!s.mix(&mut rest, 2, 2.0));
         assert_eq!(rest[4..], [0.0; 4]);
+        // 循環的繞回開頭，一直響。
+        (s.pos, s.looping) = (0.0, true);
+        assert!(s.mix(&mut [0.0; 32], 2, 2.0));
     }
 }
