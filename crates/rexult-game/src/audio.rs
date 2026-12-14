@@ -334,6 +334,20 @@ impl Music {
         self.current = None;
     }
 
+    /// 循環播放一首單獨的 XMIDI（開場選單的配樂）。
+    pub fn play_theme(&mut self, data: &[u8]) {
+        self.stop();
+        if self.muted {
+            return;
+        }
+        let Some(song) = Xmidi::parse_nth(data, 0) else { return };
+        if let Ok(mut p) = self.player.lock() {
+            p.set_timbres(self.score_timbres.clone());
+            p.set_effect_library(self.score_library.clone());
+            p.play(song, true);
+        }
+    }
+
     /// 播放曲號 `track`（`ADLIBMUS.DAT` 的項目編號）；255 或不存在 = 停止。
     pub fn play(&mut self, track: i64, repeat: bool) {
         self.repeat = repeat;

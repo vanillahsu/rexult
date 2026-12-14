@@ -2,7 +2,7 @@
 //! 按空白鍵與附近的 NPC 對話（對話框用系統字型顯示繁體中文，可套用目前的譯文）。
 
 use crate::mouse::{self, Release, RightMouse};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{button::*, h_flex, v_flex, ActiveTheme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -221,6 +221,7 @@ mod errands;
 mod explosion;
 mod fade;
 mod flights;
+mod front;
 mod guards;
 mod hunger;
 mod keys;
@@ -507,6 +508,10 @@ pub struct GameView {
     /// 開新遊戲時先取名字、選性別。
     choosing: bool,
     name_input: Entity<InputState>,
+    /// 名字輸入框按 Enter 就開始遊戲。
+    name_sub: Option<Subscription>,
+    /// 主選單與角色創建畫面；`choosing` 時顯示。
+    front: front::Front,
     name_focused: bool,
     is_si: bool,
     show_help: bool,
@@ -841,6 +846,8 @@ impl GameView {
             choosing: true,
             name_input: cx.new(|cx| InputState::new(window, cx).placeholder("聖者")),
             name_focused: false,
+            name_sub: None,
+            front: Default::default(),
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
             show_help: true,
             battle: 0,
@@ -981,20 +988,15 @@ impl GameView {
             }
         })
         .detach();
-        // 開場放主角附近那顆音樂蛋的曲子（曲 4–7 是雨聲、夜晚之類的環境音，Exult 的 FM 模式也不播）。
-        let start = v.data.as_ref().ok().and_then(|l| {
-            let (ax, ay) = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32))?;
-            l.map
-                .eggs
-                .iter()
-                .filter(|e| e.kind == 2)
-                .min_by_key(|e| rexult_data::map::delta(ax, e.tx.into()).abs().max(rexult_data::map::delta(ay, e.ty.into()).abs()))
-                .map(|e| (e.data1 & 0xff) as i64)
-        });
-        if let Some(t) = start {
-            v.music.play(t, true);
-        }
         v.auto_equip();
+        v.name_sub = Some(cx.subscribe(&v.name_input, |t: &mut Self, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) && t.choosing {
+                let female = t.female;
+                t.start_game(female, cx);
+            }
+        }));
+        // 開程式先播片頭，看完（或按掉）進主選單。
+        v.begin_intro(cx);
         let e = cx.entity();
         window.on_window_should_close(cx, move |_, cx| {
             e.update(cx, |t, cx| {
@@ -3300,8 +3302,26 @@ impl GameView {
         self.talk.update(cx, |t, _| t.set_avatar_name(name));
     }
 
+    /// 進遊戲時放主角附近那顆音樂蛋的曲子（曲 4–7 是雨聲、夜晚之類的環境音，Exult 的 FM 模式也不播）。
+    fn play_area_music(&mut self) {
+        let start = self.data.as_ref().ok().and_then(|l| {
+            let (ax, ay) = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32))?;
+            l.map
+                .eggs
+                .iter()
+                .filter(|e| e.kind == 2)
+                .min_by_key(|e| rexult_data::map::delta(ax, e.tx.into()).abs().max(rexult_data::map::delta(ay, e.ty.into()).abs()))
+                .map(|e| (e.data1 & 0xff) as i64)
+        });
+        self.music.stop();
+        if let Some(t) = start {
+            self.music.play(t, true);
+        }
+    }
+
     fn start_game(&mut self, female: bool, cx: &mut Context<Self>) {
         self.choosing = false;
+        self.play_area_music();
         let typed: String = self.name_input.read(cx).value().trim().chars().take(16).collect();
         let name = if typed.is_empty() { "聖者".to_string() } else { typed };
         self.set_name(&name, cx);
@@ -4444,6 +4464,9 @@ impl GameView {
     }
 
     fn save_game(&mut self, cx: &mut Context<Self>) {
+        if self.choosing {
+            return;
+        }
         // 劇情播到一半的狀態（排著的 script、替身）不在存檔裡。
         // 觀看畫面（水晶球等）的收尾靠場上的臨時角色，存了讀回來會卡住。
         if self.frozen(cx) || self.camera.is_some() || !self.walks.is_empty() {
@@ -4802,7 +4825,9 @@ impl GameView {
         self.restore_tasks(sd.tasks.as_ref());
         self.drag = None;
         self.labels.clear();
-        self.choosing = false;
+        if std::mem::take(&mut self.choosing) {
+            self.play_area_music();
+        }
         if sd.books.is_none() {
             if let (Some(c), Some(it)) = (self.default_book, self.avatar_book_mut()) {
                 it.circles.get_or_insert(c);
@@ -5337,11 +5362,12 @@ impl Render for GameView {
         if let Some(old) = self.stale.take() {
             cx.drop_image(old, Some(window));
         }
-        if self.choosing && !self.name_focused {
+        let naming = self.choosing && self.ending.is_none() && matches!(self.front.screen, front::Screen::NewGame);
+        if naming && !self.name_focused {
             self.name_focused = true;
             self.name_input.update(cx, |s, cx| s.focus(window, cx));
         }
-        if !self.talking && !self.choosing && !self.focus.is_focused(window) {
+        if !self.talking && !naming && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
         let theme = cx.theme();
@@ -5358,6 +5384,8 @@ impl Render for GameView {
                 h_flex()
                     .gap_3()
                     .items_center()
+                    // 開場畫面沒有工具列（留著位置，進遊戲時畫面大小不變）。
+                    .when(self.choosing, |d| d.invisible())
                     .child(div().font_weight(FontWeight::BOLD).child(format!("遊戲時間 {clock}")))
                     .child(div().text_sm().text_color(muted).child(self.status.clone()))
                     .child(div().flex_1())
@@ -5528,10 +5556,18 @@ impl Render for GameView {
                             }
                             return;
                         }
-                        // 取名畫面的按鍵都留給輸入框（不然打 f 會切全螢幕）。
+                        // 開場畫面的按鍵不往下傳（不然取名打 f 會切全螢幕）。
                         if t.choosing {
-                            if k == "f9" {
-                                t.load_game(cx);
+                            if t.saves_open() {
+                                if matches!(k, "escape" | "f9") {
+                                    t.close_saves();
+                                    cx.notify();
+                                }
+                                if k == "f9" {
+                                    t.load_game(cx);
+                                }
+                            } else {
+                                t.front_key(k, cx);
                             }
                             return;
                         }
@@ -5657,29 +5693,7 @@ impl Render for GameView {
                     .children(self.book_ui(cx))
                     .children(self.picture_ui(cx))
                     .children(self.ending_ui(window, cx))
-                    .when(self.choosing && self.ending.is_none(), |d| {
-                        let pick = |id: &'static str, label: &'static str, female: bool, cx: &mut Context<Self>| {
-                            div().id(id).cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(label).on_click(cx.listener(move |t, _, _, cx| t.start_game(female, cx)))
-                        };
-                        d.child(
-                            div().id("choose-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(rgb(0x000000)).child(
-                                v_flex()
-                                    .gap_3()
-                                    .p_5()
-                                    .items_center()
-                                    .bg(rgb(0xe8dab0))
-                                    .border_2()
-                                    .border_color(rgb(0x6b4a1c))
-                                    .rounded_md()
-                                    .text_color(rgb(0x2b1a0a))
-                                    .child(div().text_xl().font_weight(FontWeight::BOLD).child("聖者，你叫什麼名字？"))
-                                    .child(div().w(px(260.0)).child(Input::new(&self.name_input)))
-                                    .child(h_flex().gap_6().child(pick("male", "以男性開始", false, cx)).child(pick("female", "以女性開始", true, cx)))
-                                    .child(div().id("choose-load").cursor_pointer().text_sm().child("讀取存檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
-                                    .child(div().id("choose-intro").cursor_pointer().text_sm().child("看片頭（點一下略過）").on_click(cx.listener(|t, _, _, cx| t.begin_intro(cx)))),
-                            ),
-                        )
-                    })
+                    .children((self.choosing && self.ending.is_none()).then(|| self.front_ui(window, cx)))
                     .children(self.saves_panel(cx))
                     .when(self.confirm_quit, |d| {
                         d.child(

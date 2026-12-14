@@ -58,6 +58,10 @@ impl GameView {
         self.saves.open.is_some()
     }
 
+    pub(super) fn has_saves(&self) -> bool {
+        (0..SLOTS).any(|n| slot_path(&self.save_path, n).exists())
+    }
+
     pub(super) fn close_saves(&mut self) {
         self.saves = Default::default();
     }
@@ -103,7 +107,8 @@ impl GameView {
                 .gap_2()
                 .child(div().w(px(70.)).child(if n == 0 { "快速".to_string() } else { format!("欄位 {}", n + 1) }))
                 .child(div().w(px(300.)).child(text))
-                .child(button(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx))))
+                // 還在主選單時沒有可存的進度。
+                .when(!self.choosing, |d| d.child(button(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx)))))
                 .when(slot.is_some(), |d| d.child(button(("load", n), "讀").on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, false, cx)))))
         });
         let panel = v_flex()

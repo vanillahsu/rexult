@@ -87,7 +87,6 @@ const SERPENT_INTRO: &[Cue] = &[
     voiced(6, scene(5, 0, 60, 120, 7_500, "啟航，前往蛇之島")),
     scene(6, 0, 60, 120, 7_300, ""),
     scene(7, 0, 60, 100, 6_100, ""),
-    cue(None, 0, "按一下開始"),
 ];
 const fn art(scene: u8, ms: u64) -> Cue {
     Cue { art: Some(scene), ..cue(None, ms, "") }
@@ -101,7 +100,6 @@ const BLACK_INTRO: &[Cue] = &[
     Cue { speech: Some(0), ..art(bg::SPEAK, 47_500) },
     Cue { song: Some(1), ..art(bg::DESK, 7_000) },
     art(bg::MOONGATE, 17_000),
-    cue(None, 0, "按一下開始"),
 ];
 const LOST: &[Cue] = &[cue(None, 0, "守護者降臨，不列顛尼亞淪陷。\n按一下回到世界。")];
 
@@ -123,8 +121,8 @@ pub(super) struct Ending {
     resume: Option<usize>,
     shown: Option<Shown>,
     art: Option<Art>,
-    /// 片頭：看完回到取名畫面，不是通關。
-    intro: bool,
+    /// 從開場或主選單播的（片頭、重看結局）：播完回主選單。
+    from_menu: bool,
 }
 
 impl GameView {
@@ -135,9 +133,21 @@ impl GameView {
             (true, false) => (WON, "ENDGAME.DAT", "ENDSCORE.XMI"),
         };
         self.begin_show(cues, data, score, cx);
+        if won {
+            // 主選單從此多一個「看結局」。
+            self.set_front_flag("endgame");
+        }
     }
 
-    /// 片頭（取名畫面上的按鈕）。
+    /// 主選單的「看結局」。
+    pub(super) fn replay_ending(&mut self, cx: &mut Context<Self>) {
+        self.begin_ending(true, cx);
+        if let Some(e) = &mut self.ending {
+            e.from_menu = true;
+        }
+    }
+
+    /// 片頭：啟動時和主選單的「看片頭」。
     pub(super) fn begin_intro(&mut self, cx: &mut Context<Self>) {
         if self.is_si {
             self.begin_show(SERPENT_INTRO, "INTRO.DAT", "R_SINTRO.XMI", cx);
@@ -155,12 +165,12 @@ impl GameView {
             }
         }
         if let Some(e) = &mut self.ending {
-            e.intro = true;
+            e.from_menu = true;
         }
     }
 
     /// 遊戲資料夾裡的檔案（不分大小寫）；沒有就是空的。
-    fn static_file(&self, name: &str) -> Vec<u8> {
+    pub(super) fn static_file(&self, name: &str) -> Vec<u8> {
         let path = std::fs::read_dir(&self.static_dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))));
         path.and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
     }
@@ -182,26 +192,27 @@ impl GameView {
         let resume = self.music.current;
         self.music.stop();
         self.music.hush();
-        self.ending = Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, songs: Vec::new(), resume, shown: None, art: None, intro: false });
+        self.ending = Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, songs: Vec::new(), resume, shown: None, art: None, from_menu: false });
         cx.notify();
     }
 
-    /// 玩家按掉：先跳到最後一段，再按一次結束。
+    /// 玩家按掉：開場和選單播的整段結束（同 Exult）；遊戲裡的結局先跳到最後一段，再按一次結束。
     pub(super) fn skip_ending(&mut self, cx: &mut Context<Self>) {
         let Some(e) = &mut self.ending else { return };
         self.music.hush();
-        if e.at + 1 < e.cues.len() {
+        if e.from_menu {
+            self.ending = None;
+            self.open_menu(cx);
+        } else if e.at + 1 < e.cues.len() {
             (e.at, e.since, e.started) = (e.cues.len() - 1, Instant::now(), false);
         } else {
-            let (resume, intro) = (e.resume, e.intro);
+            let resume = e.resume;
             self.ending = None;
             self.music.stop();
             if let Some(t) = resume {
                 self.music.play(t as i64, true);
             }
-            if !intro {
-                self.status = "遊戲通關；要從頭再玩可以按「重新開始」".into();
-            }
+            self.status = "遊戲通關；要從頭再玩請重新開啟程式".into();
         }
         cx.notify();
     }
@@ -211,7 +222,13 @@ impl GameView {
         let Some(e) = &mut self.ending else { return };
         let Some(mut cue) = e.cues.get(e.at) else { return };
         if cue.ms > 0 && e.since.elapsed().as_millis() as u64 >= cue.ms {
-            let Some(next) = e.cues.get(e.at + 1) else { return };
+            let Some(next) = e.cues.get(e.at + 1) else {
+                // 片頭沒有停住的最後一格，播完直接進選單。
+                if e.from_menu {
+                    self.skip_ending(cx);
+                }
+                return;
+            };
             (e.at, e.since, e.started, cue) = (e.at + 1, Instant::now(), false, next);
             cx.notify();
         }
@@ -232,7 +249,9 @@ impl GameView {
         self.step_ending(cx);
         let e = self.ending.as_mut()?;
         let cue = e.cues.get(e.at)?;
-        let k = self.scale as f32;
+        // 放得下的最大整數倍。
+        let scale = ((self.view_w / 320.0).min(self.view_h / 200.0).floor() as u32).max(1);
+        let k = scale as f32;
         let (w, h) = (320.0 * k, 200.0 * k);
         let (left, top) = ((self.view_w - w) / 2.0, (self.view_h - h) / 2.0);
         let mut layer = div().id("ending").occlude().absolute().top_0().left_0().right_0().bottom_0().bg(rgb(0x000000)).on_mouse_down(
@@ -247,9 +266,9 @@ impl GameView {
                 let step = (e.since.elapsed().as_millis() as u64 / cue.frame_ms.max(1)) as usize;
                 // 尾格給 `usize::MAX` 的整段循環播放。
                 let frame = if to == LOOP { step % fli.frames.len().max(1) } else { (from + step).min(to).min(fli.frames.len().saturating_sub(1)) };
-                let key = (n, frame, self.scale);
+                let key = (n, frame, scale);
                 if e.shown.as_ref().is_none_or(|s| s.0 != key) {
-                    if let Some(image) = fli.rgba(frame).and_then(|px| rexult_ui::make_image(&px, fli.width as u32, fli.height as u32, self.scale)) {
+                    if let Some(image) = fli.rgba(frame).and_then(|px| rexult_ui::make_image(&px, fli.width as u32, fli.height as u32, scale)) {
                         if let Some((_, old)) = e.shown.replace((key, image)) {
                             cx.drop_image(old, Some(window));
                         }
@@ -262,10 +281,10 @@ impl GameView {
         }
         if let (Some(scene), Some(art)) = (cue.art, e.art.as_mut()) {
             let tick = e.since.elapsed().as_millis() as u64 / bg::STEP_MS;
-            let key = (100 + usize::from(scene), tick as usize, self.scale);
+            let key = (100 + usize::from(scene), tick as usize, scale);
             if e.shown.as_ref().is_none_or(|s| s.0 != key) {
                 let px = art.compose(scene, tick * bg::STEP_MS);
-                if let Some(image) = rexult_ui::make_image(&px, bg::WIDTH as u32, bg::HEIGHT as u32, self.scale) {
+                if let Some(image) = rexult_ui::make_image(&px, bg::WIDTH as u32, bg::HEIGHT as u32, scale) {
                     if let Some((_, old)) = e.shown.replace((key, image)) {
                         cx.drop_image(old, Some(window));
                     }
@@ -293,9 +312,16 @@ mod tests {
 
     #[test]
     fn every_ending_stops_at_a_screen_the_player_closes() {
-        for cues in [WON, WON_SERPENT, LOST, SERPENT_INTRO, BLACK_INTRO] {
+        for cues in [WON, WON_SERPENT, LOST] {
             assert_eq!(cues.last().map(|c| c.ms), Some(0));
             assert!(cues.iter().rev().skip(1).all(|c| c.ms > 0));
+        }
+    }
+
+    #[test]
+    fn intros_run_to_the_menu_on_their_own() {
+        for cues in [SERPENT_INTRO, BLACK_INTRO] {
+            assert!(cues.iter().all(|c| c.ms > 0));
         }
     }
 }
