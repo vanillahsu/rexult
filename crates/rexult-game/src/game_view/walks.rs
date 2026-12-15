@@ -47,10 +47,10 @@ fn stays(at: (u16, u16), to: (u16, u16)) -> bool {
     rexult_data::map::dist(at, to) <= 1
 }
 
-/// 目的地本身，接著一圈一圈往外。目的地站得上去就只有它自己：走不到就是走不到，不能挑牆另一邊的
-/// 鄰格充數；只有目的地被東西擋住（門、傢俱）時才找替代格子。
+/// 目的地本身，接著一圈一圈往外。目的地站得上去就只找緊鄰的一圈（被人站著、地上有東西）：走不到
+/// 就是走不到，不能挑牆另一邊的格子充數；只有目的地被東西擋住（門、傢俱）時才放寬到三格。
 fn spots(to: (u16, u16), wide: bool) -> impl Iterator<Item = (u16, u16)> {
-    (0..=if wide { SPOT } else { 0 }).flat_map(move |r| {
+    (0..=if wide { SPOT } else { 1 }).flat_map(move |r| {
         (-r..=r).flat_map(move |dy| (-r..=r).filter(move |dx| (*dx).abs().max(dy.abs()) == r).map(move |dx| (rexult_data::map::wrap(to.0 as i32 + dx), rexult_data::map::wrap(to.1 as i32 + dy))))
     })
 }
@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(outcome((1, 5), (5, 5), false, 0), Some(false));
         assert_eq!(outcome((1, 5), (5, 5), true, GIVE_UP + 1), Some(false));
         assert_eq!(spots((10, 10), true).next(), Some((10, 10)));
-        assert_eq!(spots((10, 10), false).collect::<Vec<_>>(), vec![(10, 10)]);
+        assert_eq!(spots((10, 10), false).count(), 9);
         assert_eq!(spots((10, 10), true).count(), 49);
     }
 }
