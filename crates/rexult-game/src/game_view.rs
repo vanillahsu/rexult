@@ -2887,6 +2887,10 @@ impl GameView {
             }
             return;
         }
+        // 劇情正帶著聖者走（騎士試煉的帶路）：點地面會把路徑改掉，劇情就當他走不到。
+        if self.led() {
+            return;
+        }
         let (wx, wy) = self.world_px(pos);
         self.right.clear_hold();
         let npc = self.person_at(wx, wy);
@@ -4956,7 +4960,7 @@ impl GameView {
 
     /// 右鍵按下：立刻走第一步（Exult 在按下當下就 `start_actor`）。
     fn right_down(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.talking || self.confirm_quit || self.choosing {
+        if self.talking || self.confirm_quit || self.choosing || self.led() {
             return;
         }
         self.right.down(pos);
@@ -5125,6 +5129,12 @@ impl GameView {
                 self.move_eye(dx.signum() * i32::from(dx.abs() > 2), dy.signum() * i32::from(dy.abs() > 2), cx);
             }
             return;
+        }
+        // 劇情帶著走的時候，滑鼠與方向鍵都不能改他的路。
+        if self.led() {
+            self.right.clear();
+            self.left_walk = None;
+            self.key_walk = None;
         }
         let held = self.right.hold().or_else(|| self.left_walk.filter(|(_, t)| t.elapsed() >= LEFT_HOLD).map(|(p, _)| p));
         if let Some(p) = held {
