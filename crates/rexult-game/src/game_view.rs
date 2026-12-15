@@ -435,6 +435,8 @@ const SCREEN: (f32, f32) = (320.0, 200.0);
 const MAX_MISSES: u32 = 4;
 /// 聖者的「不能動」旗標。
 const DONT_MOVE: u32 = 16;
+/// 左鍵按住超過這麼久，就從「走到點上」變成「一路朝游標走」。
+const LEFT_HOLD: Duration = Duration::from_millis(250);
 /// 開場劇情演過了的全域旗標。
 const BG_DID_FIRST_SCENE: usize = 0x3b;
 const SI_DID_FIRST_SCENE: usize = 0x03;
@@ -533,6 +535,8 @@ pub struct GameView {
     battle: u8,
     /// 按住右鍵：朝滑鼠方向持續走。
     right: RightMouse<Point<Pixels>>,
+    /// 左鍵按在地面上：位置與按下的時間。按得夠久就像右鍵一樣一路朝游標走。
+    left_walk: Option<(Point<Pixels>, Instant)>,
     /// 下一次主角可以走步的時間，與沿路徑走時每步的間隔。
     next_step: Instant,
     path_ms: u64,
@@ -838,6 +842,7 @@ impl GameView {
             view_origin: (0, 0),
             path: Vec::new(),
             right: RightMouse::default(),
+            left_walk: None,
             next_step: Instant::now(),
             path_ms: PATH_STEP_MS,
             path_floor: 0,
@@ -5121,7 +5126,8 @@ impl GameView {
             }
             return;
         }
-        if let Some(p) = self.right.hold() {
+        let held = self.right.hold().or_else(|| self.left_walk.filter(|(_, t)| t.elapsed() >= LEFT_HOLD).map(|(p, _)| p));
+        if let Some(p) = held {
             self.path.clear();
             self.next_step = now + Duration::from_millis(self.speed_for(p));
             self.walk_towards(p, cx);
@@ -5583,7 +5589,13 @@ impl Render for GameView {
                                     // 右鍵走路看整個視窗的事件：移到 gump 上照走，放開一定收得到。
                                     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                                         if phase == DispatchPhase::Capture {
-                                            rm.update(cx, |t, _| t.right.moved(ev.position, ev.pressed_button.is_none()));
+                                            rm.update(cx, |t, _| {
+                                                t.right.moved(ev.position, ev.pressed_button.is_none());
+                                                match (ev.pressed_button, &mut t.left_walk) {
+                                                    (Some(MouseButton::Left), Some(w)) => w.0 = ev.position,
+                                                    (_, w) => *w = None,
+                                                }
+                                            });
                                         }
                                     });
                                     window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
@@ -5593,7 +5605,13 @@ impl Render for GameView {
                                     });
                                     window.on_mouse_event(move |ev: &MouseUpEvent, _, _, cx| {
                                         if ev.button == MouseButton::Left {
-                                            eu.update(cx, |t, cx| t.drag_end(ev.position, cx));
+                                            eu.update(cx, |t, cx| {
+                                                t.drag_end(ev.position, cx);
+                                                // 按住走路時放開就停；只是點一下的照原路走到點上。
+                                                if t.left_walk.take().is_some_and(|(_, at)| at.elapsed() >= LEFT_HOLD) {
+                                                    t.path.clear();
+                                                }
+                                            });
                                         }
                                     });
                                 },
@@ -5606,7 +5624,9 @@ impl Render for GameView {
                         MouseButton::Left,
                         cx.listener(|t, ev: &MouseDownEvent, _, cx| {
                             t.shift_down = ev.modifiers.shift;
-                            t.on_click(ev.position, ev.click_count, cx)
+                            t.on_click(ev.position, ev.click_count, cx);
+                            // 點在地面上（沒拿起東西、也不是對話）才算按住走路。
+                            t.left_walk = (t.drag.is_none() && !t.talking && !t.path.is_empty()).then_some((ev.position, Instant::now()));
                         }),
                     )
                     .on_mouse_down(MouseButton::Right, cx.listener(|t, ev: &MouseDownEvent, _, cx| t.right_down(ev.position, cx)))
