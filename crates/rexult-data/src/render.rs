@@ -22,6 +22,8 @@ pub struct MapRenderer {
     pub phase: u32,
     /// 上次畫出的畫面裡有沒有會動的東西（水、火、動畫物件）。
     live: std::cell::Cell<bool>,
+    /// 平滑捲動時主角不跟著畫面移動：`(tx, ty, dx, dy)` 是主角所在的格子與多畫的像素位移。
+    pub slide: std::cell::Cell<Option<(u16, u16, i32, i32)>>,
 }
 
 /// 輪轉的調色盤區段（Exult `rotatecolours`）：水、岩漿、火光、魔法。
@@ -203,7 +205,7 @@ impl MapRenderer {
                 v
             })
             .collect();
-        Self { shapes, infos, palette, xforms: Vec::new(), sprites: Vec::new(), counts, phase: 0, live: Default::default() }
+        Self { shapes, infos, palette, xforms: Vec::new(), sprites: Vec::new(), counts, phase: 0, live: Default::default(), slide: Default::default() }
     }
 
     /// 載入半透明混色表（`XFORM.TBL`：每筆 256 bytes，把底下的顏色索引換成混色後的索引）。
@@ -475,7 +477,10 @@ impl MapRenderer {
                     }
                     if let Some(f) = self.frame(o.shape, frame) {
                         let lft = 4 * o.tz as i32;
-                        let at = (objs[i].xright * 8 + 7 - lft - f.xleft - ox, objs[i].ynear * 8 + 7 - lft - f.yabove - oy);
+                        let mut at = (objs[i].xright * 8 + 7 - lft - f.xleft - ox, objs[i].ynear * 8 + 7 - lft - f.yabove - oy);
+                        if let Some((_, _, dx, dy)) = self.slide.get().filter(|s| o.kind == ObjKind::Npc && (s.0, s.1) == (o.tx, o.ty)) {
+                            at = (at.0 + dx, at.1 + dy);
+                        }
                         if o.kind == ObjKind::Npc && o.quality == 1 {
                             // 隱形的隊員：隔一點畫一點。
                             let pixels = f.pixels.iter().enumerate().map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) { p } else { TRANSPARENT }).collect();

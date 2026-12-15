@@ -486,6 +486,13 @@ pub struct GameView {
     img_bounds: Bounds<Pixels>,
     /// 最近一次繪製時畫面左上角的 tile 座標。
     view_origin: (i32, i32),
+    /// 平滑捲動（Exult 的 lerp）：鏡頭這次移動的格數、開始時間與持續毫秒。
+    glide: Option<((i32, i32), Instant, u64)>,
+    /// 上次畫面中心的 tile，用來看鏡頭有沒有移動。
+    last_cam: (i32, i32),
+    /// 主角上一步的時間與兩步間隔（毫秒），平滑捲動照這個速度滑。
+    last_step: Instant,
+    step_gap: u64,
     /// 主角待走的路徑（反向存放，尾端是下一步）。
     path: Vec<(u16, u16)>,
     /// 戰鬥模式：雙擊 NPC 改為攻擊。
@@ -844,6 +851,10 @@ impl GameView {
             pre_bounds: Bounds::default(),
             img_bounds: Bounds::default(),
             view_origin: (0, 0),
+            glide: None,
+            last_cam: (0, 0),
+            last_step: Instant::now(),
+            step_gap: 100,
             path: Vec::new(),
             right: RightMouse::default(),
             left_walk: None,
@@ -1601,6 +1612,10 @@ impl GameView {
         }
         let from = (a.cur.0 as i32, a.cur.1 as i32);
         if let Some(nz) = target {
+            let now = Instant::now();
+            let gap = now.duration_since(self.last_step).as_millis() as u64;
+            self.step_gap = if gap > 450 { 100 } else { gap.clamp(50, 450) };
+            self.last_step = now;
             a.cur = (rexult_data::map::wrap(nx), rexult_data::map::wrap(ny));
             a.tz = nz.clamp(0, 255) as u8;
             self.party_step((dx, dy), cx);
@@ -5168,6 +5183,14 @@ impl GameView {
             return;
         }
         let now = Instant::now();
+        if let Some((_, t, ms)) = self.glide {
+            // 滑動中每個計時週期重畫；滑完再畫一次定位。
+            if t.elapsed().as_millis() as u64 >= ms {
+                self.glide = None;
+            }
+            self.dirty = true;
+            cx.notify();
+        }
         if now < self.next_step {
             return;
         }
@@ -5370,19 +5393,49 @@ impl GameView {
         let above = watched.map_or(avatar, |n| n.cur);
         let az = watched.or_else(|| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
+        let cam = (i32::from(ax), i32::from(ay));
+        let (dcx, dcy) = (rexult_data::map::delta(self.last_cam.0, cam.0), rexult_data::map::delta(self.last_cam.1, cam.1));
+        if self.camera.is_none() && (dcx, dcy) != (0, 0) && dcx.abs() <= 1 && dcy.abs() <= 1 {
+            self.glide = Some(((dcx, dcy), Instant::now(), self.step_gap));
+        } else if self.camera.is_some() || dcx.abs() > 1 || dcy.abs() > 1 {
+            self.glide = None;
+        }
+        self.last_cam = cam;
+        // 平滑捲動：多畫一圈 tile，再依進度裁掉；主角自己留在畫面中央。
+        let slide = self.glide.map(|(d, t, ms)| {
+            let left = (1.0 - t.elapsed().as_secs_f32() * 1000.0 / ms as f32).clamp(0.0, 1.0);
+            ((d.0 as f32 * 8.0 * left).round() as i32, (d.1 as f32 * 8.0 * left).round() as i32)
+        });
+        let slide = slide.filter(|s| *s != (0, 0));
+        let pad = i32::from(slide.is_some());
         let view = View {
-            tx: ax as i32 - w / 2,
-            ty: ay as i32 - h / 2,
-            w,
-            h,
+            tx: ax as i32 - w / 2 - pad,
+            ty: ay as i32 - h / 2 - pad,
+            w: w + 2 * pad,
+            h: h + 2 * pad,
             // 頭上有屋頂或樓板時，隱藏它與更高的東西（Exult 的 skip_above_actor），才看得到室內。
             lift_cutoff: l.col.ceiling(above.0 as i32, above.1 as i32, az).map_or(255, |c| c.clamp(1, 255) as u8),
             layers: rexult_data::map::ALL_LAYERS,
         };
-        self.view_origin = (view.tx, view.ty);
+        self.view_origin = (view.tx + pad, view.ty + pad);
         let indoors = view.lift_cutoff != 255;
         self.lift_cutoff = view.lift_cutoff;
+        let me = l.map.npcs.first().map(|a| a.display_pos());
+        l.renderer.slide.set(slide.zip(me).map(|(s, m)| (m.0, m.1, -s.0, -s.1)));
         let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
+        l.renderer.slide.set(None);
+        if let Some((sx, sy)) = slide {
+            // 視窗起點在 (8 - sx, 8 - sy)：場景往右移 sx 像素。
+            let (cw, ch) = ((w * 8) as usize, (h * 8) as usize);
+            let (x0, y0) = ((8 - sx) as usize, (8 - sy) as usize);
+            let stride = c.width as usize * 4;
+            let mut out = Vec::with_capacity(cw * ch * 4);
+            for row in 0..ch {
+                let at = (y0 + row) * stride + x0 * 4;
+                out.extend_from_slice(&c.rgba[at..at + cw * 4]);
+            }
+            c = rexult_data::font::Canvas { width: cw as u32, height: ch as u32, rgba: out };
+        }
         // 地城裡不分日夜都是暗的（Exult 用和夜晚同一個調色盤）。
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
         let dungeon = indoors && l.map.in_dungeon(kind, &l.infos, (above.0, above.1, az.clamp(0, 255) as u8));
