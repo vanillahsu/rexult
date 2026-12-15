@@ -41,9 +41,16 @@ fn outcome(cur: (u16, u16), goal: (u16, u16), moving: bool, ticks: u32) -> Optio
     }
 }
 
-/// 目的地本身，接著一圈一圈往外。
-fn spots(to: (u16, u16)) -> impl Iterator<Item = (u16, u16)> {
-    (0..=SPOT).flat_map(move |r| {
+/// 人已經站在這格：只有確實在目的地旁才算到了。隔著牆、門離目的地三格，不能當作抵達
+/// （試煉的門在身後關上、走不回入口，要靠這個才會走到「走不到」的失敗事件）。
+fn stays(at: (u16, u16), to: (u16, u16)) -> bool {
+    rexult_data::map::dist(at, to) <= 1
+}
+
+/// 目的地本身，接著一圈一圈往外。目的地站得上去就只有它自己：走不到就是走不到，不能挑牆另一邊的
+/// 鄰格充數；只有目的地被東西擋住（門、傢俱）時才找替代格子。
+fn spots(to: (u16, u16), wide: bool) -> impl Iterator<Item = (u16, u16)> {
+    (0..=if wide { SPOT } else { 0 }).flat_map(move |r| {
         (-r..=r).flat_map(move |dy| (-r..=r).filter(move |dx| (*dx).abs().max(dy.abs()) == r).map(move |dx| (rexult_data::map::wrap(to.0 as i32 + dx), rexult_data::map::wrap(to.1 as i32 + dy))))
     })
 }
@@ -59,12 +66,14 @@ impl GameView {
         if npc == 0 {
             let from = self.avatar()?;
             self.path.clear();
-            return spots(to).find(|&g| g == from || self.walk_to(g));
+            let wide = self.data.as_ref().is_ok_and(|l| l.col.blocked(to.0.into(), to.1.into(), l.map.npcs.first().map_or(0, |a| a.tz as i32)));
+            return spots(to, wide).find(|&g| (g == from && stays(from, to)) || (g != from && self.walk_to(g)));
         }
         let Ok(l) = &mut self.data else { return None };
         let col = l.col.clone();
         let n = l.map.npcs.get_mut(npc).filter(|n| !n.unused)?;
-        let (goal, mut path) = spots(to).find_map(|g| if g == n.cur { Some((g, Vec::new())) } else { col.find_path(n.cur, g, n.tz as i32, 20_000).map(|p| (g, p)) })?;
+        let wide = col.blocked(to.0.into(), to.1.into(), n.tz as i32);
+        let (goal, mut path) = spots(to, wide).find_map(|g| if g == n.cur { stays(g, to).then(|| (g, Vec::new())) } else { col.find_path(n.cur, g, n.tz as i32, 20_000).map(|p| (g, p)) })?;
         path.reverse();
         n.hold();
         n.path = path;
@@ -165,7 +174,8 @@ mod tests {
         assert_eq!(outcome((4, 5), (5, 5), false, 0), Some(true));
         assert_eq!(outcome((1, 5), (5, 5), false, 0), Some(false));
         assert_eq!(outcome((1, 5), (5, 5), true, GIVE_UP + 1), Some(false));
-        assert_eq!(spots((10, 10)).next(), Some((10, 10)));
-        assert_eq!(spots((10, 10)).count(), 49);
+        assert_eq!(spots((10, 10), true).next(), Some((10, 10)));
+        assert_eq!(spots((10, 10), false).collect::<Vec<_>>(), vec![(10, 10)]);
+        assert_eq!(spots((10, 10), true).count(), 49);
     }
 }
