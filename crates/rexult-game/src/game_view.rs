@@ -3947,7 +3947,22 @@ impl GameView {
             if k < sess.base.len() {
                 let (ci, i, kind) = sess.map[k];
                 if kind == rexult_data::map::ObjKind::Npc {
-                    continue; // 蛋這類沒有對應世界物件的項目
+                    // 蛋這類沒有對應世界物件的項目：usecode 改了它的 quality（常拿來數次數）
+                    // 或把它移除，要記到蛋上，下次觸發才接得上（魔法 gremlin 的蛋靠這個停下來）。
+                    let b = &sess.base[k];
+                    if o.quality != b.quality || o.removed {
+                        let at = (b.pos.0, b.pos.1, b.pos.2);
+                        if let Some(g) =
+                            l.map.eggs.iter_mut().find(|g| (g.tx as i64, g.ty as i64, g.tz as i64, g.shape, g.frame) == (at.0, at.1, at.2, b.shape, b.frame) && g.data1 & 0xff == u16::from(b.quality))
+                        {
+                            if o.removed {
+                                (g.once, g.hatched) = (true, true);
+                            } else {
+                                g.data1 = (g.data1 & !0xff) | u16::from(o.quality);
+                            }
+                        }
+                    }
+                    continue;
                 }
                 if *o == sess.base[k] {
                     continue;
