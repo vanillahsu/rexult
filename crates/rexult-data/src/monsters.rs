@@ -215,6 +215,32 @@ pub fn read_weapons(game: &GameDir) -> Result<HashMap<u16, u8>> {
     read_table(game, "WEAPONS.DAT", 21, 6)
 }
 
+/// `WEAPONS.DAT`：shape → 出手時的動作種類（低兩位是近戰、再兩位是射擊／投擲：
+/// 0 伸手、1 舉起、2 快揮、3 慢揮）。
+pub fn read_swing_styles(game: &GameDir) -> Result<HashMap<u16, u8>> {
+    let data = std::fs::read(game.file("WEAPONS.DAT")?)?;
+    let mut out = HashMap::new();
+    let Some(&count) = data.first() else { return Ok(out) };
+    for i in 0..count as usize {
+        let Some(e) = data.get(1 + i * 21..1 + (i + 1) * 21) else { break };
+        if e[20] != 0xff {
+            out.insert(u16::from_le_bytes([e[0], e[1]]) & 0x3ff, e[10] & 15);
+        }
+    }
+    Ok(out)
+}
+
+/// 出手時依序擺的動作影格（Exult `Actor::get_attack_frames`，單手）：3 備戰、4 舉、5 伸、6 揮；
+/// 最後回到站姿。`style` 是 [`read_swing_styles`] 的值，`shooting` 為射擊或投擲。
+pub fn swing_frames(style: u8, shooting: bool) -> &'static [u8] {
+    match if shooting { style >> 2 & 3 } else { style & 3 } {
+        0 => &[3, 6, 0],
+        1 => &[3, 4, 6, 0],
+        2 => &[3, 5, 6, 0],
+        _ => &[3, 4, 5, 6, 0],
+    }
+}
+
 /// `AMMO.DAT`：彈藥 shape → 追加的傷害（每筆 13 bytes，傷害和武器一樣在第 6 個）。
 pub fn read_ammo_damage(game: &GameDir) -> Result<HashMap<u16, u8>> {
     read_table(game, "AMMO.DAT", 13, 6)
@@ -495,6 +521,22 @@ fn read_table(game: &GameDir, file: &str, size: usize, at: usize) -> Result<Hash
         out.insert(u16::from_le_bytes([e[0], e[1]]) & 0x3ff, e[at]);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod swing_tests {
+    use super::swing_frames;
+
+    #[test]
+    fn swings_follow_the_weapon_style() {
+        assert_eq!(swing_frames(0, false), [3, 6, 0]);
+        assert_eq!(swing_frames(1, false), [3, 4, 6, 0]);
+        assert_eq!(swing_frames(2, false), [3, 5, 6, 0]);
+        assert_eq!(swing_frames(3, false), [3, 4, 5, 6, 0]);
+        // 射擊看的是高兩位。
+        assert_eq!(swing_frames(0b0100, true), [3, 4, 6, 0]);
+        assert_eq!(swing_frames(0b0100, false), [3, 6, 0]);
+    }
 }
 
 #[cfg(test)]

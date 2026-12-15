@@ -802,6 +802,7 @@ impl GameView {
             return;
         }
         self.walk_tick();
+        self.strike_tick(cx);
         if !self.calls.is_empty() {
             let c = self.calls.remove(0);
             self.from_script = true;

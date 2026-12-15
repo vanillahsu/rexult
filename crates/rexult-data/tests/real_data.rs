@@ -2801,7 +2801,7 @@ fn weapons_and_monsters_have_attack_sounds() {
         let foe = m.spawn_monster("敵".into(), 501, 0, (a.0 + 1, a.1, z), 2, &info);
         let mut roll = |_: u32| 0;
         let out = tick(&mut m.npcs, &field, 0, &mut roll);
-        assert_eq!(out.swings.first().map(|s| s.0), Some(foe), "{name}");
+        assert_eq!(out.swings.first().map(|s| s.npc), Some(foe), "{name}");
     }
 }
 
@@ -2886,4 +2886,25 @@ fn silver_seed_lever_sits_on_its_pedestal() {
     map.fix_silver_seed_lever();
     map.fix_silver_seed_lever();
     assert_eq!(levers(&map), [(2937, 2727, 2)]);
+}
+
+/// 聖者與一般人都有出手用的影格（3 備戰、4 舉、5 伸、6 揮）。
+#[test]
+fn people_have_swing_frames() {
+    use rexult_data::flex::Flex;
+    use rexult_data::map::ShapeInfos;
+    use rexult_data::render::MapRenderer;
+    for name in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{name}"), None) else { continue };
+        let pal = rexult_data::palette::Palette::from_flex(&Flex::open(g.file("PALETTES.FLX").unwrap()).unwrap(), 0).unwrap();
+        let r = MapRenderer::new(&Flex::open(g.file("SHAPES.VGA").unwrap()).unwrap(), ShapeInfos::load(&g).unwrap(), pal);
+        let styles = rexult_data::monsters::read_swing_styles(&g).unwrap();
+        assert!(styles.len() > 20, "{name}");
+        // 聖者外形；四個方向的這四格都要畫得出來。
+        for face in [0u8, 16, 32, 48] {
+            for f in [3u8, 4, 5, 6] {
+                assert!(r.has_frame(721, face + f), "{name}: 聖者缺 {} 格", face + f);
+            }
+        }
+    }
 }

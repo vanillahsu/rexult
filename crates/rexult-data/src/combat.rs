@@ -146,6 +146,18 @@ pub struct Bolt {
     pub ammo: Option<u16>,
 }
 
+/// 一次出手（沒中也算）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swing {
+    pub npc: usize,
+    /// 用的武器 shape。
+    pub weapon: Option<u16>,
+    /// 對準的位置。
+    pub to: (u16, u16),
+    /// 是射擊或投擲。
+    pub shooting: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Outcome {
     /// 附近有敵人（播戰鬥音樂）。
@@ -165,7 +177,7 @@ pub struct Outcome {
     /// 這一輪被打昏的隊友。
     pub downed: Vec<usize>,
     /// 這一輪出手的：（NPC, 用的武器 shape）；沒中也算。
-    pub swings: Vec<(usize, Option<u16>)>,
+    pub swings: Vec<Swing>,
     /// 這一輪被打到中毒、睡著或麻痺的 NPC：（NPC, 物件旗標）。
     pub afflictions: Vec<(usize, u32)>,
     /// 爆炸性的攻擊：傷害由爆炸處理。
@@ -549,7 +561,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             n.path_goal = None;
             if n.swing == 0 {
                 n.swing = swing_ticks(dexterity);
-                out.swings.push((i, weapon_shape));
+                out.swings.push(Swing { npc: i, weapon: weapon_shape, to: tpos, shooting: false });
                 used = (weapon_shape, None);
                 if let Some(dealt) = strike(hit_bonus(field.hit_flags, [weapon_shape]), skill, defence, strength, points(weapon_shape), prot, roll) {
                     damage = dealt;
@@ -566,7 +578,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 let extra = ammo.and_then(|s| field.ammo_damage.get(&s)).map_or(0, |&w| i64::from(w));
                 let dealt = strike(hit_bonus(field.hit_flags, [Some(shot.weapon), ammo]), skill + ranged_bonus(uses, d), defence, strength, points(Some(shot.weapon)) + extra, prot, roll);
                 damage = dealt.unwrap_or(0);
-                out.swings.push((i, Some(shot.weapon)));
+                out.swings.push(Swing { npc: i, weapon: Some(shot.weapon), to: tpos, shooting: true });
                 out.bolts.push(Bolt { shooter: i, to: tpos, weapon: shot.weapon, ammo });
                 hit = dealt.map(|_| power_of(Some(shot.weapon)) | power_of(ammo));
                 used = (Some(shot.weapon), ammo);

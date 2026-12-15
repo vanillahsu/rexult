@@ -268,6 +268,8 @@ pub(crate) struct Loaded {
     looks: rexult_data::projectile::Looks,
     /// 各武器出手的音效。
     weapon_sfx: std::collections::HashMap<u16, u16>,
+    /// 武器出手時的動作種類（`WEAPONS.DAT`）。
+    swing_styles: std::collections::HashMap<u16, u8>,
     ammo_family: std::collections::HashMap<u16, u16>,
     ammo_damage: std::collections::HashMap<u16, u8>,
     damage_types: std::collections::HashMap<u16, u8>,
@@ -757,6 +759,7 @@ impl GameView {
             let hit_flags = rexult_data::monsters::read_hit_flags(game).unwrap_or_default();
             let immunity = Arc::new(rexult_data::monsters::read_armor_immunity(game).unwrap_or_default());
             let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
+            let swing_styles = rexult_data::monsters::read_swing_styles(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
             let shared_infos = Arc::new(infos.clone());
             let shared_weapons = Arc::new(weapons.clone());
@@ -783,6 +786,7 @@ impl GameView {
                 shots,
                 looks,
                 weapon_sfx,
+                swing_styles,
                 ammo_family,
                 ammo_damage,
                 damage_types,
@@ -1511,6 +1515,10 @@ impl GameView {
             return false;
         }
         let Ok(l) = &mut self.data else { return false };
+        // 走動打斷出手的動作。
+        if let Some(a) = l.map.npcs.first_mut() {
+            a.strike.clear();
+        }
         // Exult 的 `is_really_blocked` → `move_aside`：擋路的隊友先閃到旁邊（左鍵路徑、右鍵、方向鍵都適用）。
         if let Some(a) = l.map.npcs.first() {
             let (ax, ay, z) = (a.cur.0 as i32, a.cur.1 as i32, a.tz as i32);
@@ -1815,6 +1823,30 @@ impl GameView {
     }
 
     /// 出手的聲音：先用武器的，沒有才用這種怪物自己的。
+    /// 第 `npc` 號朝 `to` 出手：播舉武器、揮下的動作。
+    fn begin_strike(&mut self, npc: usize, weapon: Option<u16>, to: (u16, u16), shooting: bool) {
+        let Ok(l) = &mut self.data else { return };
+        let style = weapon.and_then(|w| l.swing_styles.get(&w)).copied().unwrap_or(2);
+        if let Some(n) = l.map.npcs.get_mut(npc).filter(|n| !n.scripted && !n.unused) {
+            n.begin_strike(to, rexult_data::monsters::swing_frames(style, shooting));
+        }
+    }
+
+    /// 播出手動作的下一格（跟著 script 計時器走）。
+    pub(super) fn strike_tick(&mut self, cx: &mut Context<Self>) {
+        let Ok(l) = &mut self.data else { return };
+        if l.map.npcs.iter().all(|n| n.strike.is_empty()) {
+            return;
+        }
+        let r = &l.renderer;
+        for n in l.map.npcs.iter_mut().filter(|n| !n.strike.is_empty()) {
+            n.step_strike(&|s, f| r.has_frame(s, f));
+        }
+        l.map.sync_npc_objects();
+        self.dirty = true;
+        cx.notify();
+    }
+
     fn swing_sound(&self, npc: usize, weapon: Option<u16>) -> Option<i64> {
         let l = self.data.as_ref().ok()?;
         let own = || l.map.npcs.get(npc).and_then(|n| l.monsters.get(&n.shape)).and_then(|m| m.sfx);
@@ -1857,6 +1889,12 @@ impl GameView {
         if let Some(num) = sound {
             self.music.swing(num);
         }
+        let (aim, shooting) = (t.cur, thrown.is_some() || spend.is_some());
+        let style = wielded.and_then(|w| l.swing_styles.get(&w)).copied().unwrap_or(2);
+        if let Some(me) = l.map.npcs.first_mut() {
+            me.begin_strike(aim, rexult_data::monsters::swing_frames(style, shooting));
+        }
+        let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         // 飛行物的畫面等這段借用結束再放出去。
         let mut flight = None;
         if d > 2 {
@@ -2014,8 +2052,11 @@ impl GameView {
             (*rng % n.max(1) as u64) as u32
         });
         // 同時只有一個音效，這一輪播第一個有聲音的出手。
-        if let Some(num) = out.swings.iter().find_map(|&(npc, weapon)| self.swing_sound(npc, weapon)) {
+        if let Some(num) = out.swings.iter().find_map(|s| self.swing_sound(s.npc, s.weapon)) {
             self.music.swing(num);
+        }
+        for s in &out.swings {
+            self.begin_strike(s.npc, s.weapon, s.to, s.shooting);
         }
         if out.engaged {
             if self.battle == 0 {
@@ -5182,7 +5223,9 @@ impl GameView {
                 if let Ok(l) = &mut self.data {
                     if let Some(a) = l.map.npcs.first_mut() {
                         let r = &l.renderer;
-                        a.stand(&|s, f| r.has_frame(s, f));
+                        if a.strike.is_empty() {
+                            a.stand(&|s, f| r.has_frame(s, f));
+                        }
                     }
                     for i in self.strode.drain(..) {
                         let Some(n) = l.map.npcs.get_mut(i) else { continue };

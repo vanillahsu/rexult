@@ -121,6 +121,8 @@ pub struct Npc {
     pub opponent: Option<usize>,
     /// 再過幾個戰鬥 tick 才能出手。
     pub swing: u8,
+    /// 出手動作還沒播的影格（相對面向的偏移，下一格在最後面）。
+    pub strike: Vec<u8>,
     /// 隨身物品（`npc.dat` 之後的 IREG 內容）。
     pub items: Vec<Item>,
     /// 剛照隊形走了一步：等聖者停下才站好，日程計時器不要中途打回站姿。
@@ -820,6 +822,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             monster: false,
             opponent: None,
             swing: 0,
+            strike: Vec::new(),
             attack_mode: 0,
             picked: None,
             invulnerable: false,
@@ -892,6 +895,33 @@ impl Npc {
         if has_frame(self.shape, f) {
             self.frame = f;
         }
+    }
+
+    /// 朝 `toward` 出手：轉向它，排好要播的影格。
+    pub fn begin_strike(&mut self, toward: (u16, u16), frames: &[u8]) {
+        let (dx, dy) = (i32::from(toward.0) - i32::from(self.cur.0), i32::from(toward.1) - i32::from(self.cur.1));
+        if dx != 0 || dy != 0 {
+            self.facing = match (dx.abs() >= dy.abs(), dx > 0, dy > 0) {
+                (true, true, _) => 48,
+                (true, false, _) => 32,
+                (false, _, true) => 16,
+                _ => 0,
+            };
+        }
+        self.strike = frames.iter().rev().copied().collect();
+    }
+
+    /// 播出手動作的下一格；沒有這個影格的外形就跳過。回傳是否還在播。
+    pub fn step_strike(&mut self, has_frame: &dyn Fn(u16, u8) -> bool) -> bool {
+        while let Some(f) = self.strike.pop() {
+            let frame = self.facing + f;
+            if has_frame(self.shape, frame) {
+                self.frame = frame;
+                self.phase = 0;
+                break;
+            }
+        }
+        !self.strike.is_empty()
     }
 
     /// 回到站姿（沿用最後面向）。
@@ -1369,7 +1399,7 @@ impl WorldMap {
             *occupied.entry(n.cur).or_default() += 1;
         }
         for n in &mut self.npcs {
-            if n.unused || n.shape == 0 || n.num == 0 || n.scripted {
+            if n.unused || n.shape == 0 || n.num == 0 || n.scripted || !n.strike.is_empty() {
                 continue;
             }
             // 閒逛的步伐只有趕路的一半（Exult `2 * std_delay`）。
@@ -2184,6 +2214,7 @@ impl WorldMap {
             monster: true,
             opponent: None,
             swing: 0,
+            strike: Vec::new(),
             attack_mode: 0,
             picked: None,
             invulnerable: false,
@@ -2425,6 +2456,27 @@ mod egg_tests {
 mod walk_frame_tests {
     use super::*;
     use crate::monsters::MonsterInfo;
+
+    #[test]
+    fn a_strike_turns_toward_the_target_and_ends_standing() {
+        let mut n = walker(1);
+        n.cur = (100, 100);
+        n.shape = 5;
+        n.begin_strike((90, 101), &[3, 5, 6, 0]);
+        assert_eq!(n.facing, 32, "目標在西邊");
+        let has = |_: u16, _: u8| true;
+        let mut seen = Vec::new();
+        while n.step_strike(&has) {
+            seen.push(n.frame);
+        }
+        seen.push(n.frame);
+        assert_eq!(seen, [35, 37, 38, 32]);
+        assert!(n.strike.is_empty());
+        // 沒有這個影格的外形直接跳過。
+        n.begin_strike((100, 90), &[3, 4]);
+        assert!(!n.step_strike(&|_, f| f == 4));
+        assert_eq!(n.frame, 4);
+    }
 
     fn walker(num: usize) -> Npc {
         let mut map = WorldMap::default();
