@@ -487,7 +487,8 @@ pub struct GameView {
     /// 最近一次繪製時畫面左上角的 tile 座標。
     view_origin: (i32, i32),
     /// 平滑捲動（Exult 的 lerp）：鏡頭這次移動的格數、開始時間與持續毫秒。
-    glide: Option<((i32, i32), Instant, u64)>,
+    glide: (f32, f32),
+    glide_at: Instant,
     /// 上次畫面中心的 tile，用來看鏡頭有沒有移動。
     last_cam: (i32, i32),
     /// 主角上一步的時間與兩步間隔（毫秒），平滑捲動照這個速度滑。
@@ -851,7 +852,8 @@ impl GameView {
             pre_bounds: Bounds::default(),
             img_bounds: Bounds::default(),
             view_origin: (0, 0),
-            glide: None,
+            glide: (0.0, 0.0),
+            glide_at: Instant::now(),
             last_cam: (0, 0),
             last_step: Instant::now(),
             step_gap: 100,
@@ -5183,11 +5185,8 @@ impl GameView {
             return;
         }
         let now = Instant::now();
-        if let Some((_, t, ms)) = self.glide {
-            // 滑動中每個計時週期重畫；滑完再畫一次定位。
-            if t.elapsed().as_millis() as u64 >= ms {
-                self.glide = None;
-            }
+        if self.glide != (0.0, 0.0) {
+            // 滑動中每個計時週期重畫，畫面才會一格格追上去。
             self.dirty = true;
             cx.notify();
         }
@@ -5395,19 +5394,22 @@ impl GameView {
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
         let cam = (i32::from(ax), i32::from(ay));
         let (dcx, dcy) = (rexult_data::map::delta(self.last_cam.0, cam.0), rexult_data::map::delta(self.last_cam.1, cam.1));
-        if self.camera.is_none() && (dcx, dcy) != (0, 0) && dcx.abs() <= 1 && dcy.abs() <= 1 {
-            self.glide = Some(((dcx, dcy), Instant::now(), self.step_gap));
-        } else if self.camera.is_some() || dcx.abs() > 1 || dcy.abs() > 1 {
-            self.glide = None;
+        // 還沒追上的位移以固定速度（一格 8 像素花一步的時間）縮小，新的一步再加上去；
+        // 這樣步伐不整齊或連按時也是平順地滑，不會每步重來。
+        let dt = self.glide_at.elapsed().as_secs_f32() * 1000.0;
+        self.glide_at = Instant::now();
+        let reach = 8.0 / self.step_gap.max(1) as f32 * dt;
+        let decay = |v: f32| v - v.signum() * v.abs().min(reach);
+        self.glide = (decay(self.glide.0), decay(self.glide.1));
+        if self.camera.is_none() && dcx.abs() <= 1 && dcy.abs() <= 1 {
+            self.glide = ((self.glide.0 + dcx as f32 * 8.0).clamp(-16.0, 16.0), (self.glide.1 + dcy as f32 * 8.0).clamp(-16.0, 16.0));
+        } else {
+            self.glide = (0.0, 0.0);
         }
         self.last_cam = cam;
-        // 平滑捲動：多畫一圈 tile，再依進度裁掉；主角自己留在畫面中央。
-        let slide = self.glide.map(|(d, t, ms)| {
-            let left = (1.0 - t.elapsed().as_secs_f32() * 1000.0 / ms as f32).clamp(0.0, 1.0);
-            ((d.0 as f32 * 8.0 * left).round() as i32, (d.1 as f32 * 8.0 * left).round() as i32)
-        });
-        let slide = slide.filter(|s| *s != (0, 0));
-        let pad = i32::from(slide.is_some());
+        // 平滑捲動：多畫幾圈 tile，再依位移裁掉；主角自己留在畫面中央。
+        let slide = Some((self.glide.0.round() as i32, self.glide.1.round() as i32)).filter(|s| *s != (0, 0));
+        let pad = slide.map_or(0, |s| (s.0.abs().max(s.1.abs()) + 7) / 8);
         let view = View {
             tx: ax as i32 - w / 2 - pad,
             ty: ay as i32 - h / 2 - pad,
@@ -5425,9 +5427,9 @@ impl GameView {
         let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
         l.renderer.slide.set(None);
         if let Some((sx, sy)) = slide {
-            // 視窗起點在 (8 - sx, 8 - sy)：場景往右移 sx 像素。
+            // 視窗起點在 (8 * pad - sx, 8 * pad - sy)：場景往右移 sx 像素。
             let (cw, ch) = ((w * 8) as usize, (h * 8) as usize);
-            let (x0, y0) = ((8 - sx) as usize, (8 - sy) as usize);
+            let (x0, y0) = ((8 * pad - sx) as usize, (8 * pad - sy) as usize);
             let stride = c.width as usize * 4;
             let mut out = Vec::with_capacity(cw * ch * 4);
             for row in 0..ch {
