@@ -160,11 +160,17 @@ impl GameView {
                 0 => combat::warded(&l.immunity, worn.iter().copied(), kind),
                 _ => combat::warded(&l.immunity, combat::gear_shapes(n, &l.ready).into_iter(), kind),
             };
+            let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
             if warded {
+                if !harmless {
+                    out.blocked.push((i, false));
+                }
                 continue;
             }
-            let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
             let lost = if harmless { 0 } else { combat::usecode_damage(strength, points, damage_type, armor, &mut roll) };
+            if !harmless && lost == 0 {
+                out.blocked.push((i, true));
+            }
             out.afflicted.extend(combat::on_hit(powers, 16, n, &mut roll).into_iter().map(|f| (i, f)));
             let info = n.monster.then(|| l.monsters.get(&n.shape)).flatten();
             if lost > 0 && combat::weak_to(info, kind) {
@@ -189,6 +195,9 @@ impl GameView {
     pub(super) fn aftermath(&mut self, struck: Struck, cause: &str, cx: &mut Context<Self>) {
         for &i in &struck.reached {
             self.weapon_hit(i, None, struck.weapon, cx);
+        }
+        for (i, absorbed) in struck.blocked {
+            self.blocked_now(i, absorbed);
         }
         for (i, lost, kind) in struck.hits {
             self.wounded(i, lost, kind);
@@ -218,6 +227,8 @@ pub(super) struct Struck {
     /// 用什麼打的、波及到誰。
     weapon: u16,
     reached: Vec<usize>,
+    /// 沒受傷的：（誰, 是不是護甲吃掉的）。
+    blocked: Vec<(usize, bool)>,
 }
 
 /// 半徑是爆炸圖寬度的一半（以格計）。

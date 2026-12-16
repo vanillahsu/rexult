@@ -310,6 +310,11 @@ pub enum Event {
     Beaten {
         npc: usize,
     },
+    /// usecode 打中了卻沒扣到血：`absorbed` 是護甲吃掉的，否則是防具免疫。
+    Blocked {
+        npc: usize,
+        absorbed: bool,
+    },
     /// `SPRITES.VGA` 特效：掛在 `on`（跟著走）或固定在 `at`。
     Sprite {
         sprite: crate::effects::Sprite,
@@ -1301,6 +1306,7 @@ impl Vm {
         let armor = self.facts.as_ref().map_or(0, |f| self.worn.get(&npc).map_or(0, |w| w.iter().filter_map(|&(_, s, _)| f.armor.get(&s)).map(|&a| a as i64).sum()));
         let immune = self.facts.as_ref().is_some_and(|f| self.worn.get(&npc).is_some_and(|w| crate::combat::warded(&f.immunity, w.iter().map(|&(_, s, _)| s), u8::try_from(kind).unwrap_or(0))));
         if immune {
+            self.events.push(Event::Blocked { npc, absorbed: false });
             return;
         }
         let mut seed = self.rng;
@@ -1311,6 +1317,9 @@ impl Vm {
             (seed % n.max(1) as u64) as u32
         });
         self.rng = seed;
+        if lost <= 0 {
+            self.events.push(Event::Blocked { npc, absorbed: true });
+        }
         self.lose_health(npc, lost);
     }
 
@@ -4072,6 +4081,9 @@ mod tests {
         assert_eq!(vm.find_near((10, 10, 0), 523, 5, true, false), vec![Value::Ptr(1)]);
         vm.damage(1, 0, 3, 0);
         assert!(vm.npcs[1].props[3] < 8);
+        // 傷害是 0 的回報給遊戲播格擋聲。
+        vm.damage(1, 0, 0, 0);
+        assert!(vm.events.iter().any(|e| matches!(e, Event::Blocked { npc: 1, absorbed: true })));
         // 怪物很多時，代號仍不能指到怪物。
         assert_eq!(vm.npc_of(&Value::Int(-1)), None);
         // 死掉之後搜尋不到。

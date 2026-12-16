@@ -495,6 +495,9 @@ impl GameView {
         let Some(victim) = l.map.npcs.get_mut(t) else { return };
         victim.lose_health(lost);
         let dying = t != 0 && victim.is_dying();
+        if lost == 0 {
+            self.blocked_now(t, true);
+        }
         self.wounded(t, lost, 0);
         self.weapon_hit(t, Some(attacker), weapon, cx);
         if dying {
@@ -508,6 +511,12 @@ impl GameView {
         let mut batch: Batch = Vec::new();
         for e in events {
             let (target, start) = match e {
+                Event::Blocked { npc, absorbed } => {
+                    if let Some(i) = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == npc)) {
+                        self.blocked_now(i, absorbed);
+                    }
+                    continue;
+                }
                 Event::Beaten { npc } => {
                     if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.iter_mut().find(|n| n.num == npc)) {
                         n.beaten = true;

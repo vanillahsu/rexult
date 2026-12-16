@@ -870,6 +870,7 @@ impl TalkView {
                 | Event::Summon { .. }
                 | Event::Kill { .. }
                 | Event::Beaten { .. }
+                | Event::Blocked { .. }
                 | Event::NpcFrame { .. }
                 | Event::Resurrect { .. }
                 | Event::MoveParty { .. }

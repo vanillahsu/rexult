@@ -81,7 +81,7 @@ impl GameView {
                 _ if n.monster => n.props[6],
                 _ => combat::armor_of(&l.armor, combat::gear_shapes(n, &l.ready).into_iter()),
             };
-            let lost = trap::strike(n, points, armor, &mut roll);
+            let Some(lost) = trap::strike(n, points, armor, &mut roll) else { return false };
             wounds.push((i, lost, l.damage_types.get(&m.weapon).copied().unwrap_or(0)));
             if i == 0 && lost > 0 {
                 self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {lost} 點傷害（剩 {}）", n.props[3]).into() };
@@ -93,6 +93,9 @@ impl GameView {
         self.missiles = missiles;
         // 埋葬之前先喊（死掉的人就叫不出聲了）。
         for (i, lost, kind) in wounds {
+            if lost == 0 {
+                self.blocked_now(i, true);
+            }
             self.wounded(i, lost, kind);
         }
         for n in dead {

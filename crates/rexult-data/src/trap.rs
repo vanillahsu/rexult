@@ -112,14 +112,15 @@ impl Missile {
     }
 }
 
-/// 打中了扣血，回傳傷害。陷阱的命中率很高（Exult 攻擊值 60）：只有 1/30 會失手。
-pub fn strike(npc: &mut Npc, points: i64, armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> i64 {
+/// 打中了扣血，回傳傷害（0 是被護甲擋掉）；沒打中或不傷人的回傳 `None`。
+/// 陷阱的命中率很高（Exult 攻擊值 60）：只有 1/30 會失手。
+pub fn strike(npc: &mut Npc, points: i64, armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Option<i64> {
     if points <= 0 || roll(30) == 0 {
-        return 0;
+        return None;
     }
     let lost = usecode_damage(0, points, 0, armor, roll);
     npc.lose_health(lost);
-    lost
+    Some(lost)
 }
 
 #[cfg(test)]
