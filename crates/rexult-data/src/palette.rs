@@ -43,6 +43,12 @@ impl Palette {
     pub fn rgb(&self, index: u8) -> [u8; 3] {
         self.0[index as usize]
     }
+
+    /// 最接近 `want` 的固定色（0xe0 以後會輪轉，不挑）。
+    pub fn nearest(&self, want: [u8; 3]) -> u8 {
+        let far = |c: &[u8; 3]| c.iter().zip(want).map(|(&a, b)| (i32::from(a) - i32::from(b)).pow(2)).sum::<i32>();
+        (0u8..0xe0).min_by_key(|&i| far(&self.0[usize::from(i)])).unwrap_or(0)
+    }
 }
 
 #[cfg(test)]

@@ -227,6 +227,7 @@ mod flights;
 mod front;
 mod guards;
 mod hunger;
+mod hurt;
 mod keys;
 mod monsters;
 mod picture;
@@ -248,6 +249,7 @@ mod walks;
 pub(crate) struct Loaded {
     pub(crate) map: WorldMap,
     pub(crate) renderer: MapRenderer,
+    red: Option<Palette>,
     pub(crate) col: Arc<Collision>,
     pub(crate) infos: ShapeInfos,
     /// 給 usecode VM 查地圖用。
@@ -562,6 +564,7 @@ pub struct GameView {
     /// 戰鬥音樂：0 = 無；>0 = 戰鬥中，數字是離開戰鬥還要等幾個 tick。
     battle: u8,
     gore: barks::Gore,
+    hurt: hurt::Hurt,
     /// 游標正在閃的影格與到什麼時候。
     flash: Option<(usize, std::time::Instant)>,
     /// 開著的容器視窗的擺放區：（視窗, 熱點 x, y, 區域）。
@@ -733,6 +736,8 @@ impl GameView {
             let pal = Palette::from_flex(&Flex::open(game.file("PALETTES.FLX").map_err(e)?).map_err(e)?, 0).map_err(e)?;
             let shapes = Flex::open(game.file("SHAPES.VGA").map_err(e)?).map_err(e)?;
             let col = Arc::new(Collision::build(&map, &infos));
+            // 第 8 個調色盤是受傷時閃的紅色（Exult `PALETTE_RED`）；讀不到就不閃。
+            let red = game.file("PALETTES.FLX").ok().and_then(|p| Flex::open(p).ok()).and_then(|f| Palette::from_flex(&f, 8).ok());
             let mut renderer = MapRenderer::new(&shapes, infos.clone(), pal);
             if let Ok(t) = game.file("XFORM.TBL").map_err(e).and_then(|p| Flex::open(p).map_err(e)) {
                 renderer.set_xforms(&t);
@@ -800,6 +805,7 @@ impl GameView {
             Ok(Loaded {
                 map,
                 renderer,
+                red,
                 col,
                 infos,
                 shared_infos,
@@ -921,6 +927,7 @@ impl GameView {
             show_help: true,
             battle: 0,
             gore: Default::default(),
+            hurt: Default::default(),
             flash: None,
             areas: Vec::new(),
             music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir), game.kind),
@@ -5134,6 +5141,7 @@ impl GameView {
         self.slime_hp.clear();
         self.seared.clear();
         self.forget_gore();
+        self.hurt = Default::default();
         self.errands = Default::default();
         self.trod.clear();
         self.strode.clear();
@@ -5578,6 +5586,7 @@ impl GameView {
         if self.camera.is_some_and(|c| c.2 != avatar) {
             self.camera = None;
         }
+        let outlined = self.outlined_tiles();
         let Ok(l) = &self.data else { return };
         // 鏡頭被移開時看那邊。跟著某人時，屋頂與地城依那個人判斷（Exult 用 camera actor）。
         let watched = self.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n));
@@ -5618,8 +5627,18 @@ impl GameView {
         self.lift_cutoff = view.lift_cutoff;
         let me = l.map.npcs.first().map(|a| a.display_pos());
         l.renderer.slide.set(slide.zip(me).map(|(s, m)| (m.0, m.1, -s.0, -s.1)));
+        l.renderer.outlined.replace(outlined);
+        // 閃紅的那一格整個換調色盤，日夜和天氣的色調也蓋掉（Exult）。
+        let red = l.red.as_ref().filter(|_| self.hurt.screen()).cloned();
+        let flashing = red.is_some();
+        if flashing {
+            self.hurt.drawn();
+        }
+        l.renderer.instead.replace(red);
         let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
         l.renderer.slide.set(None);
+        l.renderer.instead.replace(None);
+        l.renderer.outlined.borrow_mut().clear();
         if let Some((sx, sy)) = slide {
             // 視窗起點在 (8 * pad - sx, 8 * pad - sy)：場景往右移 sx 像素。
             let (cw, ch) = ((w * 8) as usize, (h * 8) as usize);
@@ -5646,7 +5665,7 @@ impl GameView {
         } else {
             night
         };
-        if night > 0.0 {
+        if night > 0.0 && !flashing {
             let (kr, kg, kb) = (1.0 - 0.5 * night, 1.0 - 0.45 * night, 1.0 - 0.2 * night);
             for px in c.rgba.as_chunks_mut::<4>().0 {
                 px[0] = (px[0] as f32 * kr) as u8;
@@ -5655,14 +5674,14 @@ impl GameView {
             }
         }
         // 魔法風暴：偏紫的閃爍（室內也看得到）。
-        if self.weather.0 == 3 {
+        if self.weather.0 == 3 && !flashing {
             for px in c.rgba.as_chunks_mut::<4>().0 {
                 px[0] = px[0].saturating_add(25);
                 px[2] = px[2].saturating_add(40);
             }
         }
         // 陰天／多雲：整體變暗；霧：往灰白混合。Exult 只在清晨和白天換這兩種調色盤，室內外都一樣。
-        if !dungeon && (5 * 60..20 * 60).contains(&self.clock) && matches!(self.weather.0, 4..=6) {
+        if !flashing && !dungeon && (5 * 60..20 * 60).contains(&self.clock) && matches!(self.weather.0, 4..=6) {
             let (k, fog) = match self.weather.0 {
                 4 => (0.9, 0.35),
                 5 => (0.9, 0.0),

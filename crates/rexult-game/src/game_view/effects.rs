@@ -60,7 +60,7 @@ impl GameView {
     }
 
     pub(super) fn effect_tick(&mut self, cx: &mut Context<Self>) {
-        if self.effects.is_empty() && self.lightning == 0 && self.quake == 0 {
+        if self.effects.is_empty() && self.lightning == 0 && self.quake == 0 && self.hurt.idle() {
             return;
         }
         let Ok(l) = &self.data else { return };
@@ -70,6 +70,7 @@ impl GameView {
         });
         self.lightning = self.lightning.saturating_sub(1);
         self.quake = self.quake.saturating_sub(1);
+        self.hurt.tick();
         self.dirty = true;
         cx.notify();
     }

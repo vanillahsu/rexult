@@ -2933,3 +2933,17 @@ fn weapon_usecode_places_its_effects_on_the_victim() -> Result<(), Box<dyn std::
     assert_eq!(made, vec![at, at]);
     Ok(())
 }
+
+/// 受傷閃紅用的第 8 個調色盤，兩款遊戲都偏紅。
+#[test]
+fn the_hurt_palette_is_red() -> Result<(), Box<dyn std::error::Error>> {
+    use rexult_data::flex::Flex;
+    use rexult_data::palette::Palette;
+    for dir in ["blackgate", "serpentisle"] {
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{dir}"), None) else { return Ok(()) };
+        let pal = Palette::from_flex(&Flex::open(g.file("PALETTES.FLX")?)?, 8)?;
+        let sum = |k: usize| pal.0.iter().map(|c| u32::from(c[k])).sum::<u32>();
+        assert!(sum(0) > 2 * sum(1) && sum(0) > 2 * sum(2), "{dir}: {} {} {}", sum(0), sum(1), sum(2));
+    }
+    Ok(())
+}

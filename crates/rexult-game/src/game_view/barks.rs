@@ -133,10 +133,19 @@ impl GameView {
         }
         let Ok(l) = &self.data else { return };
         let Some(n) = l.map.npcs.get(npc).filter(|n| !n.unused) else { return };
+        // 無敵的人不受傷（Exult 在這之前就返回）。
+        if n.invulnerable {
+            return;
+        }
         let (half, health) = (n.props[0] / 2, n.props[3]);
         let bloodless = l.monsters.get(&n.shape).is_some_and(|m| m.cant_bleed);
         if health + lost >= half && health < half && self.rand(2) == 0 {
             self.cry(npc, Cry::Ouch);
+        }
+        self.flash_hurt(npc, lost, kind);
+        let Ok(l) = &self.data else { return };
+        if l.map.npcs.get(npc).is_none() {
+            return;
         }
         if kind == 0 && !bloodless && i64::from(self.rand(10)) < lost {
             // 1 到 3 分鐘。

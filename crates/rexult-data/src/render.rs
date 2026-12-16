@@ -24,6 +24,10 @@ pub struct MapRenderer {
     live: std::cell::Cell<bool>,
     /// 平滑捲動時主角不跟著畫面移動：`(tx, ty, dx, dy)` 是主角所在的格子與多畫的像素位移。
     pub slide: std::cell::Cell<Option<(u16, u16, i32, i32)>>,
+    /// 剛挨打、要描紅邊的人所在的格子。
+    pub outlined: std::cell::RefCell<Vec<(u16, u16)>>,
+    /// 這一格改用的整套調色盤（受傷閃紅）。
+    pub instead: std::cell::RefCell<Option<Palette>>,
 }
 
 /// 輪轉的調色盤區段（Exult `rotatecolours`）：水、岩漿、火光、魔法。
@@ -205,7 +209,19 @@ impl MapRenderer {
                 v
             })
             .collect();
-        Self { shapes, infos, palette, xforms: Vec::new(), sprites: Vec::new(), counts, phase: 0, live: Default::default(), slide: Default::default() }
+        Self {
+            shapes,
+            infos,
+            palette,
+            xforms: Vec::new(),
+            sprites: Vec::new(),
+            counts,
+            phase: 0,
+            live: Default::default(),
+            slide: Default::default(),
+            outlined: Default::default(),
+            instead: Default::default(),
+        }
     }
 
     /// 載入半透明混色表（`XFORM.TBL`：每筆 256 bytes，把底下的顏色索引換成混色後的索引）。
@@ -481,6 +497,9 @@ impl MapRenderer {
                         if let Some((_, _, dx, dy)) = self.slide.get().filter(|s| o.kind == ObjKind::Npc && (s.0, s.1) == (o.tx, o.ty)) {
                             at = (at.0 + dx, at.1 + dy);
                         }
+                        let hit = o.kind == ObjKind::Npc && self.outlined.borrow().contains(&(o.tx, o.ty));
+                        let edged = hit.then(|| outline(f, self.palette.nearest(HIT_RED)));
+                        let f = edged.as_ref().unwrap_or(f);
                         if o.kind == ObjKind::Npc && o.quality == 1 {
                             // 隱形的隊員：隔一點畫一點。
                             let pixels = f.pixels.iter().enumerate().map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) { p } else { TRANSPARENT }).collect();
@@ -508,10 +527,12 @@ impl MapRenderer {
             }
         }
         let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
+        let instead = self.instead.borrow();
+        let palette = instead.as_ref().unwrap_or(&self.palette);
         for (px, &p) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(&under) {
             if p != TRANSPARENT {
                 moving |= (0xe0..=0xfe).contains(&p);
-                let [r, g, b] = self.palette.rgb(cycled(p as u8, self.phase / 2));
+                let [r, g, b] = palette.rgb(cycled(p as u8, self.phase / 2));
                 *px = [r, g, b, 255];
             }
         }
@@ -550,6 +571,32 @@ impl MapRenderer {
     }
 }
 
+/// Exult 的 `HIT_PIXEL`：6 位元 (63, 4, 4)。
+const HIT_RED: [u8; 3] = [255, 16, 16];
+
+/// Exult `paint_rle_outline`：每一段的兩端，以及最上、最下一列，改成 `color`。
+fn outline(f: &Frame, color: u8) -> Frame {
+    let w = f.width as usize;
+    let mut out = f.clone();
+    if w == 0 || f.pixels.len() != w * f.height as usize {
+        return out;
+    }
+    let solid = |y: usize| f.pixels[y * w..(y + 1) * w].iter().any(|&p| p != TRANSPARENT);
+    let rows = f.height as usize;
+    let (first, last) = ((0..rows).find(|&y| solid(y)), (0..rows).rev().find(|&y| solid(y)));
+    for (i, p) in out.pixels.iter_mut().enumerate() {
+        if *p == TRANSPARENT {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let open = |at: usize| f.pixels[at] == TRANSPARENT;
+        if Some(y) == first || Some(y) == last || x == 0 || x + 1 == w || open(i - 1) || open(i + 1) {
+            *p = color.into();
+        }
+    }
+    out
+}
+
 /// 沿 NW–SE 對角線反射影格（x、y 互換，錨點也互換）。
 fn transpose(f: &Frame) -> Frame {
     let (w, h) = (f.width as usize, f.height as usize);
@@ -567,6 +614,19 @@ fn transpose(f: &Frame) -> Frame {
 #[cfg(test)]
 mod order_tests {
     use super::*;
+
+    #[test]
+    fn outlines_recolor_the_ends_of_every_run() {
+        let t = TRANSPARENT;
+        let mut pixels = vec![5; 5 * 4];
+        pixels[5 + 4] = t;
+        let f = Frame { width: 5, height: 4, xleft: 0, yabove: 0, pixels, flat: false };
+        let o = outline(&f, 9).pixels;
+        assert_eq!(o[..5], [9; 5]);
+        assert_eq!(o[5..10], [9, 5, 5, 9, t]);
+        assert_eq!(o[10..15], [9, 5, 5, 5, 9]);
+        assert_eq!(o[15..], [9; 5]);
+    }
 
     fn placed(kind: ObjKind, (x0, x1, y0, y1, z1): (i32, i32, i32, i32, i32)) -> Placed {
         let obj = FixedObject { kind, tx: x1 as u16, ty: y1 as u16, tz: 0, shape: 1, frame: 0, quality: 0, temporary: false };
