@@ -4658,6 +4658,8 @@ impl GameView {
             };
         // 取出來源。
         let mut dest = dest;
+        // 放下後要回頭找黑劍。
+        let mut bounce = false;
         // 放下或拿起的地面位置。
         let mut touched = Vec::new();
         match &d.src {
@@ -4677,7 +4679,12 @@ impl GameView {
             DragSrc::Item(from, n) => {
                 // 脫下的 usecode 可能挪動背包或開對話：那就放棄這次拖放，免得按舊索引拿錯東西。
                 let held = self.list(from).get(*n).map(|i| i.shape);
-                self.unready_before(from, *n, cx);
+                // 黑劍離手的事件要在放下之後才發，它看到自己不在聖者身上會飛回來。
+                if self.is_si && d.shape == readied::BLACK_SWORD && self.forget_readied(from, *n) {
+                    bounce = true;
+                } else {
+                    self.unready_before(from, *n, cx);
+                }
                 if self.session.is_some() || self.talking || self.list(from).get(*n).map(|i| i.shape) != held {
                     return;
                 }
@@ -4707,6 +4714,8 @@ impl GameView {
                 self.dirty = true;
             }
         }
+        // 放回聖者身上的不用握回手裡。
+        let to_me = dest.as_ref() == Some(&inv_top);
         // 放到目標。
         match dest {
             Some(to) => {
@@ -4738,6 +4747,11 @@ impl GameView {
                 if over == Some(Win::Actor) && is_inv && equippable && !self.worn.iter().any(|w| w.1 == d.shape) {
                     self.toggle_equip(at, cx);
                 }
+                if bounce {
+                    let mut path = to.path.clone();
+                    path.push(at);
+                    self.use_item_event(to.root, path, readied::UNREADIED, cx);
+                }
             }
             None => {
                 let Some(Spot { at: (tx, ty, tz), merge }) = ground else { return };
@@ -4768,6 +4782,13 @@ impl GameView {
         }
         for at in touched {
             self.eggs_under(at, cx);
+        }
+        if let Some(Spot { at, .. }) = ground.filter(|_| bounce) {
+            let call = scripts::Call { function: readied::BLACK_SWORD, at, shape: readied::BLACK_SWORD, frame: d.frame, event: readied::UNREADIED, npc: None };
+            self.run_call(call, cx);
+        }
+        if bounce && !to_me {
+            self.take_back_sword(cx);
         }
         cx.notify();
     }

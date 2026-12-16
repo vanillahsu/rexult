@@ -9,6 +9,8 @@ use super::{ContRef, GameView, Root};
 
 const READIED: i64 = 5;
 pub(super) const UNREADIED: i64 = 6;
+/// 蛇島的黑劍：不在聖者身上時它的 usecode 會把自己送回來。
+pub(super) const BLACK_SWORD: u16 = 806;
 
 impl GameView {
     fn has_readied_event(&self, shape: u16) -> bool {
@@ -99,5 +101,19 @@ impl GameView {
         let Some(n) = self.list(&ContRef::top(root)).iter().position(|i| i.shape == shape) else { return false };
         self.use_item_event(root, vec![n], event, cx);
         true
+    }
+
+    /// 黑劍飛回來以後：手空著就握回去（Exult `Actor::add` 先找能穿的位置）。
+    pub(super) fn take_back_sword(&mut self, cx: &mut Context<Self>) {
+        let Some(n) = self.inventory.iter().position(|i| i.shape == BLACK_SWORD) else { return };
+        if self.worn.iter().any(|w| w.1 == BLACK_SWORD) {
+            return;
+        }
+        use rexult_data::monsters::slot::{clashes, NONE};
+        let Ok(l) = &self.data else { return };
+        let slot = l.ready.get(&BLACK_SWORD).copied().unwrap_or(NONE);
+        if slot != NONE && !self.worn.iter().any(|w| clashes(slot, w.0)) {
+            self.toggle_equip(n, cx);
+        }
     }
 }
