@@ -467,6 +467,7 @@ fn run() -> R<()> {
                         | Event::Summon { .. }
                         | Event::Kill { .. }
                         | Event::Beaten { .. }
+                        | Event::NpcFrame { .. }
                         | Event::Resurrect { .. }
                         | Event::MoveParty { .. }
                         | Event::MoveNpc { .. }

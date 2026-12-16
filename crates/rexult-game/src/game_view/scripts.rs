@@ -545,6 +545,19 @@ impl GameView {
                     }
                     continue;
                 }
+                Event::NpcFrame { npc, frame, rotated } => {
+                    if let Ok(l) = &mut self.data {
+                        let r = &l.renderer;
+                        if let Some(n) = l.map.npcs.get_mut(npc) {
+                            let to = if rotated { frame } else { n.frame & 32 | frame & 31 };
+                            if r.has_frame(n.shape, to) {
+                                (n.frame, n.facing, n.draw) = (to, to & 48, None);
+                                self.dirty = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Event::Remove { npc } => {
                     if let Ok(l) = &mut self.data {
                         l.map.remove_npc(npc, npc >= l.base_npcs);

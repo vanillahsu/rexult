@@ -353,6 +353,22 @@ impl TalkView {
         }
     }
 
+    pub fn set_frames(&mut self, frames: &[u8]) {
+        if let Ok(vm) = &mut self.vm {
+            for (info, &frame) in vm.npcs.iter_mut().zip(frames) {
+                info.frame = frame.into();
+            }
+        }
+    }
+
+    pub fn set_oppressor(&mut self, npc: usize, by: usize) {
+        if let Ok(vm) = &mut self.vm {
+            if let Some(info) = vm.npcs.get_mut(npc) {
+                info.oppressor = by as i64;
+            }
+        }
+    }
+
     pub fn set_props(&mut self, props: &[(usize, [i64; 10])]) {
         if let Ok(vm) = &mut self.vm {
             for &(n, p) in props {
@@ -854,6 +870,7 @@ impl TalkView {
                 | Event::Summon { .. }
                 | Event::Kill { .. }
                 | Event::Beaten { .. }
+                | Event::NpcFrame { .. }
                 | Event::Resurrect { .. }
                 | Event::MoveParty { .. }
                 | Event::MoveNpc { .. }

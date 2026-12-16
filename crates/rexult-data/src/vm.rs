@@ -334,6 +334,13 @@ pub enum Event {
         run: (u16, ScriptTarget, i64),
     },
     /// NPC 從世界上拿掉（`remove_npc`）。
+    /// `set_item_frame`／`set_item_frame_rot` 用在角色身上（擺姿勢）。
+    NpcFrame {
+        npc: usize,
+        frame: u8,
+        /// 影格含轉向位元（`_rot`）；否則保留角色原本的。
+        rotated: bool,
+    },
     Remove {
         npc: usize,
     },
@@ -667,6 +674,8 @@ pub struct NpcInfo {
     pub temperature: i64,
     pub name: String,
     pub shape: i64,
+    /// 目前的影格（含朝向位元）。
+    pub frame: i64,
     pub flags: u64,
     /// 依 Exult `Actor::Item_properties` 順序：力量、敏捷、智力、生命、戰鬥、法力、魔力、訓練、經驗、食物。
     pub props: [i64; 10],
@@ -1191,6 +1200,13 @@ impl Vm {
             Ok(n) => self.npcs.get_mut(n).map(|n| &mut n.items),
             Err(o) => Some(self.cont.entry(o).or_default()),
         }
+    }
+
+    /// 角色擺姿勢：虛擬機裡先改（同一次執行讀得到），再交給遊戲端。
+    fn pose(&mut self, npc: usize, frame: u8, rotated: bool) {
+        let Some(n) = self.npcs.get_mut(npc) else { return };
+        n.frame = if rotated { frame.into() } else { n.frame & 32 | i64::from(frame & 31) };
+        self.events.push(Event::NpcFrame { npc, frame, rotated });
     }
 
     /// 暫存物件對應的清單項目。
@@ -2786,7 +2802,10 @@ impl Vm {
                 Some(i) => Value::Int(self.objs[i].shape as i64),
                 None => Value::Int(self.npc_of(&p(0)).map_or(0, |n| self.npcs[n].shape)),
             },
-            "get_item_frame" => Value::Int(self.obj_of(&p(0)).map_or(0, |i| self.objs[i].frame as i64)),
+            "get_item_frame" => Value::Int(match self.npc_of(&p(0)) {
+                Some(n) => self.npcs[n].frame & 31,
+                None => self.obj_of(&p(0)).map_or(0, |i| self.objs[i].frame as i64),
+            }),
             "get_item_quality" => Value::Int(self.obj_of(&p(0)).map_or(0, |i| self.objs[i].quality as i64)),
             "get_item_quantity" => Value::Int(self.obj_of(&p(0)).map_or(0, |i| match self.entry_of(i).copied() {
                 Some(e) if e.0 == crate::state::KEY_SHAPE => 1,
@@ -2809,12 +2828,16 @@ impl Vm {
                 // 剛建出、遊戲端還沒生出來的怪物：改它出生時的影格。
                 if let Some(n) = self.npc_of(&p(0)) {
                     let to = p(1).int().clamp(0, 255) as u8;
+                    let mut unborn = false;
                     for e in &mut self.events {
                         if let Event::Spawn { npc, frame, .. } = e {
                             if *npc == n {
-                                *frame = to;
+                                (*frame, unborn) = (to, true);
                             }
                         }
+                    }
+                    if !unborn {
+                        self.pose(n, to, false);
                     }
                 }
                 if let Some(i) = self.obj_of(&p(0)) {
@@ -3086,6 +3109,9 @@ impl Vm {
             }
             // 影格含旋轉位元（32）。
             "set_item_frame_rot" => {
+                if let Some(n) = self.npc_of(&p(0)) {
+                    self.pose(n, p(1).int().clamp(0, 255) as u8, true);
+                }
                 if let Some(i) = self.obj_of(&p(0)) {
                     let frame = p(1).int().clamp(0, 255) as u8;
                     self.objs[i].frame = frame;
@@ -3095,7 +3121,10 @@ impl Vm {
                 }
                 Value::Undef
             }
-            "get_item_frame_rot" => Value::Int(self.obj_of(&p(0)).map_or(0, |i| self.objs[i].frame as i64)),
+            "get_item_frame_rot" => Value::Int(match self.npc_of(&p(0)) {
+                Some(n) => self.npcs[n].frame,
+                None => self.obj_of(&p(0)).map_or(0, |i| self.objs[i].frame as i64),
+            }),
             "set_lift" => {
                 let lift = p(1).int();
                 if let (Some(i), true) = (self.obj_of(&p(0)), (0..20).contains(&lift)) {

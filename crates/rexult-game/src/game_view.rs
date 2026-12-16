@@ -3821,6 +3821,9 @@ impl GameView {
     fn push_props(&mut self, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
         let props: Vec<(usize, [i64; 10])> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.props)).collect();
+        let frames: Vec<u8> = l.map.npcs.iter().map(|n| n.frame).collect();
+        self.talk.update(cx, |t, _| t.set_frames(&frames));
+        let Ok(l) = &self.data else { return };
         let combat = self.combat;
         let now: Vec<(usize, u8, u8)> = l
             .map
