@@ -64,6 +64,7 @@ impl GameView {
         let worn = self.worn_shapes();
         let mut missiles = std::mem::take(&mut self.missiles);
         let mut dead = Vec::new();
+        let mut wounds = Vec::new();
         let rng = &mut self.rng;
         let mut roll = |n: u32| next(rng, n);
         let Ok(l) = &mut self.data else { return };
@@ -81,6 +82,7 @@ impl GameView {
                 _ => combat::armor_of(&l.armor, combat::gear_shapes(n, &l.ready).into_iter()),
             };
             let lost = trap::strike(n, points, armor, &mut roll);
+            wounds.push((i, lost, l.damage_types.get(&m.weapon).copied().unwrap_or(0)));
             if i == 0 && lost > 0 {
                 self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {lost} 點傷害（剩 {}）", n.props[3]).into() };
             } else if i != 0 && lost > 0 && n.is_dying() {
@@ -89,6 +91,10 @@ impl GameView {
             false
         });
         self.missiles = missiles;
+        // 埋葬之前先喊（死掉的人就叫不出聲了）。
+        for (i, lost, kind) in wounds {
+            self.wounded(i, lost, kind);
+        }
         for n in dead {
             self.bury(n, cx);
         }
@@ -107,6 +113,7 @@ impl GameView {
         let Some(at) = l.map.npcs.first().map(|a| a.cur) else { return };
         let mut standing = std::collections::HashSet::new();
         let mut dead = Vec::new();
+        let mut wounds = Vec::new();
         let mut afflicted = Vec::new();
         for i in 0..l.map.npcs.len() {
             let Some(n) = l.map.npcs.get(i) else { continue };
@@ -129,6 +136,8 @@ impl GameView {
             let lost = field::damage(kind, n.props[2], &mut roll);
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             n.lose_health(lost);
+            // Exult `egg.cc`：火傷不流血，鐵蒺藜是一般傷害。
+            wounds.push((i, lost, u8::from(kind == field::Field::Fire)));
             if kind == field::Field::Fire && lost > 0 && combat::weak_to(n.monster.then(|| l.monsters.get(&n.shape)).flatten(), 1) {
                 self.seared.insert(i);
             }
@@ -145,6 +154,9 @@ impl GameView {
             }
         }
         self.scorched = standing;
+        for (i, lost, kind) in wounds {
+            self.wounded(i, lost, kind);
+        }
         for (i, kind) in afflicted {
             let flag = if kind == field::Field::Poison { status::POISONED } else { status::ASLEEP };
             if self.afflict(i, flag, cx) {

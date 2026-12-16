@@ -100,6 +100,7 @@ impl GameView {
             let a = self.ailments.entry(num).or_default();
             a.down |= asleep || paralyzed;
             let (mut woke, mut cured, mut died) = (false, false, false);
+            let mut bitten = 0;
             if asleep {
                 if a.sleep_left == 0 {
                     a.sleep_left = sleep;
@@ -125,6 +126,7 @@ impl GameView {
                     if a.poison_wait == 0 && !cured {
                         a.poison_wait = next_hurt;
                         n.lose_health(bite);
+                        bitten = bite;
                         died = i != 0 && n.is_dying();
                         if i == 0 && bite > 0 {
                             self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("毒性發作（剩 {}）", n.props[3]).into() };
@@ -187,6 +189,8 @@ impl GameView {
                 }
                 self.talk.update(cx, |t, _| t.clear_npc_flag(num, POISONED));
             }
+            // Exult `poison_damage`（3）：會喊痛，不流血。
+            self.wounded(i, bitten, 3);
             if died {
                 self.bury(i, cx);
             }
