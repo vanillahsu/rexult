@@ -37,6 +37,23 @@ pub(super) struct Gore {
     slain: bool,
 }
 
+/// 打鬥中要換上的曲子。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Song {
+    Danger,
+    Attacked,
+}
+
+/// Exult：隊伍不在戰鬥模式時，附近有敵人只放危險曲（`Combat_schedule::danger_music`）；
+/// 進了戰鬥模式（`start_battle`）或隊伍挨打了才換交戰曲。`None` = 照舊。
+fn fight_song(starting: bool, danger: bool, fighting: bool, hit: bool) -> Option<Song> {
+    match (fighting || hit, starting) {
+        (true, _) if starting || danger => Some(Song::Attacked),
+        (false, true) => Some(Song::Danger),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Cry {
     Ouch,
@@ -47,8 +64,15 @@ pub(super) enum Cry {
 impl GameView {
     /// 戰鬥曲目：參數是黑門的編號（Exult `bgconvsong`：蛇島少 9）。
     pub(super) fn combat_song(&mut self, track: i64, repeat: bool) {
-        let track = if self.is_si { track - 9 } else { track };
-        self.music.play(track, repeat);
+        self.music.play(self.combat_track(track), repeat);
+    }
+
+    fn combat_track(&self, track: i64) -> i64 {
+        if self.is_si {
+            track - 9
+        } else {
+            track
+        }
     }
 
     fn goblin(&self, npc: usize) -> bool {
@@ -165,13 +189,24 @@ impl GameView {
         Some(if self.is_si { si } else { bg })
     }
 
-    /// 一輪打鬥的音樂：剛開打換戰鬥曲；打完了放勝利曲，敵人跑掉（沒人死）放餘悸曲。
-    pub(super) fn battle_music(&mut self, engaged: bool, cx: &mut Context<Self>) {
+    /// 一輪打鬥的音樂：敵人逼近或開打時換曲；打完了放勝利曲，敵人跑掉（沒人死）放餘悸曲。
+    /// `hit`：這一輪隊伍有人挨打。
+    pub(super) fn battle_music(&mut self, engaged: bool, hit: bool, cx: &mut Context<Self>) {
         if engaged {
-            if self.battle == 0 {
-                let t = if self.rand(2) == 0 { 11 } else { 12 };
-                self.combat_song(t, true);
+            let starting = self.battle == 0;
+            if starting {
                 (self.gore.length, self.gore.slain) = (0, false);
+            }
+            // 看實際在放的曲子：中途被音樂蛋或劇情換掉的就不管它（Exult 同樣如此）。
+            let danger = self.music.current.is_some_and(|t| i64::try_from(t) == Ok(self.combat_track(10)));
+            if let Some(song) = fight_song(starting, danger, self.combat, hit) {
+                // 開打時兩首交戰曲隨機挑；危險曲中途挨打固定換第一首。
+                let track = match song {
+                    Song::Danger => 10,
+                    Song::Attacked if starting && self.rand(2) != 0 => 12,
+                    Song::Attacked => 11,
+                };
+                self.combat_song(track, true);
             }
             self.battle = 24;
         } else if self.battle > 0 {
@@ -225,5 +260,22 @@ impl GameView {
 
     pub(super) fn forget_gore(&mut self) {
         self.gore = Gore::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn danger_music_until_the_party_fights_or_is_hit() {
+        assert_eq!(fight_song(true, false, false, false), Some(Song::Danger));
+        assert_eq!(fight_song(true, false, true, false), Some(Song::Attacked));
+        assert_eq!(fight_song(true, false, false, true), Some(Song::Attacked));
+        assert_eq!(fight_song(false, true, false, false), None);
+        assert_eq!(fight_song(false, true, false, true), Some(Song::Attacked));
+        assert_eq!(fight_song(false, true, true, false), Some(Song::Attacked));
+        // 已經是交戰曲就不重換。
+        assert_eq!(fight_song(false, false, true, true), None);
     }
 }

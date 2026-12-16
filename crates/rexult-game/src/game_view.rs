@@ -2130,7 +2130,9 @@ impl GameView {
         for s in &out.swings {
             self.begin_strike(s.npc, s.weapon, s.to, s.shooting);
         }
-        self.battle_music(out.engaged, cx);
+        let ours = |i: usize| i == 0 || self.data.as_ref().is_ok_and(|l| l.map.npcs.get(i).is_some_and(|n| n.follow));
+        let hit = out.wounds.iter().any(|&(victim, ..)| ours(victim)) || out.struck.iter().any(|&(victim, ..)| ours(victim));
+        self.battle_music(out.engaged, hit, cx);
         let attackers: Vec<usize> = out.swings.iter().map(|s| s.npc).collect();
         self.battle_cries(&attackers, &out.fled);
         for b in &out.bolts {
