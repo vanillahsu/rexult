@@ -148,7 +148,8 @@ impl GameView {
                 continue;
             }
             let Ok(l) = &mut self.data else { return };
-            let Some(n) = l.map.npcs.get_mut(i) else { continue };
+            // 無敵的人照樣喊餓，但不扣血（Exult `reduce_health` 直接返回）。
+            let Some(n) = l.map.npcs.get_mut(i).filter(|n| !n.invulnerable) else { continue };
             n.props[HEALTH] -= 1;
             let dying = n.is_dying();
             self.dirty = true;
