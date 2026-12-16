@@ -3972,6 +3972,7 @@ impl GameView {
                         if let Some(g) =
                             l.map.eggs.iter_mut().find(|g| (g.tx as i64, g.ty as i64, g.tz as i64, g.shape, g.frame) == (at.0, at.1, at.2, b.shape, b.frame) && g.data1 & 0xff == u16::from(b.quality))
                         {
+                            g.changed = true;
                             if o.removed {
                                 (g.once, g.hatched) = (true, true);
                             } else {
@@ -4730,6 +4731,7 @@ impl GameView {
             timers: talk.timers(),
             ids: talk.npc_ids(l.base_npcs),
             owned: Vec::new(),
+            egg_data: Vec::new(),
             foes: l
                 .map
                 .npcs

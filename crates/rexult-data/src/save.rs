@@ -82,6 +82,8 @@ pub struct WorldState {
     pub stowed: Vec<(u16, u16)>,
     /// 正在跟人打的原版 NPC：`(編號, 對手的索引)`。
     pub foes: Vec<(u16, u16)>,
+    /// 改過的蛋的 `(索引, data1, once)`：usecode 拿 quality（data1 低位元組）數次數，也會把蛋移除。
+    pub egg_data: Vec<(u32, u16, bool)>,
 }
 
 /// 進行中的事。
@@ -200,6 +202,12 @@ fn write_world(w: &mut W, s: &WorldState) {
         w.u16(num);
         w.u16(foe);
     }
+    w.u32(s.egg_data.len() as u32);
+    for &(egg, data1, once) in &s.egg_data {
+        w.u32(egg);
+        w.u16(data1);
+        w.u8(u8::from(once));
+    }
 }
 
 fn read_world(r: &mut R) -> Option<WorldState> {
@@ -232,6 +240,10 @@ fn read_world(r: &mut R) -> Option<WorldState> {
     let Some(n) = r.u32() else { return Some(s) };
     for _ in 0..n {
         s.foes.push((r.u16()?, r.u16()?));
+    }
+    // 舊版寫到這裡為止。
+    for _ in 0..r.u32().unwrap_or(0) {
+        s.egg_data.push((r.u32()?, r.u16()?, r.u8()? != 0));
     }
     Some(s)
 }
@@ -394,6 +406,7 @@ impl SaveData {
             world.owned = map.owned.iter().copied().collect();
             world.owned.sort_unstable();
             world.eggs = map.eggs.iter().enumerate().filter(|(_, e)| e.changed).map(|(i, e)| (i as u32, e.criteria, e.distance)).collect();
+            world.egg_data = map.eggs.iter().enumerate().filter(|(_, e)| e.changed).map(|(i, e)| (i as u32, e.data1, e.once)).collect();
         }
     }
 
@@ -418,6 +431,11 @@ impl SaveData {
         for (e, &h) in map.eggs.iter_mut().zip(&self.eggs_hatched) {
             // 陷阱讀檔後要能再啟動（和從地圖讀入時一樣）。
             e.hatched = h && e.kind != 6;
+        }
+        for &(i, data1, once) in self.world.iter().flat_map(|w| &w.egg_data) {
+            if let Some(e) = map.eggs.get_mut(i as usize) {
+                (e.data1, e.once, e.changed) = (data1, once, true);
+            }
         }
     }
 
@@ -831,6 +849,7 @@ mod schedule_tests {
             eggs: vec![(3, 2, 5)],
             stowed: vec![(1, 0), (4, 7)],
             foes: vec![(12, 0)],
+            egg_data: vec![(3, 0x0203, true)],
         };
         let data = SaveData {
             worn: Some(Vec::new()),
@@ -854,8 +873,8 @@ mod schedule_tests {
         };
         assert_eq!(SaveData::from_bytes(&data.to_bytes()).ok().and_then(|b| b.world), Some(world.clone()));
         // 舊版的世界段結尾少了「對手」「收起的東西」，更舊的連「改過的蛋」也沒有，照樣讀得回來。
-        let none = SaveData { world: Some(WorldState { eggs: Vec::new(), stowed: Vec::new(), foes: Vec::new(), ..world.clone() }), ..data.clone() };
-        for missing in [4, 8, 12] {
+        let none = SaveData { world: Some(WorldState { eggs: Vec::new(), stowed: Vec::new(), foes: Vec::new(), egg_data: Vec::new(), ..world.clone() }), ..data.clone() };
+        for missing in [4, 8, 12, 16] {
             let mut bytes = none.to_bytes();
             bytes.truncate(bytes.len() - missing);
             assert_eq!(SaveData::from_bytes(&bytes).ok().and_then(|b| b.world), none.world);
