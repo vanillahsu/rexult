@@ -3625,10 +3625,14 @@ impl Vm {
                 }
                 Value::Int(1)
             }
-            "click_on_item" => {
-                self.awaiting_target = true;
-                Value::Undef
-            }
+            "click_on_item" => match self.frames.last() {
+                // 武器打中時不用點選，目標就是被打中的（Exult `click_on_item` 的 `weapon` 特例）。
+                Some(f) if f.eventid == 4 && !matches!(f.caller, Value::Int(0) | Value::Undef) => f.caller.clone(),
+                _ => {
+                    self.awaiting_target = true;
+                    Value::Undef
+                }
+            },
             "count_objects" => {
                 let owners = self.owners_of(&p(0));
                 Value::Int(self.count_of(&owners, p(1).int(), p(3).int(), p(2).int()))

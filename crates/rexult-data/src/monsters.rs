@@ -215,6 +215,15 @@ pub fn read_weapons(game: &GameDir) -> Result<HashMap<u16, u8>> {
     read_table(game, "WEAPONS.DAT", 21, 6)
 }
 
+/// `WEAPONS.DAT`：shape → 打中目標時要跑的 usecode（沒有的不列）。
+pub fn read_weapon_usecode(game: &GameDir) -> Result<HashMap<u16, u16>> {
+    let data = std::fs::read(game.file("WEAPONS.DAT")?)?;
+    let count = data.first().copied().unwrap_or(0) as usize;
+    let rows = data.get(1..).unwrap_or_default().as_chunks::<21>().0.iter().take(count);
+    // 最後一個位元組 0xff 代表刪掉這筆。
+    Ok(rows.filter(|e| e[20] != 0xff).map(|e| (u16::from_le_bytes([e[0], e[1]]) & 0x3ff, u16::from_le_bytes([e[13], e[14]]))).filter(|&(_, f)| f != 0).collect())
+}
+
 /// `WEAPONS.DAT`：shape → 出手時的動作種類（低兩位是近戰、再兩位是射擊／投擲：
 /// 0 伸手、1 舉起、2 快揮、3 慢揮）。
 pub fn read_swing_styles(game: &GameDir) -> Result<HashMap<u16, u8>> {

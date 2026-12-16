@@ -164,6 +164,8 @@ pub struct Outcome {
     pub engaged: bool,
     /// 聖者這一輪受到的傷害（由呼叫端扣）。
     pub hurt: i64,
+    /// 這一輪打中的：（目標, 出手的 NPC, 武器 shape）；武器的 usecode 由呼叫端跑。
+    pub struck: Vec<(usize, usize, u16)>,
     /// 這一輪被打中弱點的怪物。
     pub seared: Vec<usize>,
     /// 射出的彈道。
@@ -605,6 +607,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             continue;
         }
         let Some(powers) = hit else { continue };
+        // 護甲擋掉傷害也算打中（Exult `figure_hit_points`）。
+        out.struck.extend(weapon.map(|w| (t, i, w)));
         let kind = [ammo, weapon].into_iter().flatten().find_map(|s| field.damage_types.get(&s)).copied().unwrap_or(0);
         if npcs.get(t).is_some_and(|v| match t {
             0 => warded(field.immunity, field.avatar_worn.iter().copied(), kind),

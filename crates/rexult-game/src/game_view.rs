@@ -271,6 +271,7 @@ pub(crate) struct Loaded {
     looks: rexult_data::projectile::Looks,
     /// 各武器出手的音效。
     weapon_sfx: std::collections::HashMap<u16, u16>,
+    weapon_usecode: std::collections::HashMap<u16, u16>,
     /// 武器出手時的動作種類（`WEAPONS.DAT`）。
     swing_styles: std::collections::HashMap<u16, u8>,
     ammo_family: std::collections::HashMap<u16, u16>,
@@ -780,6 +781,7 @@ impl GameView {
             let hit_flags = rexult_data::monsters::read_hit_flags(game).unwrap_or_default();
             let immunity = Arc::new(rexult_data::monsters::read_armor_immunity(game).unwrap_or_default());
             let weapon_sfx = rexult_data::monsters::read_weapon_sfx(game).unwrap_or_default();
+            let weapon_usecode = rexult_data::monsters::read_weapon_usecode(game).unwrap_or_default();
             let swing_styles = rexult_data::monsters::read_swing_styles(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
             let shared_infos = Arc::new(infos.clone());
@@ -807,6 +809,7 @@ impl GameView {
                 shots,
                 looks,
                 weapon_sfx,
+                weapon_usecode,
                 swing_styles,
                 ammo_family,
                 ammo_damage,
@@ -2032,6 +2035,9 @@ impl GameView {
                 self.status = format!("打倒{name}，得到 {earned} 經驗值").into();
             }
         }
+        if let Some(weapon) = wielded {
+            self.weapon_hit(index, 0, weapon, cx);
+        }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
         if left <= 0 {
             self.provoke(num, cx);
@@ -2106,6 +2112,9 @@ impl GameView {
             self.shoot(b.shooter, b.to, b.weapon, b.ammo, returns);
         }
         self.seared.extend(out.seared.iter().copied());
+        for &(victim, attacker, weapon) in &out.struck {
+            self.weapon_hit(victim, attacker, weapon, cx);
+        }
         if out.hurt > 0 {
             if let Some(a) = self.data.as_mut().ok().and_then(|l| l.map.npcs.first_mut()) {
                 a.lose_health(out.hurt);
