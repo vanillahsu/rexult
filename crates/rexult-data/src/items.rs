@@ -87,6 +87,15 @@ pub fn forces_usecode(kind: GameKind, shape: u16, quality: u8) -> bool {
     kind == GameKind::SerpentIsle && shape == 800 && quality >= 249
 }
 
+/// 穿上、脫下時要跑 usecode 的東西（Exult `shape_info.txt` 的 `usecode_events`）：
+/// 魔法戒指、點著的光源，蛇島的黑劍等任務物品。
+pub fn has_readied_usecode(kind: GameKind, shape: u16) -> bool {
+    match kind {
+        GameKind::BlackGate => matches!(shape, 296..=298 | 338 | 701),
+        GameKind::SerpentIsle => matches!(shape, 209 | 296 | 338 | 701 | 806 | 990 | 996 | 1001 | 1013),
+    }
+}
+
 /// 上鎖的容器打不開、放不進東西（Exult `shape_info.txt` 的 `locked_containers`）：
 /// `locked chest`(522)、黑門的 `sealed box`(798)、蛇島的上鎖骨灰罈(914)。鑰匙的 usecode 會換掉 shape。
 pub fn is_locked(kind: GameKind, shape: u16) -> bool {

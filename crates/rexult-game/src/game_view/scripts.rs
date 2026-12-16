@@ -820,7 +820,7 @@ impl GameView {
             self.from_script = false;
             return;
         }
-        if self.scripts.is_empty() {
+        if self.readied_tick(cx) || self.scripts.is_empty() {
             return;
         }
         self.advance_scripts(cx);

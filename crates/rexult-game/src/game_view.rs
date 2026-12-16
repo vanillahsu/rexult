@@ -157,6 +157,9 @@ fn place_on_ground(map: &mut WorldMap, infos: &ShapeInfos, it: Item, tx: u16, ty
 
 /// 沿路徑走時每步的預設間隔。
 const PATH_STEP_MS: u64 = 110;
+/// usecode 的穿上、脫下事件。
+const READIED: i64 = 5;
+const UNREADIED: i64 = 6;
 /// 按住方向鍵的步速（Exult `get_walking_speed` 的預設值與戰鬥中的值）。
 const KEY_STEP_MS: u64 = 100;
 const KEY_COMBAT_STEP_MS: u64 = 266;
@@ -494,6 +497,8 @@ pub struct GameView {
     /// 主角上一步的時間與兩步間隔（毫秒），平滑捲動照這個速度滑。
     last_step: Instant,
     step_gap: u64,
+    /// 上次看到的穿戴外形，用來發出穿上／脫下事件。
+    was_worn: Vec<u16>,
     /// 主角待走的路徑（反向存放，尾端是下一步）。
     path: Vec<(u16, u16)>,
     /// 戰鬥模式：雙擊 NPC 改為攻擊。
@@ -857,6 +862,7 @@ impl GameView {
             last_cam: (0, 0),
             last_step: Instant::now(),
             step_gap: 100,
+            was_worn: Vec::new(),
             path: Vec::new(),
             right: RightMouse::default(),
             left_walk: None,
@@ -3262,6 +3268,47 @@ impl GameView {
     }
 
     /// 使用背包第 `n` 件（吃、喝、讀…）：它當作主角腳下的物件執行 usecode；用掉就從背包移除。
+    /// 穿上／脫下某些物品時呼叫它的 usecode（事件 5／6，Exult `call_readied_usecode`）。
+    /// 比對穿戴清單的變化；讀檔後清單從空的開始，等於重跑 Exult 的 `init_readied`。
+    /// 一次處理一件，回傳有沒有呼叫。
+    pub(super) fn readied_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let now: Vec<u16> = self.worn.iter().map(|w| w.1).collect();
+        let (shape, event) = if let Some(&s) = self.was_worn.iter().find(|s| !now.contains(s)) {
+            self.was_worn.retain(|&x| x != s);
+            (s, UNREADIED)
+        } else if let Some(&s) = now.iter().find(|s| !self.was_worn.contains(s)) {
+            self.was_worn.push(s);
+            (s, READIED)
+        } else {
+            return false;
+        };
+        self.call_readied(shape, event, cx)
+    }
+
+    /// 穿在身上的東西要離開背包前先脫下：usecode 會問它在誰身上，離開後就問不到了，
+    /// 隱形戒指之類的效果會拿不掉。
+    fn unready_before(&mut self, from: &ContRef, n: usize, cx: &mut Context<Self>) {
+        if from.root != Root::Inv || !from.path.is_empty() {
+            return;
+        }
+        let Some(shape) = self.inventory.get(n).map(|i| i.shape) else { return };
+        // 穿著的是同外形的第一件。
+        if self.inventory.iter().position(|i| i.shape == shape) == Some(n) && self.was_worn.contains(&shape) {
+            self.was_worn.retain(|&x| x != shape);
+            self.call_readied(shape, UNREADIED, cx);
+        }
+    }
+
+    fn call_readied(&mut self, shape: u16, event: i64, cx: &mut Context<Self>) -> bool {
+        let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+        if !items::has_readied_usecode(kind, shape) || !self.talk.read(cx).has_usecode(shape) {
+            return false;
+        }
+        let Some(n) = self.inventory.iter().position(|i| i.shape == shape) else { return false };
+        self.use_item_event(vec![n], event, cx);
+        true
+    }
+
     fn use_item(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
         if self.avatar_down() {
             return;
@@ -3270,6 +3317,11 @@ impl GameView {
             self.open_spellbook(cx);
             return;
         }
+        self.use_item_event(path, 1, cx);
+    }
+
+    /// 對背包裡 `path` 那件執行它的 usecode，事件是 `event`。
+    fn use_item_event(&mut self, path: Vec<usize>, event: i64, cx: &mut Context<Self>) {
         use rexult_data::map::ObjKind;
         use rexult_data::vm::WorldObj;
         if self.talking || self.session.is_some() {
@@ -3327,7 +3379,7 @@ impl GameView {
         self.push_props(cx);
         self.talk.update(cx, |t, _| {
             t.set_held(item_idx);
-            t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts);
+            t.start_object(item_idx, shape as u32, event, base, &npc_pos, hour, conts);
         });
         if self.talk.read(cx).active() {
             self.talking = true;
@@ -4500,6 +4552,12 @@ impl GameView {
                 self.dirty = true;
             }
             DragSrc::Item(from, n) => {
+                // 脫下的 usecode 可能挪動背包或開對話：那就放棄這次拖放，免得按舊索引拿錯東西。
+                let held = self.list(from).get(*n).map(|i| i.shape);
+                self.unready_before(from, *n, cx);
+                if self.session.is_some() || self.talking || self.list(from).get(*n).map(|i| i.shape) != held {
+                    return;
+                }
                 if self.take_item(from, *n).is_none() {
                     return;
                 }
@@ -4864,7 +4922,10 @@ impl GameView {
         self.closed_doors = l.map.closed_door_tiles(&l.infos);
         self.inventory = sd.inventory_tree.clone().unwrap_or_else(|| sd.inventory.iter().map(|&(s, f, q)| Item::new(s, f, q)).collect());
         match &sd.worn {
-            Some(w) => self.worn = w.clone(),
+            Some(w) => {
+                self.worn = w.clone();
+                self.was_worn.clear();
+            }
             None => self.auto_equip(),
         }
         self.weather = sd.weather.unwrap_or((0, 0));
