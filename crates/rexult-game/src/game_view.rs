@@ -625,7 +625,7 @@ pub struct GameView {
     /// 目前聲源的音效（同種聲源之間走動不重播）。
     ambient_source: u16,
     /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
-    ailments: std::collections::HashMap<usize, status::Ailment>,
+    ailments: status::Ailments,
     /// 會分裂的怪物上一輪的生命值。
     slime_hp: std::collections::HashMap<usize, i64>,
     /// 剛被打中弱點、這次不分裂的怪物。

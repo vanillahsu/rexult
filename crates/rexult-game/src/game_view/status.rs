@@ -1,5 +1,5 @@
 //! 中毒、睡著與麻痺（Exult `Npc_poison_timer`／`Npc_sleep_timer`／`Npc_flag_timer`）。旗標以 usecode 虛擬機的為準，
-//! 這裡管隊伍與怪物的持續時間與傷害。
+//! 這裡管隊伍與怪物的持續時間與傷害；居民只在劇情或法術給了會描邊的狀態時才管。
 
 use super::*;
 
@@ -12,7 +12,31 @@ const PROTECTION: u32 = 9;
 /// 到期就解除的旗標和持續的 tick 數（最短, 幅度）：隱形與防護 60～80 秒，其餘 60～120 秒（Exult）。
 const SPELLS: [(u32, u32, u32); 5] = [(INVISIBLE, 240, 80), (PROTECTION, 240, 80), (combat::MIGHT, 240, 240), (combat::CURSED, 240, 240), (combat::CHARMED, 240, 240)];
 
-/// 狀態有期限的人：聖者、隊友和怪物。居民不算。
+/// 居民要跟著虛擬機同步的狀態（看得出外框、也影響行為的）。睡覺歸日程管，不在內。
+const RESIDENT: u64 = 1 << combat::CHARMED | 1 << combat::CURSED | 1 << PARALYZED | 1 << POISONED | 1 << PROTECTION;
+
+/// 居民身上要計時的狀態。資料裡本來就有的（`innate`）不會自己解除（Exult 載入時不替它們
+/// 啟動計時器）；解掉之後再中就照常計時。
+fn expiring(now: u64, innate: &mut u64) -> u64 {
+    *innate &= now;
+    now & !*innate
+}
+
+/// 各人的狀態計時。
+#[derive(Default)]
+pub(super) struct Ailments {
+    left: std::collections::HashMap<usize, Ailment>,
+    /// 開局或讀檔時居民就有的狀態（以 NPC 編號）；`None` 表示還沒記。
+    innate: Option<std::collections::HashMap<usize, u64>>,
+}
+
+impl Ailments {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// 一直都有期限的人：聖者、隊友和怪物。
 fn timed(i: usize, n: &rexult_data::state::Npc, base: usize) -> bool {
     if i < base {
         i == 0 || n.follow
@@ -46,13 +70,34 @@ pub(super) struct Ailment {
 impl GameView {
     pub(super) fn status_tick(&mut self, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
-        let members: Vec<(usize, usize)> = l.map.npcs.iter().enumerate().filter(|&(i, n)| !n.unused && timed(i, n, l.base_npcs)).map(|(i, n)| (i, n.num)).collect();
+        let base = l.base_npcs;
+        let talk = self.talk.read(cx);
+        let held = |num| [combat::CHARMED, combat::CURSED, PARALYZED, POISONED, PROTECTION].into_iter().filter(|&f| talk.npc_flag(num, f)).fold(0u64, |a, f| a | 1 << f);
+        let innate = self
+            .ailments
+            .innate
+            .get_or_insert_with(|| l.map.npcs.iter().enumerate().filter(|&(i, n)| !n.unused && !timed(i, n, base)).map(|(_, n)| (n.num, held(n.num))).filter(|&(_, f)| f != 0).collect());
+        // （NPC 索引, 編號, 是居民的話要計時的狀態）
+        let members: Vec<(usize, usize, Option<u64>)> = l
+            .map
+            .npcs
+            .iter()
+            .enumerate()
+            .filter(|&(_, n)| !n.unused)
+            .filter_map(|(i, n)| {
+                if timed(i, n, base) {
+                    return Some((i, n.num, None));
+                }
+                let now = held(n.num);
+                (i < base && (now | n.flags & RESIDENT) != 0).then(|| (i, n.num, Some(expiring(now, innate.entry(n.num).or_default()))))
+            })
+            .collect();
         // 離隊或移除的不留記錄（編號會被新孵出的怪物重用）。
-        self.trod.retain(|num, _| members.iter().any(|m| m.1 == *num));
-        for &(i, num) in &members {
+        self.trod.retain(|num, _| members.iter().any(|m| m.1 == *num && m.2.is_none()));
+        for &(i, num, _) in members.iter().filter(|m| m.2.is_none()) {
             self.swamp_step(i, num, cx);
         }
-        for (i, num) in members {
+        for (i, num, resident) in members {
             let talk = self.talk.read(cx);
             let (asleep, poisoned) = (talk.npc_flag(num, ASLEEP), talk.npc_flag(num, POISONED));
             let paralyzed = talk.npc_flag(num, PARALYZED);
@@ -68,7 +113,9 @@ impl GameView {
             let lasts = SPELLS.map(|s| s.1 + roll(s.2));
             let Ok(l) = &mut self.data else { return };
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
-            n.attack_mode = mode;
+            if resident.is_none() {
+                n.attack_mode = mode;
+            }
             // 狀態視窗讀的是 NPC 身上的旗標。
             let bits = (asleep as u64) << ASLEEP | (poisoned as u64) << POISONED | (paralyzed as u64) << PARALYZED;
             let mut mask = 1u64 << ASLEEP | 1 << POISONED | 1 << PARALYZED;
@@ -77,11 +124,15 @@ impl GameView {
                 mask |= 1 << flag;
                 bits |= u64::from(on || flag == INVISIBLE && own_invisible) << flag;
             }
+            if resident.is_some() {
+                mask = RESIDENT;
+                bits &= RESIDENT;
+            }
             let was_hidden = n.flags >> INVISIBLE & 1 != 0;
             n.flags = n.flags & !mask | bits;
             let hidden_changed = was_hidden != (n.flags >> INVISIBLE & 1 != 0);
             // 中過招的怪物好了就站起來。
-            let rise = !asleep && !paralyzed && self.ailments.get_mut(&num).is_some_and(|a| std::mem::take(&mut a.down));
+            let rise = !asleep && !paralyzed && self.ailments.left.get_mut(&num).is_some_and(|a| std::mem::take(&mut a.down));
             if rise && i >= l.base_npcs {
                 let r = &l.renderer;
                 n.stand(&|s, f| r.has_frame(s, f));
@@ -92,12 +143,19 @@ impl GameView {
                 l.map.sync_npc_objects();
                 self.dirty = true;
             }
+            // 居民只有要計時的那幾種往下走。
+            let runs = |flag: u32, on: bool| on && resident.is_none_or(|r| r >> flag & 1 != 0);
+            let (asleep, poisoned, paralyzed) = (runs(ASLEEP, asleep), runs(POISONED, poisoned), runs(PARALYZED, paralyzed));
+            let mut spells = spells;
+            for (&(flag, ..), on) in SPELLS.iter().zip(&mut spells) {
+                *on = runs(flag, *on);
+            }
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             if !asleep && !poisoned && !paralyzed && !spells.contains(&true) {
-                self.ailments.remove(&num);
+                self.ailments.left.remove(&num);
                 continue;
             }
-            let a = self.ailments.entry(num).or_default();
+            let a = self.ailments.left.entry(num).or_default();
             a.down |= asleep || paralyzed;
             let (mut woke, mut cured, mut died) = (false, false, false);
             let mut bitten = 0;
@@ -260,5 +318,18 @@ impl GameView {
             n.flags |= 1 << flag;
         }
         done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expiring;
+
+    #[test]
+    fn states_a_resident_started_with_do_not_wear_off() {
+        let mut innate = 0b0100;
+        assert_eq!(expiring(0b0110, &mut innate), 0b0010, "後來才中的要計時");
+        assert_eq!(expiring(0, &mut innate), 0);
+        assert_eq!(expiring(0b0100, &mut innate), 0b0100, "解掉之後再中照常計時");
     }
 }
