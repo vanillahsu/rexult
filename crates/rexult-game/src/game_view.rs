@@ -432,8 +432,8 @@ enum Caller {
 }
 
 struct ObjSession {
-    /// 背包物品的 usecode：（物品在背包裡的路徑, 在快照中的索引）；結束後依 VM 裡的狀態更新背包。
-    inv: Option<(Vec<usize>, usize)>,
+    /// 清單裡物品的 usecode：（清單的根, 物品在裡面的路徑, 在快照中的索引）；結束後依 VM 裡的狀態更新那份清單。
+    inv: Option<(Root, Vec<usize>, usize)>,
     inv_item: Option<(u16, u8, u16)>,
     map: Vec<(usize, usize, rexult_data::map::ObjKind)>,
     base: Vec<rexult_data::vm::WorldObj>,
@@ -2493,7 +2493,7 @@ impl GameView {
                         (pos, None)
                     };
                     shown.insert(n);
-                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.take_from_npc(n, cx), hot) {
+                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.use_from_npc(n, cx), hot) {
                         kids.push(e);
                     }
                 }
@@ -2541,7 +2541,7 @@ impl GameView {
                 let mut kids = Vec::new();
                 for (pos, &n) in spread_in_area(rest.len(), area).into_iter().zip(rest.iter()) {
                     let (shape, frame, qty) = (items[n].shape, items[n].frame, items[n].quantity);
-                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.take_from_npc(n, cx), None) {
+                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.use_from_npc(n, cx), None) {
                         kids.push(e);
                     }
                 }
@@ -3305,7 +3305,7 @@ impl GameView {
             return false;
         }
         let Some(n) = self.inventory.iter().position(|i| i.shape == shape) else { return false };
-        self.use_item_event(vec![n], event, cx);
+        self.use_item_event(Root::Inv, vec![n], event, cx);
         true
     }
 
@@ -3317,17 +3317,19 @@ impl GameView {
             self.open_spellbook(cx);
             return;
         }
-        self.use_item_event(path, 1, cx);
+        self.use_item_event(Root::Inv, path, 1, cx);
     }
 
-    /// 對背包裡 `path` 那件執行它的 usecode，事件是 `event`。
-    fn use_item_event(&mut self, path: Vec<usize>, event: i64, cx: &mut Context<Self>) {
+    /// 對清單 `root` 裡 `path` 那件執行它的 usecode，事件是 `event`。
+    fn use_item_event(&mut self, root: Root, path: Vec<usize>, event: i64, cx: &mut Context<Self>) {
         use rexult_data::map::ObjKind;
         use rexult_data::vm::WorldObj;
         if self.talking || self.session.is_some() {
             return;
         }
-        let Some((shape, frame, qty, item_quality)) = node(&self.inventory, &path).map(|i| (i.shape, i.frame, i.quantity, i.quality)) else { return };
+        let Some((&n, parent)) = path.split_last() else { return };
+        let list = ContRef { root, path: parent.to_vec() };
+        let Some((shape, frame, qty, item_quality)) = self.list(&list).get(n).map(|i| (i.shape, i.frame, i.quantity, i.quality)) else { return };
         if !self.talk.read(cx).has_usecode(shape) {
             self.status = format!("{}不能這樣用", self.object_name(shape, frame, None, 1)).into();
             cx.notify();
@@ -3359,26 +3361,37 @@ impl GameView {
                 }
             }
         }
+        // 物品在誰身上，位置就算在那裡。
+        let mut at = (ax as i64, ay as i64, az as i64);
+        let owner = match root {
+            Root::Inv => None,
+            Root::Npc(num) => {
+                let Some((index, n)) = l.map.npcs.iter().enumerate().find(|(_, n)| n.num == num) else { return };
+                at = (n.cur.0.into(), n.cur.1.into(), n.tz.into());
+                Some(Ok(index))
+            }
+            Root::World(key) => {
+                let found = map.iter().position(|&(cj, j, _)| l.map.objects[cj].get(j).is_some_and(|o| (o.tx, o.ty, o.tz, o.shape) == key));
+                let Some(k) = found else {
+                    self.status = "太遠了".into();
+                    cx.notify();
+                    return;
+                };
+                at = (key.0.into(), key.1.into(), key.2.into());
+                Some(Err(k))
+            }
+        };
         let item_idx = base.len();
         map.push((0, 0, ObjKind::Npc));
         let keeps_count = l.infos.get(shape).class == 3 || shape == KEY_SHAPE;
-        base.push(WorldObj {
-            shape,
-            frame,
-            quality: if keeps_count { qty.min(255) as u8 } else { item_quality },
-            pos: (ax as i64, ay as i64, az as i64),
-            removed: false,
-            created: false,
-            placed: false,
-            temporary: false,
-        });
+        base.push(WorldObj { shape, frame, quality: if keeps_count { qty.min(255) as u8 } else { item_quality }, pos: at, removed: false, created: false, placed: false, temporary: false });
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         let hour = (self.clock / 60) as i64;
-        self.session = Some(ObjSession { inv: Some((path, item_idx)), inv_item: Some((shape, frame, qty)), map, base: base.clone(), chained: self.from_script });
+        self.session = Some(ObjSession { inv: Some((root, path, item_idx)), inv_item: Some((shape, frame, qty)), map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
         self.talk.update(cx, |t, _| {
-            t.set_held(item_idx);
+            t.set_held(item_idx, owner);
             t.start_object(item_idx, shape as u32, event, base, &npc_pos, hour, conts);
         });
         if self.talk.read(cx).active() {
@@ -3910,7 +3923,7 @@ impl GameView {
         self.sync_party(cx);
         let mut scripts = self.talk.update(cx, |t, _| t.take_scripts());
         // 背包裡的物品沒有世界物件可播：趁快照還在先跑完（用掉、換影格）。
-        if let Some(k) = self.session.as_ref().and_then(|s| s.inv.as_ref()).map(|i| i.1) {
+        if let Some(k) = self.session.as_ref().and_then(|s| s.inv.as_ref()).map(|i| i.2) {
             scripts.retain(|e| match e {
                 rexult_data::vm::Event::Script { target: rexult_data::vm::ScriptTarget::Obj(i), ops, .. } if *i == k => {
                     // 它要說的話浮在聖者頭上。
@@ -3933,33 +3946,32 @@ impl GameView {
             self.queue_scripts(scripts, &[], &[], false);
             return;
         };
-        if let Some((path, k)) = sess.inv {
-            // 背包物品被用掉（removed）就少一件；否則同步它的影格。VM 可能已改過背包，位置不對就依 shape 找。
+        if let Some((root, path, k)) = sess.inv {
+            // 清單裡的物品被用掉（removed）就少一件；否則同步它的影格。VM 可能已改過清單，位置不對就依 shape 找。
             if let (Some(o), Some(&(shape, frame, _))) = (objs.get(k), sess.inv_item.as_ref()) {
                 let same = |i: &Item| i.shape == shape && i.frame == frame;
-                let found = if node(&self.inventory, &path).is_some_and(same) {
-                    Some(path)
-                } else {
-                    let (_, paths) = flatten(&self.inventory);
-                    paths.into_iter().find(|p| node(&self.inventory, p).is_some_and(same))
-                };
+                let mine = root == Root::Inv;
+                let items = self.list(&ContRef::top(root)).to_vec();
+                let found = if node(&items, &path).is_some_and(same) { Some(path) } else { flatten(&items).1.into_iter().find(|p| node(&items, p).is_some_and(same)) };
                 if let Some((&last, parent)) = found.as_deref().and_then(<[usize]>::split_last) {
-                    if let Some(list) = list_mut(&mut self.inventory, parent) {
+                    let keeps_count = self.data.as_ref().is_ok_and(|l| l.infos.get(shape).class == 3) || shape == KEY_SHAPE;
+                    let mut reshaped = None;
+                    let mut gone = false;
+                    if let Some(list) = self.list_of(&ContRef { root, path: parent.to_vec() }) {
                         if !o.removed {
                             // 只寫回這件物件本身被改過的欄位：usecode 可能另外經背包清單改了它。
                             let before = &sess.base[k];
                             if o.shape != before.shape {
                                 let was = list[last].shape;
                                 // 穿戴記錄指的是該外形的第一件。
-                                if parent.is_empty() && list.iter().position(|i| i.shape == was) == Some(last) {
-                                    self.worn.iter_mut().filter(|w| w.1 == was).for_each(|w| w.1 = o.shape);
+                                if mine && parent.is_empty() && list.iter().position(|i| i.shape == was) == Some(last) {
+                                    reshaped = Some((was, o.shape));
                                 }
                                 list[last].shape = o.shape;
                             }
                             if o.frame != before.frame {
                                 list[last].frame = o.frame;
                             }
-                            let keeps_count = self.data.as_ref().is_ok_and(|l| l.infos.get(shape).class == 3) || shape == KEY_SHAPE;
                             if !keeps_count && o.quality != before.quality {
                                 list[last].quality = o.quality;
                             }
@@ -3967,9 +3979,16 @@ impl GameView {
                             list[last].quantity -= 1;
                         } else {
                             list.remove(last);
-                            fix_open(&mut self.open, &ContRef { root: Root::Inv, path: parent.to_vec() }, last);
+                            gone = true;
                         }
                     }
+                    if let Some((was, now)) = reshaped {
+                        self.worn.iter_mut().filter(|w| w.1 == was).for_each(|w| w.1 = now);
+                    }
+                    if gone {
+                        fix_open(&mut self.open, &ContRef { root, path: parent.to_vec() }, last);
+                    }
+                    self.dirty |= !mine;
                 }
             }
         }
@@ -4185,38 +4204,29 @@ impl GameView {
         }
     }
 
-    /// 雙擊開著的容器裡第 `n` 件：袋子就打開；自己袋子裡的東西直接使用；其餘拿進背包。
+    /// 雙擊開著的容器或隊友包裡第 `n` 件：袋子就打開，有 usecode 的就地使用；其餘沒有反應，拿東西要用拖的
+    /// （Exult `Gump_manager::double_clicked` 只呼叫 `activate`）。
     fn use_from_container(&mut self, open: ContRef, n: usize, cx: &mut Context<Self>) {
         if self.avatar_down() {
             return;
         }
-        let Some(shape) = self.list(&open).get(n).map(|i| i.shape) else { return };
+        let Some((shape, frame)) = self.list(&open).get(n).map(|i| (i.shape, i.frame)) else { return };
         if self.is_container(shape) {
             self.activate_container(open, n, shape, cx);
-        } else if open.root == Root::Inv && self.talk.read(cx).has_usecode(shape) {
-            let mut path = open.path.clone();
+        } else if self.talk.read(cx).has_usecode(shape) {
+            let mut path = open.path;
             path.push(n);
-            self.use_item(path, cx);
+            self.use_item_event(open.root, path, 1, cx);
         } else {
-            self.move_to_inventory(&open, n, cx);
+            self.status = format!("{}沒有反應", self.object_name(shape, frame, None, 1)).into();
+            cx.notify();
         }
     }
 
-    /// 把清單 `from` 的第 `n` 件收進背包最上層（檢查重量）。
-    fn move_to_inventory(&mut self, from: &ContRef, n: usize, cx: &mut Context<Self>) {
-        let Some(it) = self.list(from).get(n) else { return };
-        let Ok(l) = &self.data else { return };
-        let cap = l.map.npcs.first().map_or(100, |a| a.props[0] * 2) * 10;
-        if from.root != Root::Inv && total_weight(&self.inventory, &l.weights) + items::weight(it, &l.weights) > cap {
-            self.status = "太重了，拿不動".into();
-            cx.notify();
-            return;
-        }
-        let Some(mut it) = self.take_item(from, n) else { return };
-        it.stowed = false;
-        self.status = format!("拿了{}", self.object_name(it.shape, it.frame, Some(it.quality), 1)).into();
-        self.inventory.push(it);
-        cx.notify();
+    /// 雙擊隊友的穿戴畫面或背包裡第 `n` 件。
+    fn use_from_npc(&mut self, n: usize, cx: &mut Context<Self>) {
+        let Some(num) = self.npc_view else { return };
+        self.use_from_container(ContRef::top(Root::Npc(num)), n, cx);
     }
 
     /// 隊友的物品裡哪些「穿著」：玩家沒收起來的東西裡，每個欄位取第一件符合 `READY.DAT` 的。
@@ -4253,21 +4263,6 @@ impl GameView {
         out
     }
 
-    /// 雙擊隊友視窗裡的東西：袋子就打開，其餘拿進背包。
-    fn take_from_npc(&mut self, n: usize, cx: &mut Context<Self>) {
-        if self.avatar_down() {
-            return;
-        }
-        let Some(num) = self.npc_view else { return };
-        let r = ContRef::top(Root::Npc(num));
-        let Some(shape) = self.list(&r).get(n).map(|i| i.shape) else { return };
-        if self.is_container(shape) {
-            self.open_bag(r.child(n), cx);
-        } else {
-            self.move_to_inventory(&r, n, cx);
-        }
-    }
-
     fn drag_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some((win, start, off)) = self.win_drag {
             let new = (off.0 + f32::from(pos.x - start.x), off.1 + f32::from(pos.y - start.y));
@@ -4300,6 +4295,20 @@ impl GameView {
                 self.refuse_drag(shape, frame, cx);
                 return;
             }
+        }
+        // 搆不到的東西一開始就拿不起來（Exult `Dragging_info::start`）。
+        let far = self.drag.as_ref().filter(|d| moved(d)).is_some_and(|d| match &d.src {
+            DragSrc::World(ci, i) => {
+                let at = self.data.as_ref().ok().and_then(|l| l.map.objects.get(*ci)?.get(*i).map(|o| (o.tx, o.ty, o.tz)));
+                at.is_some_and(|at| !self.reaches(d.shape, d.frame, at, 5))
+            }
+            DragSrc::Item(r, _) => !self.reaches_root(r.root),
+        });
+        if far {
+            self.drag = None;
+            self.status = "搆不到".into();
+            cx.notify();
+            return;
         }
         let Some(d) = &mut self.drag else { return };
         d.active |= moved(d);

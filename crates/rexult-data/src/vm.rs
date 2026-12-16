@@ -887,6 +887,8 @@ pub struct Vm {
     pub facts: Option<WorldFacts>,
     /// 快照裡代表「背包中正在使用的那件東西」的索引。
     pub held: Option<usize>,
+    /// `held` 那件在誰身上：`Ok(n)` 是第 n 號 NPC，`Err(o)` 是第 o 號世界容器；`None` 是聖者。
+    pub held_by: Option<Result<usize, usize>>,
     /// 蛇島鑰匙圈上的鑰匙（quality）。
     pub keyring: BTreeSet<u16>,
     /// `save_pos` 記下的位置。
@@ -948,6 +950,7 @@ impl Vm {
             last_monster: None,
             facts: None,
             held: None,
+            held_by: None,
             keyring: BTreeSet::new(),
             saved_pos: None,
             marks: BTreeMap::new(),
@@ -2496,6 +2499,7 @@ impl Vm {
         self.last_created = None;
         self.last_monster = None;
         self.held = None;
+        self.held_by = None;
     }
 
     /// 世界物件在 usecode 裡的參考值。
@@ -2977,7 +2981,11 @@ impl Vm {
             }
             // 物品在誰身上：NPC 或容器；地上的東西回 0。袋中袋在這裡是攤平的，直接回持有的人。
             "get_container" => match self.obj_of(&p(0)) {
-                Some(i) if self.held == Some(i) => Value::Ptr(0),
+                Some(i) if self.held == Some(i) => match self.held_by {
+                    None => Value::Ptr(0),
+                    Some(Ok(n)) => Value::Ptr(n as i32),
+                    Some(Err(o)) => Self::obj_ref(o),
+                },
                 Some(i) => match self.transient.get(&i).map(|t| t.0) {
                     Some(Ok(n)) => Value::Ptr(n as i32),
                     Some(Err(o)) => Self::obj_ref(o),

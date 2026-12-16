@@ -74,7 +74,7 @@ pub struct TalkView {
     page_start: usize,
     /// 正在顯示的告示牌（牌子編號、各行、是否蛇文）。
     /// 見 [`Self::set_held`]。
-    held: Option<usize>,
+    held: Option<(usize, Option<Result<usize, usize>>)>,
     sign: Option<(u16, Vec<String>, bool)>,
     /// 打開中的書或卷軸。
     reading: Option<OpenBook>,
@@ -271,7 +271,10 @@ impl TalkView {
             }
         }
         vm.load_objects(objs);
-        vm.held = self.held.take();
+        (vm.held, vm.held_by) = match self.held.take() {
+            Some((item, owner)) => (Some(item), owner),
+            None => (None, None),
+        };
         vm.cont = conts;
         // item >= 2^30：表示 usecode 的 item 是第 `item - 2^30` 號 NPC（例如施法者）。
         let iv = if item >= 1 << 30 { rexult_data::vm::Value::Ptr((item - (1 << 30)) as i32) } else { Vm::obj_ref(item) };
@@ -564,8 +567,8 @@ impl TalkView {
     }
 
     /// 快照中代表背包物品的索引，在下一次 [`Self::start_object`] 生效。
-    pub fn set_held(&mut self, item: usize) {
-        self.held = Some(item);
+    pub fn set_held(&mut self, item: usize, owner: Option<Result<usize, usize>>) {
+        self.held = Some((item, owner));
     }
 
     /// 讀檔用：還原旗標；之後的對話都沿用這個 VM。
