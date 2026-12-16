@@ -6019,7 +6019,7 @@ impl Render for GameView {
                             }
                             "s" if ev.keystroke.modifiers.control => t.save_game(cx),
                             "r" if ev.keystroke.modifiers.control => t.load_game(cx),
-                            "w" => t.use_carried(keys::WATCH, cx),
+                            "w" => t.use_carried(keys::watch(t.is_si), cx),
                             "x" => t.use_carried(keys::SEXTANT, cx),
                             "b" => t.toggle_spells(cx),
                             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => t.show_member(k.parse::<usize>().map_or(0, |n| n - 1), cx),
