@@ -232,6 +232,7 @@ mod hunger;
 mod keys;
 mod monsters;
 mod picture;
+mod refusal;
 mod sailing;
 mod saves;
 mod scripts;
@@ -559,6 +560,8 @@ pub struct GameView {
     /// 戰鬥音樂：0 = 無；>0 = 戰鬥中，數字是離開戰鬥還要等幾個 tick。
     battle: u8,
     gore: barks::Gore,
+    /// 游標正在閃的影格與到什麼時候。
+    flash: Option<(usize, std::time::Instant)>,
     /// 按住右鍵：朝滑鼠方向持續走。
     right: RightMouse<Point<Pixels>>,
     /// 左鍵按在地面上：位置與按下的時間。按得夠久就像右鍵一樣一路朝游標走。
@@ -913,6 +916,7 @@ impl GameView {
             show_help: true,
             battle: 0,
             gore: Default::default(),
+            flash: None,
             music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir), game.kind),
             name_override: Default::default(),
             inventory: inv0,
@@ -4344,10 +4348,7 @@ impl GameView {
     fn refuse_drag(&mut self, shape: u16, frame: u8, cx: &mut Context<Self>) {
         self.drag = None;
         let name = self.object_name(shape, frame, None, 1);
-        self.status = format!("{name}拿不起來").into();
-        // 黑門的 76 號音效；蛇島同一個聲音是 43 號（Exult `bgconv`）。
-        self.music.sfx(if self.is_si { 43 } else { 76 });
-        cx.notify();
+        self.refuse(refusal::Refusal::TooHeavy, format!("{name}拿不起來"), cx);
     }
 
     fn drag_end(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -4491,11 +4492,11 @@ impl GameView {
             DragSrc::World(ci, i) => {
                 let Some(o) = l.map.objects.get(*ci).and_then(|v| v.get(*i)).copied().filter(|o| o.shape == d.shape && o.kind == ObjKind::Loose) else { return };
                 if !self.cheats.hack_mover && l.weights.get(o.shape as usize).copied().unwrap_or(0) == 0 {
-                    self.status = format!("{name}拿不起來").into();
+                    self.refuse(refusal::Refusal::TooHeavy, format!("{name}拿不起來"), cx);
                     return;
                 }
                 if rexult_data::map::delta(ax, o.tx.into()).abs().max(rexult_data::map::delta(ay, o.ty.into()).abs()) > 5 {
-                    self.status = format!("{name}太遠了").into();
+                    self.refuse(refusal::Refusal::Unreachable, format!("{name}太遠了"), cx);
                     return;
                 }
                 let key = (o.tx, o.ty, o.tz, o.shape);
@@ -4533,11 +4534,11 @@ impl GameView {
                     Some(num) => {
                         let Some(n) = l.map.npcs.iter().find(|x| x.num == num) else { return };
                         if !n.follow {
-                            self.status = format!("{}不想要{name}", n.name).into();
+                            self.refuse(refusal::Refusal::No, format!("{}不想要{name}", n.name), cx);
                             return;
                         }
                         if rexult_data::map::delta(ax, n.cur.0.into()).abs().max(rexult_data::map::delta(ay, n.cur.1.into()).abs()) > 5 {
-                            self.status = format!("{}太遠了", n.name).into();
+                            self.refuse(refusal::Refusal::OutOfRange, format!("{}太遠了", n.name), cx);
                             return;
                         }
                         Some(ContRef::top(Root::Npc(num)))
@@ -4551,7 +4552,7 @@ impl GameView {
         if let Some(to) = &dest {
             let same = matches!(&d.src, DragSrc::Item(r, _) if r.root == to.root);
             if !same && !self.reaches_root(to.root) {
-                self.status = "搆不到".into();
+                self.refuse(refusal::Refusal::OutOfRange, "搆不到", cx);
                 return;
             }
         }
@@ -4561,7 +4562,13 @@ impl GameView {
             match self.drop_spot(&item, &d, (wx, wy), cx) {
                 Ok(spot) => ground = Some(spot),
                 Err(why) => {
-                    self.status = why.into();
+                    // 「太高」與一般的放不下在原版是不同的游標。
+                    let kind = match why {
+                        "放不上去" => refusal::Refusal::Blocked,
+                        "太遠了，放不到那裡" => refusal::Refusal::OutOfRange,
+                        _ => refusal::Refusal::No,
+                    };
+                    self.refuse(kind, why, cx);
                     return;
                 }
             }
@@ -4592,6 +4599,10 @@ impl GameView {
                         let worn = self.npc_worn(self.list(from)).iter().any(|w| w.1 == *n);
                         if over == Some(Win::Npc) && !worn {
                             self.npc_wear(*num, *n);
+                            // 紙娃娃沒有擺放區，上面挪位置那段不會出聲。
+                            if self.npc_worn(self.list(from)).iter().any(|w| w.1 == *n) {
+                                self.dropped_sound();
+                            }
                         } else if over == Some(Win::NpcPack) && worn {
                             if let Some(it) = self.list_of(from).and_then(|v| v.get_mut(*n)) {
                                 it.stowed = true;
@@ -4603,24 +4614,27 @@ impl GameView {
                         let worn = self.worn.iter().any(|w| w.1 == d.shape);
                         if (over == Some(Win::Pack) && worn) || (over == Some(Win::Actor) && equippable && !worn) {
                             self.toggle_equip(*n, cx);
+                            if !worn && self.worn.iter().any(|w| w.1 == d.shape) {
+                                self.dropped_sound();
+                            }
                         }
                     }
                     return;
                 }
                 DragSrc::Item(from, n) if from.root == to.root && to.path.starts_with(&from.child(*n).path) => {
-                    self.status = format!("{name}不能放進自己裡面").into();
+                    self.refuse(refusal::Refusal::No, format!("{name}不能放進自己裡面"), cx);
                     return;
                 }
                 _ => {}
             }
             if src_key.is_some_and(|k| to.root == Root::World(k)) {
-                self.status = format!("{name}不能放進自己裡面").into();
+                self.refuse(refusal::Refusal::No, format!("{name}不能放進自己裡面"), cx);
                 return;
             }
             // 放進容器：同種容器不能互裝、體積要放得下。
             if let Some(shape) = self.container_shape(to) {
                 if !can_put(shape, self.list(to), item.shape, &l.volumes) {
-                    self.status = format!("{}放不下{name}", self.item_name(shape)).into();
+                    self.refuse(refusal::Refusal::WontFit, format!("{}放不下{name}", self.item_name(shape)), cx);
                     return;
                 }
             }
@@ -4628,13 +4642,13 @@ impl GameView {
                 let theirs = matches!(&d.src, DragSrc::Item(r, _) if r.root == to.root);
                 let full = l.map.npcs.iter().find(|x| x.num == num).is_some_and(|n| total_weight(&n.items, &l.weights) + items::weight(&item, &l.weights) > n.props[0] * 2 * 10);
                 if !theirs && full {
-                    self.status = "太重了，拿不動".into();
+                    self.refuse(refusal::Refusal::TooHeavy, "太重了，拿不動", cx);
                     return;
                 }
             }
             let from_inv = matches!(&d.src, DragSrc::Item(r, _) if r.root == Root::Inv);
             if to.root == Root::Inv && !from_inv && total_weight(&self.inventory, &l.weights) + items::weight(&item, &l.weights) > cap {
-                self.status = "太重了，拿不動".into();
+                self.refuse(refusal::Refusal::TooHeavy, "太重了，拿不動", cx);
                 return;
             }
         }
@@ -4751,6 +4765,7 @@ impl GameView {
                 }
             }
         }
+        self.dropped_sound();
         if stolen {
             self.theft(cx);
         }
@@ -5309,6 +5324,9 @@ impl GameView {
             let b = self.view_bounds();
             let (rx, ry) = (f32::from(p.x - b.origin.x), f32::from(p.y - b.origin.y));
             let over_gump = self.gump_rects.iter().any(|r| rx >= r.1 && rx < r.1 + r.3 && ry >= r.2 && ry < r.2 + r.4);
+            if let Some(art) = self.flashing().and_then(|f| self.cursor_art.get(f, self.scale)) {
+                return Some(art);
+            }
             let frame = if self.talking && self.talk.read(cx).targeting() {
                 mouse::CURSOR_SELECT
             } else if self.talking || self.confirm_quit || self.choosing || over_gump || self.drag.as_ref().is_some_and(|d| d.active) {
