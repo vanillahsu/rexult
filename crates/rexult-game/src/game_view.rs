@@ -161,7 +161,7 @@ const PATH_STEP_MS: u64 = 110;
 const KEY_STEP_MS: u64 = 100;
 const KEY_COMBAT_STEP_MS: u64 = 266;
 /// 按下到連續走之前的停頓：輕按一下只走一步。
-const KEY_HOLD_MS: u64 = 200;
+const KEY_HOLD_MS: u64 = 150;
 
 /// 由主角指向滑鼠的 8 方向（`dy` 向上為正）：0 北，順時針到 7 西北。
 fn direction(dx: f32, dy: f32) -> usize {
@@ -5102,6 +5102,11 @@ impl GameView {
         self.walk_dir(direction(dx, -dy), cx);
     }
 
+    /// 方向鍵走一步：和滑鼠一樣，撞到轉角時往旁邊的方向繞（Exult `start_actor`）。
+    fn walk_key(&mut self, (dx, dy): (i32, i32), cx: &mut Context<Self>) {
+        self.walk_dir(direction(dx as f32, -dy as f32), cx);
+    }
+
     /// 朝 `dir` 走一步。
     fn walk_dir(&mut self, dir: usize, cx: &mut Context<Self>) {
         // 0 北 1 東北 2 東 3 東南 4 南 5 西南 6 西 7 西北（與 Exult 的 `Get_direction_NoWrap` 相同）。
@@ -5225,7 +5230,7 @@ impl GameView {
         }
         if let Some((dx, dy)) = self.key_walk {
             self.next_step = now + Duration::from_millis(if self.combat { KEY_COMBAT_STEP_MS } else { KEY_STEP_MS });
-            self.step(dx, dy, false, cx);
+            self.walk_key((dx, dy), cx);
             return;
         }
         if let Some(next) = self.path.pop() {
@@ -5403,8 +5408,9 @@ impl GameView {
         let reach = 8.0 / self.step_gap.max(1) as f32 * dt;
         let decay = |v: f32| v - v.signum() * v.abs().min(reach);
         self.glide = (decay(self.glide.0), decay(self.glide.1));
-        if self.camera.is_none() && dcx.abs() <= 1 && dcy.abs() <= 1 {
-            self.glide = ((self.glide.0 + dcx as f32 * 8.0).clamp(-16.0, 16.0), (self.glide.1 + dcy as f32 * 8.0).clamp(-16.0, 16.0));
+        // 畫面慢一點時兩三步才畫一次，一樣接著滑（Exult 也接受 3 格以內）。
+        if self.camera.is_none() && dcx.abs() <= 3 && dcy.abs() <= 3 {
+            self.glide = ((self.glide.0 + dcx as f32 * 8.0).clamp(-32.0, 32.0), (self.glide.1 + dcy as f32 * 8.0).clamp(-32.0, 32.0));
         } else {
             self.glide = (0.0, 0.0);
         }
@@ -5849,7 +5855,7 @@ impl Render for GameView {
                                 // 系統的按鍵重複不用：步速固定，由 `avatar_tick` 接手。
                                 if let Some(d) = arrow(k).filter(|_| !ev.is_held) {
                                     t.path.clear();
-                                    t.step(d.0, d.1, true, cx);
+                                    t.walk_key(d, cx);
                                     t.key_walk = Some(d);
                                     t.next_step = Instant::now() + Duration::from_millis(KEY_HOLD_MS);
                                 }
