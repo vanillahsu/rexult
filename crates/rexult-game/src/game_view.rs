@@ -240,6 +240,7 @@ mod scripts;
 mod sign;
 mod sleep;
 mod slider;
+mod sounds;
 mod stacks;
 mod status;
 mod traps;
@@ -565,6 +566,7 @@ pub struct GameView {
     battle: u8,
     gore: barks::Gore,
     hurt: hurt::Hurt,
+    sounds: sounds::Queued,
     /// 游標正在閃的影格與到什麼時候。
     flash: Option<(usize, std::time::Instant)>,
     /// 開著的容器視窗的擺放區：（視窗, 熱點 x, y, 區域）。
@@ -928,6 +930,7 @@ impl GameView {
             battle: 0,
             gore: Default::default(),
             hurt: Default::default(),
+            sounds: Default::default(),
             flash: None,
             areas: Vec::new(),
             music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir), game.kind),
@@ -1937,6 +1940,9 @@ impl GameView {
         // 箭和彈藥的能力：消耗掉之前先記下外形。
         let ammo = arm.as_ref().and_then(|r| r.ammo).and_then(|k| self.inventory.get(k)).map(|i| i.shape);
         let power_dice: [u32; 6] = [(); 6].map(|_| self.rand(30));
+        // 揮空也有出手聲，要在判定命中之前排進去。
+        let shooting = arm.as_ref().is_some_and(|r| r.thrown.is_some() || r.ammo.is_some());
+        let swing_wait = sounds::swing_delay(self.strike_len(wielded, shooting), shooting);
         let Ok(l) = &mut self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
         let (apos, az, str_, skill, intelligence) = (a.cur, a.tz, combat::effective(a, 0), combat::effective(a, 4), combat::effective(a, 2));
@@ -1959,7 +1965,7 @@ impl GameView {
             return;
         }
         if let Some(num) = sound {
-            self.music.swing(num);
+            self.sounds.push(swing_wait, num, false);
         }
         let (aim, shooting) = (t.cur, thrown.is_some() || spend.is_some());
         let style = wielded.and_then(|w| l.swing_styles.get(&w)).copied().unwrap_or(2);
@@ -2077,7 +2083,7 @@ impl GameView {
         }
         self.wounded(index, dmg, kind);
         if let Some(num) = wielded.and_then(|w| self.hit_sound(w, loosed)) {
-            self.music.swing(num);
+            self.queue_hit(num, wielded, shooting);
         }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
         if left <= 0 {
@@ -2129,13 +2135,17 @@ impl GameView {
             *rng ^= *rng << 17;
             (*rng % n.max(1) as u64) as u32
         });
-        // 同時只有一個音效：打中聲優先，沒打中才播出手聲。
-        let thud = out.struck.iter().find_map(|&(_, _, w, ranged)| self.hit_sound(w, ranged));
-        if let Some(num) = thud.or_else(|| out.swings.iter().find_map(|s| self.swing_sound(s.npc, s.weapon))) {
-            self.music.swing(num);
-        }
         for s in &out.swings {
             self.begin_strike(s.npc, s.weapon, s.to, s.shooting);
+            if let Some(num) = self.swing_sound(s.npc, s.weapon) {
+                self.queue_swing(num, s.weapon, s.shooting);
+            }
+        }
+        for &(_, attacker, weapon, ranged) in &out.struck {
+            if let Some(num) = self.hit_sound(weapon, ranged) {
+                let shooting = out.swings.iter().any(|s| s.npc == attacker && s.shooting);
+                self.queue_hit(num, Some(weapon), shooting);
+            }
         }
         let ours = |i: usize| i == 0 || self.data.as_ref().is_ok_and(|l| l.map.npcs.get(i).is_some_and(|n| n.follow));
         let hit = out.wounds.iter().any(|&(victim, ..)| ours(victim)) || out.struck.iter().any(|&(victim, ..)| ours(victim));
@@ -5142,6 +5152,7 @@ impl GameView {
         self.seared.clear();
         self.forget_gore();
         self.hurt = Default::default();
+        self.sounds.clear();
         self.errands = Default::default();
         self.trod.clear();
         self.strode.clear();

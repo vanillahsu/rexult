@@ -110,7 +110,7 @@ impl GameView {
         b.wait = SWING;
         let wielded = self.data.as_ref().ok().and_then(|l| self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max());
         if let Some(num) = self.swing_sound(0, wielded.map(|w| w.1)) {
-            self.music.swing(num);
+            self.queue_swing(num, wielded.map(|w| w.1), false);
         }
         let rng = &mut self.rng;
         let Ok(l) = &mut self.data else { return };
