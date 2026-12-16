@@ -232,6 +232,7 @@ mod hunger;
 mod keys;
 mod monsters;
 mod picture;
+mod placing;
 mod refusal;
 mod sailing;
 mod saves;
@@ -562,6 +563,8 @@ pub struct GameView {
     gore: barks::Gore,
     /// 游標正在閃的影格與到什麼時候。
     flash: Option<(usize, std::time::Instant)>,
+    /// 開著的容器視窗的擺放區：（視窗, 熱點 x, y, 區域）。
+    areas: Vec<(Win, f32, f32, placing::Area)>,
     /// 按住右鍵：朝滑鼠方向持續走。
     right: RightMouse<Point<Pixels>>,
     /// 左鍵按在地面上：位置與按下的時間。按得夠久就像右鍵一樣一路朝游標走。
@@ -917,6 +920,7 @@ impl GameView {
             battle: 0,
             gore: Default::default(),
             flash: None,
+            areas: Vec::new(),
             music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir), game.kind),
             name_override: Default::default(),
             inventory: inv0,
@@ -2423,6 +2427,7 @@ impl GameView {
     fn build_gumps(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         self.gump_rects.clear();
         self.bag_rects.clear();
+        self.areas.clear();
         let mut wins = self.build_gumps_inner(cx);
         let z = self.z.clone();
         let depth = |w: Win| z.iter().position(|x| *x == w).map_or(0, |p| p + 1);
@@ -2455,7 +2460,8 @@ impl GameView {
             let origin = (xl, ya);
             let mut kids = Vec::new();
             let visible: Vec<usize> = (0..items.len()).filter(|&n| !is_hidden(items[n].0)).collect();
-            for (pos, &n) in spread_in_area(visible.len(), area).into_iter().zip(&visible) {
+            self.areas.push((win, self.cur_root.0 + origin.0, self.cur_root.1 + origin.1, area));
+            for (pos, &n) in self.lay_out(&open, &visible, area).into_iter().zip(&visible) {
                 let (shape, frame, qty, quality) = items[n];
                 let from = open.clone();
                 if let Some(e) = self.gump_item(("citem", n), shape, frame, qty, quality, pos, origin, cx, move |t, n, cx| t.use_from_container(from.clone(), n, cx), None) {
@@ -2571,7 +2577,8 @@ impl GameView {
             if let Some((root, xl, ya)) = self.gump_frame(bg, (16.0 + gw, (self.view_h - bh - 8.0).max(8.0)), Win::NpcPack, cx) {
                 let origin = (xl, ya);
                 let mut kids = Vec::new();
-                for (pos, &n) in spread_in_area(rest.len(), area).into_iter().zip(rest.iter()) {
+                self.areas.push((Win::NpcPack, self.cur_root.0 + origin.0, self.cur_root.1 + origin.1, area));
+                for (pos, &n) in self.lay_out(&ContRef::top(Root::Npc(num)), &rest, area).into_iter().zip(rest.iter()) {
                     let (shape, frame, qty) = (items[n].shape, items[n].frame, items[n].quantity);
                     if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.use_from_npc(n, cx), None) {
                         kids.push(e);
@@ -2825,7 +2832,8 @@ impl GameView {
         if let Some((root, xl, ya)) = self.gump_frame(bg, (pack_x.max(8.0), 8.0), Win::Pack, cx) {
             let origin = (xl, ya);
             let mut kids = Vec::new();
-            for (pos, &n) in spread_in_area(rest.len(), area).into_iter().zip(rest.iter()) {
+            self.areas.push((Win::Pack, self.cur_root.0 + origin.0, self.cur_root.1 + origin.1, area));
+            for (pos, &n) in self.lay_out(&ContRef::top(Root::Inv), &rest, area).into_iter().zip(rest.iter()) {
                 let (shape, frame, qty) = (self.inventory[n].shape, self.inventory[n].frame, self.inventory[n].quantity);
                 if let Some(e) = self.gump_item(
                     ("pack", n),
@@ -4512,6 +4520,7 @@ impl GameView {
         // 目的地：某份清單，或地面（`None`）。
         let inv_top = ContRef::top(Root::Inv);
         let (wx, wy) = self.world_px(pos);
+        let onto_bag = bag.is_some();
         let dest: Option<ContRef> = if let Some(b) = bag {
             Some(b)
         } else {
@@ -4595,6 +4604,14 @@ impl GameView {
             match &d.src {
                 // 原地放下：只處理穿脫。
                 DragSrc::Item(from, n) if from == to => {
+                    // 在同一個視窗裡挪位置。
+                    if let Some(at) = over.filter(|_| !onto_bag).and_then(|w| self.gump_spot(w, pos, d.shape, d.frame)) {
+                        if let Some(it) = self.list_of(from).and_then(|v| v.get_mut(*n)) {
+                            it.pos = Some(at);
+                            self.dirty = true;
+                            self.dropped_sound();
+                        }
+                    }
                     if let (Root::Npc(num), true) = (&from.root, from.path.is_empty()) {
                         let worn = self.npc_worn(self.list(from)).iter().any(|w| w.1 == *n);
                         if over == Some(Win::Npc) && !worn {
@@ -4661,6 +4678,9 @@ impl GameView {
                 }
             }
         }
+        // 放在容器視窗裡的哪一點；丟到袋子圖示上的由畫面排。
+        let spot = over.filter(|w| !onto_bag && matches!(w, Win::Pack | Win::NpcPack | Win::Cont(_))).and_then(|w| self.gump_spot(w, pos, item.shape, item.frame));
+        item.pos = spot;
         // 拿別人的東西（Exult `Dragging_info::drop`）：從地上收走或搬超過兩格、從世界裡的容器拿出來。
         let stolen = item.owned
             && match (&d.src, &dest) {
@@ -6330,23 +6350,6 @@ fn actor_slot_pos(slot: u8) -> Option<(i32, i32)> {
         QUIVER => (37, 11),
         _ => return None,
     })
-}
-
-/// 在 `(w, h)` 的區域裡替 `n` 件物品排出中心座標：格子盡量大，放不下就互相重疊（原版也是）。
-fn spread_in_area(n: usize, (ax, ay, aw, ah): (i32, i32, i32, i32)) -> Vec<(i32, i32)> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let cell = (((aw * ah) as f32 / n as f32).sqrt().clamp(6.0, 20.0)) as i32;
-    let cols = (aw / cell).max(1) as usize;
-    (0..n)
-        .map(|i| {
-            let (c, r) = ((i % cols) as i32, (i / cols) as i32);
-            let rows = n.div_ceil(cols) as i32;
-            let ry = if rows * cell > ah { (r * (ah - cell)) / (rows - 1).max(1) } else { r * cell };
-            (ax + c * cell + cell / 2, ay + ry + cell / 2)
-        })
-        .collect()
 }
 
 /// `READY.DAT` 的欄位碼 → 紙娃娃欄位編號。

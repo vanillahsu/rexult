@@ -67,12 +67,14 @@ pub struct Item {
     pub owned: bool,
     /// 隊友的東西：玩家放在包裡、不穿戴的。沒標記的照 `READY.DAT` 推算。
     pub stowed: bool,
+    /// 在容器視窗裡的位置（熱點相對擺放區的像素）；`None` 由畫面排。
+    pub pos: Option<(u8, u8)>,
 }
 
 impl Item {
     /// 沒有內容物的一件（或一疊）東西。
     pub fn new(shape: u16, frame: u8, quantity: u16) -> Self {
-        Self { shape, frame, quantity, children: Vec::new(), circles: None, quality: 0, owned: false, stowed: false }
+        Self { shape, frame, quantity, children: Vec::new(), circles: None, quality: 0, owned: false, stowed: false, pos: None }
     }
 }
 
@@ -729,7 +731,7 @@ fn read_ireg(
         }
         if in_container {
             if let Some(items) = items.as_deref_mut() {
-                items.push(Item { shape, frame, quantity, children: kids, circles, quality: stored_quality(class, shape, qbyte), owned, stowed: false });
+                items.push(Item { shape, frame, quantity, children: kids, circles, quality: stored_quality(class, shape, qbyte), owned, stowed: false, pos: Some((raw[0], raw[1])) });
             }
         } else if !kids.is_empty() {
             if let Some(contents) = contents.as_deref_mut() {
