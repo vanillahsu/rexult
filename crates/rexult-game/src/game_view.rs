@@ -3193,7 +3193,6 @@ impl GameView {
                 let key = (o.tx, o.ty, o.tz, o.shape);
                 let empty = l.map.contents.get(&key).is_none_or(|v| v.is_empty());
                 self.open_window(ContRef::top(Root::World(key)));
-                self.show_inventory = true;
                 self.status = if empty { format!("{name}是空的").into() } else { format!("打開了{name}").into() };
             }
             return;
@@ -3206,35 +3205,9 @@ impl GameView {
             }
             return;
         }
-        let weight = l.weights.get(o.shape as usize).copied().unwrap_or(0);
-        self.status = if o.kind != ObjKind::Loose || weight == 0 {
-            format!("{name}沒有反應").into()
-        } else if dist > 3 {
-            format!("{name}太遠了，走近一點").into()
-        } else if {
-            let load = total_weight(&self.inventory, &l.weights);
-            let cap = l.map.npcs.first().map_or(100, |a| a.props[0] * 2) * 10;
-            load + weight as i64 > cap
-        } {
-            format!("{name}太重了，拿不動").into()
-        } else {
-            let mut it = Item::new(o.shape, o.frame, carried(l.infos.get(o.shape).class, o.shape, o.quality));
-            if let Ok(l) = &mut self.data {
-                it.circles = l.map.books.remove(&(o.tx, o.ty, o.tz, o.shape));
-                it.quality = stored_quality(l.infos.get(o.shape).class, o.shape, o.quality);
-                it.owned = l.map.owned.remove(&(o.tx, o.ty, o.tz, o.shape));
-            }
-            let stolen = it.owned;
-            self.inventory.push(it);
-            if let Ok(l) = &mut self.data {
-                l.map.objects[ci].remove(i);
-            }
-            self.dirty = true;
-            if stolen {
-                self.theft(cx);
-            }
-            format!("撿起了{name}").into()
-        };
+        // 沒有用途的東西雙擊不會有事（Exult `Game_object::activate` 只跑 usecode）；撿起要用拖的。
+        self.status = format!("{name}沒有反應").into();
+        cx.notify();
     }
 
     /// 對 `objects[ci][i]` 執行它的 usecode：把附近的物件做成快照交給 VM，結束後把差異套回世界。
