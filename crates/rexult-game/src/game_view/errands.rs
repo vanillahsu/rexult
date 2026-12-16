@@ -29,6 +29,7 @@ pub(super) struct Errands {
     /// 下一件差事前要等幾個 tick。
     rest: u32,
     lamp: Option<Errand>,
+    pub(super) work: super::work::Work,
 }
 
 /// 這個時刻要處理的外形（`minute` 是一天中的第幾分鐘）。清晨和黃昏沒事做。
@@ -56,6 +57,7 @@ impl GameView {
     pub(super) fn errands_tick(&mut self, cx: &mut Context<Self>) {
         self.thief_tick(cx);
         self.lamp_tick();
+        self.work_tick();
     }
 
     fn thief_tick(&mut self, cx: &mut Context<Self>) {

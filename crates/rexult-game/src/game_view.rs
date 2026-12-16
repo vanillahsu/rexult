@@ -247,6 +247,7 @@ mod status;
 mod traps;
 mod vortices;
 mod walks;
+mod work;
 
 pub(crate) struct Loaded {
     pub(crate) map: WorldMap,
