@@ -4289,7 +4289,6 @@ impl GameView {
             let (dx, dy) = (f32::from(pos.x - d.start.x), f32::from(pos.y - d.start.y));
             !d.active && dx * dx + dy * dy > 36.0
         };
-        if let Some((shape, frame)) = self.drag.as_ref().filter(|d| moved(d) && matches!(d.src, DragSrc::World(..))).map(|d| (d.shape, d.frame)) {
         // 搆不到的東西一開始就拿不起來（Exult `Dragging_info::start`）。
         let far = self.drag.as_ref().filter(|d| moved(d)).is_some_and(|d| match &d.src {
             DragSrc::World(ci, i) => {
@@ -4304,24 +4303,11 @@ impl GameView {
             cx.notify();
             return;
         }
+        if let Some((shape, frame)) = self.drag.as_ref().filter(|d| moved(d) && matches!(d.src, DragSrc::World(..))).map(|d| (d.shape, d.frame)) {
             if !self.cheats.hack_mover && self.immovable(shape) {
                 self.refuse_drag(shape, frame, cx);
                 return;
             }
-        }
-        // 搆不到的東西一開始就拿不起來（Exult `Dragging_info::start`）。
-        let far = self.drag.as_ref().filter(|d| moved(d)).is_some_and(|d| match &d.src {
-            DragSrc::World(ci, i) => {
-                let at = self.data.as_ref().ok().and_then(|l| l.map.objects.get(*ci)?.get(*i).map(|o| (o.tx, o.ty, o.tz)));
-                at.is_some_and(|at| !self.reaches(d.shape, d.frame, at, 5))
-            }
-            DragSrc::Item(r, _) => !self.reaches_root(r.root),
-        });
-        if far {
-            self.drag = None;
-            self.status = "搆不到".into();
-            cx.notify();
-            return;
         }
         let Some(d) = &mut self.drag else { return };
         d.active |= moved(d);
