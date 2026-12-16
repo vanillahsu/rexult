@@ -124,6 +124,9 @@ pub(crate) struct Call {
 /// 世界上的一個位置 `(x, y, z)`。
 type Spot = (u16, u16, u8);
 
+/// usecode 的「死亡」事件。
+const DIED: i64 = 7;
+
 #[derive(Default)]
 struct Effects {
     labels: Vec<(LabelAt, String)>,
@@ -480,7 +483,7 @@ impl GameView {
             (seed >> 16) % n.max(1)
         });
         let Some(victim) = l.map.npcs.get_mut(t) else { return };
-        victim.props[3] -= lost;
+        victim.lose_health(lost);
         if t != 0 && victim.is_dying() {
             self.bury(t, cx);
         }
@@ -492,6 +495,12 @@ impl GameView {
         let mut batch: Batch = Vec::new();
         for e in events {
             let (target, start) = match e {
+                Event::Beaten { npc } => {
+                    if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.iter_mut().find(|n| n.num == npc)) {
+                        n.beaten = true;
+                    }
+                    continue;
+                }
                 Event::Kill { npc } => {
                     self.deaths.push(npc);
                     continue;
@@ -803,6 +812,7 @@ impl GameView {
         }
         self.walk_tick();
         self.strike_tick(cx);
+        self.queue_beaten(cx);
         if !self.calls.is_empty() {
             let c = self.calls.remove(0);
             self.from_script = true;
@@ -873,6 +883,27 @@ impl GameView {
         self.mark_scripted();
     }
 
+    /// 比武被打敗的人：呼叫他的 usecode（事件 7），劇情在裡面決定投降或處死。
+    fn queue_beaten(&mut self, cx: &mut Context<Self>) {
+        use rexult_data::state::TOURNAMENT;
+        let talk = self.talk.read(cx);
+        let Ok(l) = &mut self.data else { return };
+        // 比武旗標由 usecode 設在虛擬機裡，抄一份到世界裡的人身上給各種扣血看。
+        for n in l.map.npcs.iter_mut() {
+            n.flags = n.flags & !(1 << TOURNAMENT) | u64::from(talk.npc_flag(n.num, TOURNAMENT)) << TOURNAMENT;
+        }
+        let base = l.base_npcs;
+        for (i, n) in l.map.npcs.iter_mut().enumerate() {
+            if !std::mem::take(&mut n.beaten) || n.unused {
+                continue;
+            }
+            let function = if i >= base { l.map.polymorphed.get(&i).copied().unwrap_or(n.shape) } else { 0x400 + n.num as u16 };
+            if !self.calls.iter().any(|c| c.function == function && c.event == DIED && c.npc == Some(i)) {
+                self.calls.push(Call { function, at: (n.cur.0, n.cur.1, n.tz), shape: n.shape, frame: n.frame, event: DIED, npc: Some(i) });
+            }
+        }
+    }
+
     /// script 的 `hit`：扣血，撐不住的倒下或死亡（Exult `reduce_health`）。
     fn script_hit(&mut self, num: usize, hps: i64, kind: i64, cx: &mut Context<Self>) {
         let Ok(l) = &mut self.data else { return };
@@ -883,7 +914,7 @@ impl GameView {
         }
         let hps = rexult_data::combat::resisted(l.monsters.get(&n.shape), hps, kind);
         // Exult 把生命值最低壓在 −50。
-        n.props[3] = (n.props[3] - hps).max(-50);
+        n.lose_health(hps.min(n.props[3] + 50));
         let (left, dying) = (n.props[3], n.is_dying());
         if num == 0 {
             self.status = if left <= 0 { "你昏倒了".into() } else { format!("你受到 {hps} 點傷害（剩 {left}）").into() };

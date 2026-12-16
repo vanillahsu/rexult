@@ -1998,7 +1998,7 @@ impl GameView {
         let dmg = if harmless || warded { 0 } else { combat::resisted(info, dealt, kind) };
         let weak = dmg > 0 && combat::weak_to(info, kind);
         let alive = t.props[3] > 0;
-        t.props[3] -= dmg;
+        t.lose_health(dmg);
         if weak {
             // 怪物的編號就是索引。
             self.seared.insert(t.num);
@@ -2094,7 +2094,7 @@ impl GameView {
         self.seared.extend(out.seared.iter().copied());
         if out.hurt > 0 {
             if let Some(a) = self.data.as_mut().ok().and_then(|l| l.map.npcs.first_mut()) {
-                a.props[3] -= out.hurt;
+                a.lose_health(out.hurt);
                 self.status = if a.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {} 點傷害（剩 {}）", out.hurt, a.props[3]).into() };
             }
         }

@@ -118,7 +118,7 @@ pub fn strike(npc: &mut Npc, points: i64, armor: i64, roll: &mut dyn FnMut(u32) 
         return 0;
     }
     let lost = usecode_damage(0, points, 0, armor, roll);
-    npc.props[3] -= lost;
+    npc.lose_health(lost);
     lost
 }
 

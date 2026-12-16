@@ -466,6 +466,7 @@ fn run() -> R<()> {
                         | Event::HaltScripts(_)
                         | Event::Summon { .. }
                         | Event::Kill { .. }
+                        | Event::Beaten { .. }
                         | Event::Resurrect { .. }
                         | Event::MoveParty { .. }
                         | Event::MoveNpc { .. }

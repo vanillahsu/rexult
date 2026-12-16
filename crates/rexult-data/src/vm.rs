@@ -301,6 +301,10 @@ impl NumberAsk {
 /// 供 UI 呈現的事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// 比武中的 NPC 被 usecode 打到要倒下了。
+    Beaten {
+        npc: usize,
+    },
     /// `SPRITES.VGA` 特效：掛在 `on`（跟著走）或固定在 `at`。
     Sprite {
         sprite: crate::effects::Sprite,
@@ -1282,7 +1286,18 @@ impl Vm {
             (seed % n.max(1) as u64) as u32
         });
         self.rng = seed;
-        self.npcs[npc].props[3] -= lost;
+        self.lose_health(npc, lost);
+    }
+
+    /// 和 [`crate::state::Npc::lose_health`] 一樣的比武規則，usecode 直接扣血時用。
+    fn lose_health(&mut self, npc: usize, amount: i64) {
+        let n = &mut self.npcs[npc];
+        let left = n.props[3] - amount;
+        if amount > 0 && left <= 0 && n.props[3] > 0 && n.flags >> crate::state::TOURNAMENT & 1 != 0 {
+            self.events.push(Event::Beaten { npc });
+        } else {
+            n.props[3] = left;
+        }
     }
 
     fn weapon_points(&self, shape: i64) -> Option<i64> {
@@ -3560,7 +3575,7 @@ impl Vm {
             }
             "reduce_health" => {
                 if let Some(n) = self.npc_of(&p(0)) {
-                    self.npcs[n].props[3] -= p(1).int();
+                    self.lose_health(n, p(1).int());
                 } else if let Some(i) = self.obj_of(&p(0)) {
                     let has_hp = self.hp_shapes.contains(&self.objs[i].shape);
                     let (shape, frame) = (self.objs[i].shape, self.objs[i].frame);

@@ -128,7 +128,7 @@ impl GameView {
             }
             let lost = field::damage(kind, n.props[2], &mut roll);
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
-            n.props[3] -= lost;
+            n.lose_health(lost);
             if kind == field::Field::Fire && lost > 0 && combat::weak_to(n.monster.then(|| l.monsters.get(&n.shape)).flatten(), 1) {
                 self.seared.insert(i);
             }

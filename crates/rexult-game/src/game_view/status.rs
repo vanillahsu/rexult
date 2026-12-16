@@ -124,7 +124,7 @@ impl GameView {
                     a.poison_wait = a.poison_wait.saturating_sub(1);
                     if a.poison_wait == 0 && !cured {
                         a.poison_wait = next_hurt;
-                        n.props[3] -= bite;
+                        n.lose_health(bite);
                         died = i != 0 && n.is_dying();
                         if i == 0 && bite > 0 {
                             self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("毒性發作（剩 {}）", n.props[3]).into() };

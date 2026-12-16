@@ -141,9 +141,26 @@ pub struct Npc {
     pub picked: Option<usize>,
     /// 作弊選單的無敵模式：打不倒。
     pub invulnerable: bool,
+    /// 比武中的人被打到要倒下了：遊戲端要呼叫他的 usecode（事件 7）。
+    pub beaten: bool,
 }
 
+/// Exult `Obj_flags::tournament`。
+pub const TOURNAMENT: u32 = 29;
+
 impl Npc {
+    /// 扣 `amount` 點生命。比武旗標的人不會被打倒（Exult `reduce_health`）：該倒下的那一擊
+    /// 不扣血，改記 `beaten` 讓劇情接手，回傳 true。
+    pub fn lose_health(&mut self, amount: i64) -> bool {
+        let left = self.props[3] - amount;
+        if amount > 0 && left <= 0 && self.props[3] > 0 && self.flags >> TOURNAMENT & 1 != 0 && !self.invulnerable {
+            self.beaten = true;
+            return true;
+        }
+        self.props[3] = left;
+        false
+    }
+
     /// usecode 的 `set_schedule_type`：停下來，在原地做新的活動。隊員仍照常跟隨。
     pub fn set_activity(&mut self, kind: u8, has_frame: &dyn Fn(u16, u8) -> bool) {
         self.schedule_type = kind;
@@ -826,6 +843,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             attack_mode: 0,
             picked: None,
             invulnerable: false,
+            beaten: false,
             items: Vec::new(),
             action: None,
             draw: None,
@@ -2218,6 +2236,7 @@ impl WorldMap {
             attack_mode: 0,
             picked: None,
             invulnerable: false,
+            beaten: false,
             items: Vec::new(),
             action: None,
             draw: None,
@@ -2456,6 +2475,18 @@ mod egg_tests {
 mod walk_frame_tests {
     use super::*;
     use crate::monsters::MonsterInfo;
+
+    #[test]
+    fn a_tournament_fighter_is_beaten_without_losing_health() {
+        let mut n = walker(1);
+        (n.props[3], n.flags) = (5, 1 << TOURNAMENT);
+        assert!(!n.lose_health(3));
+        assert!(n.lose_health(2), "該倒下的那一擊交給劇情");
+        assert_eq!((n.props[3], n.beaten), (2, true));
+        n.flags = 0;
+        assert!(!n.lose_health(2));
+        assert_eq!(n.props[3], 0);
+    }
 
     #[test]
     fn a_strike_turns_toward_the_target_and_ends_standing() {

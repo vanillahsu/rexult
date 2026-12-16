@@ -169,7 +169,7 @@ impl GameView {
                 self.seared.insert(i);
             }
             let lost = combat::resisted(info, lost, kind);
-            n.props[3] -= lost;
+            n.lose_health(lost);
             if lost > 0 {
                 out.wounded.push(i);
             }

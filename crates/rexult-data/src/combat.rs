@@ -637,7 +637,13 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             }
             let damage = resisted(info, damage, kind);
             let before = v.props[3];
-            v.props[3] -= damage;
+            if v.lose_health(damage) {
+                // 打敗了就收手。
+                if let Some(a) = npcs.get_mut(i) {
+                    a.opponent = None;
+                }
+                continue;
+            }
             if v.is_dying() {
                 v.flags |= DEAD;
                 v.unused = true;
