@@ -302,7 +302,7 @@ const PANEL: u16 = u16::MAX;
 const PAPERDOLL: u16 = u16::MAX - 1;
 
 /// 一份物品清單的根：主角背包、某位 NPC 身上、某個世界容器。
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Root {
     Inv,
     Npc(usize),
@@ -400,6 +400,14 @@ struct Pushed {
     conts: std::collections::HashMap<usize, Vec<Vec<usize>>>,
     /// 交給 VM 的法術書內容；回來沒變就不寫回。
     book: [u8; 9],
+}
+
+/// 東西拖到地圖上的落點。
+#[derive(Clone, Copy)]
+struct Spot {
+    at: (u16, u16, u8),
+    /// 併進那裡的同一疊。
+    merge: bool,
 }
 
 struct Drag {
@@ -3123,22 +3131,8 @@ impl GameView {
         use rexult_data::map::ObjKind;
         let Some((ax, ay)) = self.avatar() else { return };
         let Ok(l) = &self.data else { return };
-        // 附近被點到（不透明像素）的物件，偏好有 usecode 的、可移動的、最上層的。
         let has_uc = |shape: u16| self.talk.read(cx).has_usecode(shape);
-        let mut best: Option<((u8, bool, bool, u16, u16), usize, usize)> = None;
-        {
-            for ci in rexult_data::map::chunks_near(ax as i32, ay as i32, 16) {
-                for (i, o) in l.map.objects[ci].iter().enumerate() {
-                    if o.kind != ObjKind::Npc && o.tz < self.lift_cutoff && l.renderer.object_hit(o, wx, wy) {
-                        let key = pick_key(o, has_uc(o.shape));
-                        if best.is_none_or(|(k, _, _)| key > k) {
-                            best = Some((key, ci, i));
-                        }
-                    }
-                }
-            }
-        }
-        let Some((_, ci, i)) = best else {
+        let Some((ci, i)) = self.object_under((wx, wy), None, cx) else {
             // 點到空地：走過去（比 Exult 只認右鍵直覺）。
             self.walk_to_pixel(wx, wy);
             return;
@@ -3186,6 +3180,12 @@ impl GameView {
         }
         let dist = rexult_data::map::dist((o.tx, o.ty), (ax, ay));
         let locked = self.locked(o.shape);
+        let usable = uc || self.data.as_ref().is_ok_and(|l| l.infos.get(o.shape).class == 6);
+        if usable && dist <= 6 && !self.reaches(o.shape, o.frame, (o.tx, o.ty, o.tz), 6) {
+            self.status = format!("中間有東西擋著，搆不到{name}").into();
+            cx.notify();
+            return;
+        }
         if locked && !uc {
             self.status = format!("{name}鎖住了").into();
             return;
@@ -4125,7 +4125,7 @@ impl GameView {
     /// 清單 `r` 本身是哪個容器（背包與 NPC 身上的最上層不是容器）。
     fn container_shape(&self, r: &ContRef) -> Option<u16> {
         match r.path.split_last() {
-            Some((&n, parent)) => self.list(&ContRef { root: r.root.clone(), path: parent.to_vec() }).get(n).map(|i| i.shape),
+            Some((&n, parent)) => self.list(&ContRef { root: r.root, path: parent.to_vec() }).get(n).map(|i| i.shape),
             None => match r.root {
                 Root::World(k) => Some(k.3),
                 _ => None,
@@ -4154,7 +4154,7 @@ impl GameView {
 
     fn open_bag(&mut self, r: ContRef, cx: &mut Context<Self>) {
         if let Some((&n, parent)) = r.path.split_last() {
-            if self.is_main_pack(&ContRef { root: r.root.clone(), path: parent.to_vec() }, n) {
+            if self.is_main_pack(&ContRef { root: r.root, path: parent.to_vec() }, n) {
                 self.status = "背包裡的東西就在背包視窗".into();
                 cx.notify();
                 return;
@@ -4282,6 +4282,20 @@ impl GameView {
             !d.active && dx * dx + dy * dy > 36.0
         };
         if let Some((shape, frame)) = self.drag.as_ref().filter(|d| moved(d) && matches!(d.src, DragSrc::World(..))).map(|d| (d.shape, d.frame)) {
+        // 搆不到的東西一開始就拿不起來（Exult `Dragging_info::start`）。
+        let far = self.drag.as_ref().filter(|d| moved(d)).is_some_and(|d| match &d.src {
+            DragSrc::World(ci, i) => {
+                let at = self.data.as_ref().ok().and_then(|l| l.map.objects.get(*ci)?.get(*i).map(|o| (o.tx, o.ty, o.tz)));
+                at.is_some_and(|at| !self.reaches(d.shape, d.frame, at, 5))
+            }
+            DragSrc::Item(r, _) => !self.reaches_root(r.root),
+        });
+        if far {
+            self.drag = None;
+            self.status = "搆不到".into();
+            cx.notify();
+            return;
+        }
             if !self.cheats.hack_mover && self.immovable(shape) {
                 self.refuse_drag(shape, frame, cx);
                 return;
@@ -4319,30 +4333,101 @@ impl GameView {
     }
 
     /// 拖拉落點上的世界容器（箱子、袋子…）。
-    fn world_container_at(&self, wx: i32, wy: i32, skip: Option<(usize, usize)>) -> Option<ContainerKey> {
-        let Ok(l) = &self.data else { return None };
+    /// 主角伸手拿不拿得到這個位置的東西（最遠 `max` 格，牆和關著的門擋住）。
+    fn reaches(&self, shape: u16, frame: u8, at: (u16, u16, u8), max: i32) -> bool {
+        if self.cheats.hack_mover {
+            return true;
+        }
+        let Ok(l) = &self.data else { return false };
+        let Some(a) = l.map.npcs.first() else { return false };
+        let closed = &self.closed_doors;
+        let from = (a.cur.0.into(), a.cur.1.into(), a.tz.into());
+        l.col.can_reach(from, l.infos.dims(shape, frame), (at.0.into(), at.1.into(), at.2.into()), max, &|x, y| closed.contains(&(rexult_data::map::wrap(x), rexult_data::map::wrap(y))))
+    }
+
+    /// 開著的清單（背包、隊友、世界裡的容器）現在搆不搆得著。
+    fn reaches_root(&self, root: Root) -> bool {
+        match root {
+            Root::Inv => true,
+            Root::Npc(num) => {
+                let at = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().find(|n| n.num == num)).map(|n| (n.shape, n.cur, n.tz));
+                at.is_some_and(|(shape, cur, tz)| self.reaches(shape, 0, (cur.0, cur.1, tz), 5))
+            }
+            Root::World((x, y, z, shape)) => self.reaches(shape, 0, (x, y, z), 5),
+        }
+    }
+
+    /// 世界像素 `(wx, wy)` 上點得到的物件（不透明像素），偏好有 usecode 的、可移動的、最上層的。
+    fn object_under(&self, (wx, wy): (i32, i32), skip: Option<(usize, usize)>, cx: &Context<Self>) -> Option<(usize, usize)> {
+        use rexult_data::map::ObjKind;
         let (ax, ay) = self.avatar()?;
-        let (cx, cy) = (ax as i32 / 16, ay as i32 / 16);
-        let mut best: Option<(u8, ContainerKey)> = None;
-        {
-            for ci in rexult_data::map::chunks_near(cx * 16 + 8, cy * 16 + 8, 16) {
-                for (i, o) in l.map.objects[ci].iter().enumerate() {
-                    let near = rexult_data::map::dist((o.tx, o.ty), (ax, ay)) <= 5;
-                    if near
-                        && skip != Some((ci, i))
-                        && o.tz < self.lift_cutoff
-                        && l.infos.get(o.shape).class == 6
-                        && !self.locked(o.shape)
-                        && !items::forces_usecode(if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate }, o.shape, o.quality)
-                        && l.renderer.object_hit(o, wx, wy)
-                        && best.is_none_or(|b| o.tz >= b.0)
-                    {
-                        best = Some((o.tz, (o.tx, o.ty, o.tz, o.shape)));
+        let l = self.data.as_ref().ok()?;
+        let mut best: Option<((u8, bool, bool, u16, u16), usize, usize)> = None;
+        for ci in rexult_data::map::chunks_near(ax.into(), ay.into(), 16) {
+            for (i, o) in l.map.objects[ci].iter().enumerate() {
+                if o.kind != ObjKind::Npc && skip != Some((ci, i)) && o.tz < self.lift_cutoff && l.renderer.object_hit(o, wx, wy) {
+                    let key = pick_key(o, self.talk.read(cx).has_usecode(o.shape));
+                    if best.is_none_or(|(k, _, _)| key > k) {
+                        best = Some((key, ci, i));
                     }
                 }
             }
         }
-        best.map(|b| b.1)
+        best.map(|(_, ci, i)| (ci, i))
+    }
+
+    /// 拖到地圖上的東西會落在哪裡（Exult `Dragging_info::drop_on_map`）：游標下有同種的一疊就併進去，
+    /// 有別的東西就放到它上面，否則從原本的高度往上找放得下的地方。
+    fn drop_spot(&self, item: &Item, d: &Drag, (wx, wy): (i32, i32), cx: &Context<Self>) -> Result<Spot, &'static str> {
+        use rexult_data::map::{wrap, ObjKind};
+        let Ok(l) = &self.data else { return Err("那裡放不下") };
+        let Some(a) = l.map.npcs.first() else { return Err("那裡放不下") };
+        let (ax, ay, az) = (i32::from(a.cur.0), i32::from(a.cur.1), i32::from(a.tz));
+        let skip = match &d.src {
+            DragSrc::World(ci, i) => Some((*ci, *i)),
+            DragSrc::Item(..) => None,
+        };
+        let found = self.object_under((wx, wy), skip, cx).and_then(|(ci, i)| l.map.objects[ci].get(i).copied());
+        // 看不見的高度不能放。
+        let max = (az + 5).min(i32::from(self.lift_cutoff) - 1);
+        let size = l.infos.dims(item.shape, item.frame);
+        // 抬高的東西畫面位置往左上偏，格子要照高度換算。
+        let tile = |lift: i32| ((wx + 4 * lift).div_euclid(8), (wy + 4 * lift).div_euclid(8));
+        let fall = |lift: i32| {
+            let (tx, ty) = tile(lift);
+            l.col.drop_lift(size, (tx, ty), lift).filter(|&z| z > 0 || !l.col.is_water(tx, ty)).map(|z| (tx, ty, z))
+        };
+        let pile = found.filter(|o| o.kind == ObjKind::Loose && o.shape == item.shape && l.infos.get(o.shape).class == 3 && u16::from(o.quality & 0x7f) + item.quantity <= stacks::MAX_STACK);
+        let spot = if let Some(o) = pile {
+            Some((i32::from(o.tx), i32::from(o.ty), i32::from(o.tz)))
+        } else {
+            let on_top = match found {
+                Some(o) => {
+                    let top = i32::from(o.tz) + l.infos.dims(o.shape, o.frame).2;
+                    if top > max {
+                        return Err("放不上去");
+                    }
+                    fall(top)
+                }
+                None => None,
+            };
+            let start = match &d.src {
+                DragSrc::World(ci, i) => l.map.objects[*ci].get(*i).map_or(az, |o| i32::from(o.tz)),
+                DragSrc::Item(..) => az,
+            };
+            on_top.or_else(|| (start..=max).find_map(fall))
+        };
+        let Some((tx, ty, z)) = spot else { return Err("那裡放不下") };
+        if rexult_data::map::delta(ax, tx).abs().max(rexult_data::map::delta(ay, ty).abs()) > 5 {
+            return Err("太遠了，放不到那裡");
+        }
+        let at = (wrap(tx), wrap(ty), z.clamp(0, 15) as u8);
+        // 落點比人低時，從人的高度看過去也算（東西會掉下去）。
+        let reach = |lift: u8| self.reaches(item.shape, item.frame, (at.0, at.1, lift), 5);
+        if !reach(at.2) && !(i32::from(at.2) < az && reach(a.tz)) {
+            return Err("搆不到那裡");
+        }
+        Ok(Spot { at, merge: pile.is_some() })
     }
 
     /// 把拖拉的物品放到 `pos`：主角 gump（穿戴）、背包、容器或袋子、隊友，或世界地面。
@@ -4367,7 +4452,7 @@ impl GameView {
         let name = self.object_name(d.shape, d.frame, None, 1);
         let Ok(l) = &self.data else { return };
         let Some(av) = l.map.npcs.first() else { return };
-        let (ax, ay, az) = (av.cur.0 as i32, av.cur.1 as i32, av.tz);
+        let (ax, ay) = (av.cur.0 as i32, av.cur.1 as i32);
         let cap = av.props[0] * 2 * 10;
         let equippable = l.ready.get(&d.shape).is_some_and(|&s| s != NONE);
         // 來源物品（含內容物）。
@@ -4430,29 +4515,29 @@ impl GameView {
                         }
                         Some(ContRef::top(Root::Npc(num)))
                     }
-                    None => {
-                        let skip = match &d.src {
-                            DragSrc::World(ci, i) => Some((*ci, *i)),
-                            DragSrc::Item(..) => None,
-                        };
-                        self.world_container_at(wx, wy, skip).map(|k| ContRef::top(Root::World(k)))
-                    }
+                    // 地圖上的箱子、桌子：放在它上面（Exult `Container_game_object::drop` 只收身上的容器）。
+                    None => None,
                 },
             }
         };
-        // 地面落點。
+        // 放進容器或交給人之前也要搆得到。
+        if let Some(to) = &dest {
+            let same = matches!(&d.src, DragSrc::Item(r, _) if r.root == to.root);
+            if !same && !self.reaches_root(to.root) {
+                self.status = "搆不到".into();
+                return;
+            }
+        }
+        // 地面落點：格子、高度、併進去的那一疊。
         let mut ground = None;
         if dest.is_none() {
-            let (tx, ty) = ((wx + 4 * az as i32).div_euclid(8), (wy + 4 * az as i32).div_euclid(8));
-            if rexult_data::map::delta(ax, tx).abs().max(rexult_data::map::delta(ay, ty).abs()) > 5 {
-                self.status = "太遠了，放不到那裡".into();
-                return;
+            match self.drop_spot(&item, &d, (wx, wy), cx) {
+                Ok(spot) => ground = Some(spot),
+                Err(why) => {
+                    self.status = why.into();
+                    return;
+                }
             }
-            if l.col.blocked(tx, ty, az as i32) {
-                self.status = "那裡放不下".into();
-                return;
-            }
-            ground = Some((rexult_data::map::wrap(tx), rexult_data::map::wrap(ty)));
         }
         // 拿走一疊：先問要幾個（放回原來那份清單不用問），重量和容量照要拿的份量算。
         let stacked = l.infos.get(item.shape).class == 3 && item.quantity > 1;
@@ -4530,7 +4615,7 @@ impl GameView {
         let stolen = item.owned
             && match (&d.src, &dest) {
                 (DragSrc::World(..), Some(_)) => true,
-                (DragSrc::World(..), None) => src_key.zip(ground).is_some_and(|((x, y, ..), (tx, ty))| rexult_data::map::dist((x, y), (tx, ty)) > 2),
+                (DragSrc::World(..), None) => src_key.zip(ground).is_some_and(|((x, y, ..), spot)| rexult_data::map::dist((x, y), (spot.at.0, spot.at.1)) > 2),
                 (DragSrc::Item(from, _), to) => matches!(from.root, Root::World(_)) && to.as_ref().is_none_or(|t| t.root != from.root),
             };
         // 取出來源。
@@ -4617,13 +4702,13 @@ impl GameView {
                 }
             }
             None => {
-                let Some((tx, ty)) = ground else { return };
+                let Some(Spot { at: (tx, ty, tz), merge }) = ground else { return };
                 if let Ok(l) = &mut self.data {
-                    // 同一格已經有同一種的一疊就併進去。
-                    let pile = (l.infos.get(item.shape).class == 3).then(|| {
+                    // 放在同一種的一疊上就併進去。
+                    let pile = merge.then(|| {
                         l.map.objects[(ty as usize / 16) * 192 + tx as usize / 16]
                             .iter_mut()
-                            .find(|o| o.kind == ObjKind::Loose && (o.tx, o.ty, o.tz, o.shape) == (tx, ty, az, item.shape) && u16::from(o.quality & 0x7f) + item.quantity <= stacks::MAX_STACK)
+                            .find(|o| o.kind == ObjKind::Loose && (o.tx, o.ty, o.tz, o.shape) == (tx, ty, tz, item.shape) && u16::from(o.quality & 0x7f) + item.quantity <= stacks::MAX_STACK)
                     });
                     match pile.flatten() {
                         Some(o) => {
@@ -4631,9 +4716,9 @@ impl GameView {
                             o.quality = total.min(127) as u8;
                             o.frame = stacks::stack_frame(si, o.shape, o.frame, total, ammo);
                         }
-                        None => place_on_ground(&mut l.map, &l.infos, item, tx, ty, az),
+                        None => place_on_ground(&mut l.map, &l.infos, item, tx, ty, tz),
                     }
-                    touched.push((tx, ty, az));
+                    touched.push((tx, ty, tz));
                     self.dirty = true;
                     self.status = format!("放下了{name}").into();
                 }

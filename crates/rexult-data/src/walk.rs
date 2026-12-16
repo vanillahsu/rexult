@@ -188,6 +188,46 @@ impl Collision {
         supported
     }
 
+    /// 在 `lift` 放下佔地 `size` 的東西會停在哪個高度：往下最多掉 5 格找支撐
+    /// （Exult `Game_window::drop_at_lift`）；中途卡到東西或沒有支撐回傳 `None`。
+    pub fn drop_lift(&self, size: (i32, i32, i32), (x, y): (i32, i32), lift: i32) -> Option<i32> {
+        for z in (lift.saturating_sub(5).max(0)..=lift).rev() {
+            if self.fits(size, (x, y, z)) {
+                return Some(z);
+            }
+            let (xs, ys, zs) = size;
+            let overlaps = (y - ys.max(1) + 1..=y).any(|y| (x - xs.max(1) + 1..=x).any(|x| self.intervals(x, y).iter().any(|&(a, b)| a < z + zs.max(1) && b > z)));
+            if overlaps {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// 站在 `from` 的人伸手拿不拿得到佔地 `size`、位在 `at` 的東西（Exult `Fast_pathfinder_client::is_grabable`
+    /// 的簡化版）：相鄰一定拿得到；`max` 格以內要直線沒有牆或關著的門擋著（矮桌、櫃台不算），
+    /// 或是繞一小段路就走得到旁邊。
+    /// `max` 是最遠幾格。
+    pub fn can_reach(&self, from: (i32, i32, i32), size: (i32, i32, i32), at: (i32, i32, i32), max: i32, closed: &dyn Fn(i32, i32) -> bool) -> bool {
+        if (from.2 - at.2).abs() > 5 {
+            return false;
+        }
+        // 佔地裡離自己最近的那一格（佔地往 -x、-y 延伸）。
+        let near = |p: i32, edge: i32, len: i32| edge + delta(edge, p).clamp(1 - len.max(1), 0);
+        let (tx, ty) = (near(from.0, at.0, size.0), near(from.1, at.1, size.1));
+        let d = delta(from.0, tx).abs().max(delta(from.1, ty).abs());
+        // 目標自己佔的格子（雙開門）不算擋住。
+        let own = |x: i32, y: i32| (0..size.0.max(1)).contains(&delta(x, at.0)) && (0..size.1.max(1)).contains(&delta(y, at.1));
+        let shut = |x: i32, y: i32| !own(x, y) && closed(x, y);
+        // Exult 尋路的代價上限是直線距離的兩倍（至少 8 步）。
+        let around = || {
+            let tile = |x: i32, y: i32| (wrap(x), wrap(y));
+            let path = self.search(tile(from.0, from.1), tile(tx, ty), from.2, from.2, 400, &|x, y| shut(x, y));
+            path.is_some_and(|p| p.len() as i32 <= (2 * d).max(8))
+        };
+        d <= 1 || (d <= max && (self.clear_line((from.0, from.1), (tx, ty), from.2.max(at.2), &shut) || around()))
+    }
+
     fn intervals(&self, x: i32, y: i32) -> &[(i32, i32)] {
         self.solid.get(&cell(x, y).1).map_or(&[], |v| v.as_slice())
     }
@@ -467,5 +507,34 @@ mod wrap_tests {
         col.add_solid(3071, 100, 0, 10);
         assert_eq!(col.lift_at(-1, 100, 0, 3), col.lift_at(3071, 100, 0, 3));
         assert!(col.blocked(-1, 100, 0) && !col.clear_line((3070, 100), (2, 100), 0, &|_, _| false));
+    }
+
+    #[test]
+    fn walls_block_reaching_but_low_counters_do_not() {
+        let open = |_: i32, _: i32| false;
+        let bits = vec![0u64; TILES_PER_SIDE * TILES_PER_SIDE / 64];
+        let mut c = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        let from = (10, 10, 0);
+        assert!(c.can_reach(from, (1, 1, 1), (15, 10, 0), 5, &open));
+        assert!(!c.can_reach(from, (1, 1, 1), (16, 10, 0), 5, &open), "超過距離");
+        assert!(!c.can_reach(from, (1, 1, 1), (11, 10, 6), 5, &open), "別層樓");
+        c.add_solid(12, 10, 0, 2);
+        assert!(c.can_reach(from, (1, 1, 1), (14, 10, 0), 5, &open), "矮櫃台");
+        c.add_solid(12, 10, 0, 5);
+        assert!(c.can_reach(from, (1, 1, 1), (14, 10, 0), 5, &open), "繞得過去的柱子");
+        (0..=20).for_each(|y| c.add_solid(12, y, 0, 5));
+        assert!(!c.can_reach(from, (1, 1, 1), (14, 10, 0), 5, &open), "牆");
+        assert!(c.can_reach(from, (4, 1, 1), (14, 10, 0), 5, &open), "大東西伸過來的那一端相鄰");
+    }
+
+    #[test]
+    fn dropped_things_fall_onto_their_support() {
+        let bits = vec![0u64; TILES_PER_SIDE * TILES_PER_SIDE / 64];
+        let mut c = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        c.add_solid(10, 10, 0, 2);
+        assert_eq!(c.drop_lift((1, 1, 1), (10, 10), 2), Some(2), "桌面");
+        assert_eq!(c.drop_lift((1, 1, 1), (10, 10), 4), Some(2), "掉下來");
+        assert_eq!(c.drop_lift((1, 1, 1), (10, 10), 0), None, "卡在桌子裡");
+        assert_eq!(c.drop_lift((1, 1, 1), (11, 10), 3), Some(0));
     }
 }
