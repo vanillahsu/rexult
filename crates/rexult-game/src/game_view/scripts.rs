@@ -125,7 +125,7 @@ pub(crate) struct Call {
 type Spot = (u16, u16, u8);
 
 /// usecode 的「被武器打中」事件。
-const WEAPON_HIT: i64 = 4;
+pub(super) const WEAPON_HIT: i64 = 4;
 /// usecode 的「死亡」事件。
 const DIED: i64 = 7;
 
@@ -496,7 +496,7 @@ impl GameView {
         victim.lose_health(lost);
         let dying = t != 0 && victim.is_dying();
         self.wounded(t, lost, 0);
-        self.weapon_hit(t, attacker, weapon, cx);
+        self.weapon_hit(t, Some(attacker), weapon, cx);
         if dying {
             self.bury(t, cx);
         }
@@ -930,13 +930,15 @@ impl GameView {
         }
     }
 
-    /// 第 `attacker` 號 NPC 用 `weapon` 打中了第 `victim` 號：武器有 usecode 就對目標跑（Exult 事件 4）。
-    pub(super) fn weapon_hit(&mut self, victim: usize, attacker: usize, weapon: u16, cx: &mut Context<Self>) {
+    /// 第 `attacker` 號 NPC（爆炸、漩渦沒有）用 `weapon` 打中了第 `victim` 號：武器有 usecode 就對目標跑（Exult 事件 4）。
+    pub(super) fn weapon_hit(&mut self, victim: usize, attacker: Option<usize>, weapon: u16, cx: &mut Context<Self>) {
         let Ok(l) = &self.data else { return };
         let Some(&function) = l.weapon_usecode.get(&weapon) else { return };
         let Some(n) = l.map.npcs.get(victim).filter(|n| !n.unused) else { return };
         let call = Call { function, at: (n.cur.0, n.cur.1, n.tz), shape: n.shape, frame: n.frame, event: WEAPON_HIT, npc: Some(victim) };
-        self.talk.update(cx, |t, _| t.set_oppressor(victim, attacker));
+        if let Some(attacker) = attacker {
+            self.talk.update(cx, |t, _| t.set_oppressor(victim, attacker));
+        }
         // 同一個人身上還沒跑的同一招不重複排。
         if !self.calls.iter().any(|c| c.function == function && c.event == WEAPON_HIT && c.npc == Some(victim)) {
             self.calls.push(call);

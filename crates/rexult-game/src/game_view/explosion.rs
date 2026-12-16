@@ -142,12 +142,14 @@ impl GameView {
         let radius = blast_radius(l, sprite);
         let (points, damage_type) = shot_power(l, weapon, ammo);
         let powers = [Some(weapon), ammo].into_iter().flatten().filter_map(|s| l.powers.get(&s)).fold(0, |a, &b| a | b);
-        let mut out = Struck::default();
+        let mut out = Struck { weapon, ..Struck::default() };
         for i in 0..l.map.npcs.len() {
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             if n.unused || n.shape == 0 || (spare_party && (i == 0 || n.follow)) || !within(at, radius, (n.cur.0, n.cur.1, n.tz)) {
                 continue;
             }
+            // 免疫、沒扣到血的也會跑武器的 usecode（Exult `figure_hit_points`）。
+            out.reached.push(i);
             let armor = match i {
                 0 => combat::armor_of(&l.armor, worn.iter().copied()),
                 _ if n.monster => n.props[6],
@@ -185,6 +187,9 @@ impl GameView {
 
     /// 傷人之後：中毒之類的效果、狀態列與倒下的人。
     pub(super) fn aftermath(&mut self, struck: Struck, cause: &str, cx: &mut Context<Self>) {
+        for &i in &struck.reached {
+            self.weapon_hit(i, None, struck.weapon, cx);
+        }
         for (i, lost, kind) in struck.hits {
             self.wounded(i, lost, kind);
         }
@@ -210,6 +215,9 @@ pub(super) struct Struck {
     dead: Vec<usize>,
     /// 實際受傷的人。
     pub(super) wounded: Vec<usize>,
+    /// 用什麼打的、波及到誰。
+    weapon: u16,
+    reached: Vec<usize>,
 }
 
 /// 半徑是爆炸圖寬度的一半（以格計）。

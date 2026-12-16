@@ -2064,7 +2064,7 @@ impl GameView {
             }
         }
         if let Some(weapon) = wielded {
-            self.weapon_hit(index, 0, weapon, cx);
+            self.weapon_hit(index, Some(0), weapon, cx);
         }
         self.wounded(index, dmg, kind);
         if let Some(num) = wielded.and_then(|w| self.hit_sound(w, loosed)) {
@@ -2137,7 +2137,7 @@ impl GameView {
         }
         self.seared.extend(out.seared.iter().copied());
         for &(victim, attacker, weapon, _) in &out.struck {
-            self.weapon_hit(victim, attacker, weapon, cx);
+            self.weapon_hit(victim, Some(attacker), weapon, cx);
         }
         if out.hurt > 0 {
             if let Some(a) = self.data.as_mut().ok().and_then(|l| l.map.npcs.first_mut()) {
@@ -3644,7 +3644,8 @@ impl GameView {
         };
         // 排隊等著的時候怪物可能已經死了。
         if let (Some(n), Ok(l)) = (c.npc, &self.data) {
-            if n >= l.base_npcs && l.map.npcs.get(n).is_none_or(|m| m.unused) {
+            // 打死的那一下照樣要跑武器的 usecode（Exult 在扣血之後才呼叫）。
+            if n >= l.base_npcs && l.map.npcs.get(n).is_none_or(|m| m.unused && c.event != scripts::WEAPON_HIT) {
                 return;
             }
         }
@@ -3681,7 +3682,13 @@ impl GameView {
                 base.len() - 1
             })
         };
-        let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
+        let mut npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
+        // 剛被打死的目標也要讓 usecode 查得到位置。
+        if let Caller::Npc(n) = who {
+            if let Some(n) = l.map.npcs.get(n).filter(|n| n.unused) {
+                npc_pos.push((n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64)));
+            }
+        }
         let hour = (self.clock / 60) as i64;
         self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
