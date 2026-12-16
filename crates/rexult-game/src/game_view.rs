@@ -1911,6 +1911,11 @@ impl GameView {
             .ok()
             .and_then(|l| self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max())
             .map(|w| w.1);
+        // 弓弩：有箭就貼身也射（Exult）；沒箭了空手打。
+        let bow = wielded.is_some_and(|w| self.data.as_ref().is_ok_and(|l| combat::needs_ammo(&l.shots, w)));
+        let dry = bow && arm.as_ref().is_some_and(|r| r.ammo.is_none());
+        let wielded = wielded.filter(|_| !dry);
+        let bow = bow && !dry;
         let sound = self.swing_sound(0, wielded);
         // 箭和彈藥的能力：消耗掉之前先記下外形。
         let ammo = arm.as_ref().and_then(|r| r.ammo).and_then(|k| self.inventory.get(k)).map(|i| i.shape);
@@ -1926,6 +1931,9 @@ impl GameView {
             cx.notify();
             return;
         }
+        let note = if dry { "（彈藥用完，空手打）" } else { "" };
+        // 飛出去的一擊：隔得遠，或是用弓弩。
+        let loosed = d > 2 || bow;
         // 隔著牆或關著的門打不到；這裡就擋下，箭和投擲物不會消耗。
         let closed = &self.closed_doors;
         if d > 1 && !l.col.clear_line((apos.0 as i32, apos.1 as i32), (t.cur.0 as i32, t.cur.1 as i32), az as i32, &|x, y| closed.contains(&(x as u16, y as u16))) {
@@ -1944,7 +1952,7 @@ impl GameView {
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         // 飛行物的畫面等這段借用結束再放出去。
         let mut flight = None;
-        if d > 2 {
+        if loosed {
             let mut removed = Vec::new();
             let comes_back = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| s.returns);
             flight = wielded.map(|w| (t.cur, w, comes_back));
@@ -1989,7 +1997,7 @@ impl GameView {
         // 耗充能的武器（-2）充能還沒做，照一般命中算，才不會有用不完的爆炸。
         let at = (t.cur.0, t.cur.1, t.tz);
         let charged = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| s.uses == 3 && s.ammo == -2);
-        let ammo_shot = ammo.filter(|_| d > 2);
+        let ammo_shot = ammo.filter(|_| loosed);
         // 會丟的爆炸物貼身時拿在手上打，不引爆。
         let throwable = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| (1..=2).contains(&s.uses));
         if let Some((aim, weapon, comes_back)) = flight {
@@ -2005,16 +2013,15 @@ impl GameView {
         }
         let Ok(l) = &mut self.data else { return };
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
-        let weapon = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1)).copied().max().unwrap_or(1) as i64
-            + if d > 1 { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
+        let weapon = wielded.and_then(|w| l.weapons.get(&w)).copied().unwrap_or(1) as i64 + if d > 1 || bow { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
         let guard = combat::gear_shapes(t, &l.ready);
         let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, guard.iter().copied()) };
-        let bonus = if d > 1 { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
+        let bonus = if d > 1 || bow { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
         let mut rolls = dice.into_iter();
-        let Some(dealt) =
-            combat::strike(combat::hit_bonus(&l.hit_flags, [wielded, ammo.filter(|_| d > 1)]), skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| rolls.next().unwrap_or(0) % n.max(1))
-        else {
-            self.status = format!("沒打中{}", t.name).into();
+        let Some(dealt) = combat::strike(combat::hit_bonus(&l.hit_flags, [wielded, ammo.filter(|_| d > 1 || bow)]), skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| {
+            rolls.next().unwrap_or(0) % n.max(1)
+        }) else {
+            self.status = format!("沒打中{}{note}", t.name).into();
             cx.notify();
             return;
         };
@@ -2022,7 +2029,7 @@ impl GameView {
         let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
         let mut spare = power_dice[5];
         let dealt = combat::through_guard(dealt, t, str_, &mut |n| std::mem::take(&mut spare) % n.max(1));
-        let kind = [ammo.filter(|_| d > 1), wielded].into_iter().flatten().find_map(|s| l.damage_types.get(&s)).copied().unwrap_or(0);
+        let kind = [ammo.filter(|_| d > 1 || bow), wielded].into_iter().flatten().find_map(|s| l.damage_types.get(&s)).copied().unwrap_or(0);
         let info = t.monster.then(|| l.monsters.get(&t.shape)).flatten();
         let warded = combat::warded(&l.immunity, guard.iter().copied(), kind);
         let dmg = if harmless || warded { 0 } else { combat::resisted(info, dealt, kind) };
@@ -2040,7 +2047,7 @@ impl GameView {
         let flags = if dmg > 0 || harmless && !warded { combat::on_hit(powers, intelligence, t, &mut |_| dice.next().unwrap_or(0)) } else { Vec::new() };
         let index = t.num;
         let name = t.name.clone();
-        self.status = format!("打中{name}，傷害 {dmg}（剩 {}）", t.props[3].max(0)).into();
+        self.status = format!("打中{name}，傷害 {dmg}（剩 {}）{note}", t.props[3].max(0)).into();
         let left = t.props[3];
         if earned > 0 {
             if let Some(a) = l.map.npcs.first_mut() {
@@ -2052,7 +2059,7 @@ impl GameView {
             self.weapon_hit(index, 0, weapon, cx);
         }
         self.wounded(index, dmg, kind);
-        if let Some(num) = wielded.and_then(|w| self.hit_sound(w, d > 2)) {
+        if let Some(num) = wielded.and_then(|w| self.hit_sound(w, loosed)) {
             self.music.swing(num);
         }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。

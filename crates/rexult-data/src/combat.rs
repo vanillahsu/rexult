@@ -5,7 +5,7 @@
 
 use crate::monsters::{hit, power, Explosive, MonsterInfo};
 use crate::monsters::{ranged_attack, readied, WeaponShot};
-use crate::state::Npc;
+use crate::state::{Item, Npc};
 use crate::walk::Collision;
 use std::collections::{HashMap, HashSet};
 
@@ -421,6 +421,17 @@ fn info_reach(field: &Field, n: &Npc, weapon: Option<u16>) -> i32 {
     unarmed.then(|| field.monsters.get(&n.shape)).flatten().map_or(1, |m| i32::from(m.reach).max(1))
 }
 
+/// 要另外裝彈藥的遠程武器（弓、弩、火槍）。
+pub fn needs_ammo(shots: &HashMap<u16, WeaponShot>, weapon: u16) -> bool {
+    shots.get(&weapon).is_some_and(|s| s.uses == 3 && s.ammo > 0)
+}
+
+/// 身上有沒有這把武器吃的彈藥。
+fn has_ammo(items: &[Item], weapon: u16, shots: &HashMap<u16, WeaponShot>, families: &HashMap<u16, u16>) -> bool {
+    let Some(family) = shots.get(&weapon).and_then(|s| u16::try_from(s.ammo).ok()) else { return false };
+    items.iter().any(|a| a.quantity > 0 && (a.shape == family || families.get(&a.shape) == Some(&family)))
+}
+
 /// 每 250ms 一輪。`npcs[0]` 是聖者；`avatar_armor` 是聖者穿戴的防禦值；`roll(n)` 回傳 `0..n`。
 pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Outcome {
     let mut out = Outcome::default();
@@ -546,15 +557,19 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         // 身上傷害最高的武器；沒有就看這個外形本身是不是武器（怪物的爪牙）。
         // 隊友只用穿著的武器；其他人身上的都能用。
         let gear = if n.follow { std::borrow::Cow::Owned(readied(&n.items, field.ready)) } else { std::borrow::Cow::Borrowed(n.items.as_slice()) };
+        // 沒有彈藥的弓弩跳過，換下一把（Exult `Swap_weapons`）；都沒有就空手。
+        let loaded = |w: u16| !needs_ammo(field.shots, w) || has_ammo(&gear, w, field.shots, field.ammo_family);
         let weapon_shape = gear
             .iter()
-            .filter(|it| !it.stowed)
+            .filter(|it| !it.stowed && loaded(it.shape))
             .filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape)))
             .max()
             .map(|w| w.1)
             .or_else(|| field.weapons.contains_key(&n.shape).then_some(n.shape));
+        // 弓弩貼身也照射不誤（Exult `not_in_melee_range`）。天生的遠程攻擊不吃彈藥。
+        let bow = weapon_shape.is_some_and(|w| needs_ammo(field.shots, w) && has_ammo(&gear, w, field.shots, field.ammo_family));
         // 射得到（射程內、中間沒有牆）就站定了射。
-        let shot = (d > 1).then(|| ranged_attack(n.monster.then_some(n.shape), &gear, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
+        let shot = (d > 1 || bow).then(|| ranged_attack(n.monster.then_some(n.shape), &gear, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
             d <= (s.range as i32).min(RANGE) && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
         });
         let mut damage = 0;
@@ -567,7 +582,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let points = |s: Option<u16>| s.and_then(|s| field.weapons.get(&s)).map_or(1, |&w| i64::from(w));
         // 徒手的怪物有的手很長。
         let reach = info_reach(field, n, weapon_shape);
-        if d <= reach && (tz as i32 - z as i32).abs() <= 3 {
+        if d <= reach && (tz as i32 - z as i32).abs() <= 3 && !(bow && shot.is_some()) {
             n.path.clear();
             n.path_goal = None;
             if n.swing == 0 {
@@ -717,6 +732,15 @@ mod tests {
         n.flags |= 1 << CURSED | 1 << CHARMED;
         assert_eq!((effective(n, 0), effective(n, 4)), (17, 15));
         assert!(!hostile(n) && friendly(n), "被魅惑的敵人倒戈");
+    }
+
+    #[test]
+    fn only_launchers_need_ammo() {
+        let shot = |uses, ammo| WeaponShot { uses, range: 12, ammo, speed: 4, returns: false };
+        let shots = HashMap::from([(597, shot(3, 722)), (552, shot(2, -3))]);
+        assert!(needs_ammo(&shots, 597));
+        assert!(!needs_ammo(&shots, 552), "投擲物本身就是彈藥");
+        assert!(!needs_ammo(&shots, 1));
     }
 
     #[test]
@@ -989,5 +1013,47 @@ mod mode_tests {
         let friend = &map.npcs[3];
         assert!(friend.path.first().is_some_and(|&to| distance(to, (102, 100)) > 1), "離對手更遠");
         assert_eq!(map.npcs[1].props[3], 30, "沒有動手");
+    }
+
+    #[test]
+    fn a_bow_shoots_point_blank_and_is_dropped_without_arrows() {
+        let fight = |arrows: u16| {
+            let mut map = scene();
+            (map.npcs[0].follow, map.npcs[0].monster) = (false, false);
+            let archer = &mut map.npcs[1];
+            (archer.cur, archer.monster) = ((101, 100), false);
+            archer.items = vec![Item::new(597, 0, 1), Item::new(599, 0, 1)];
+            if arrows > 0 {
+                archer.items.push(Item::new(722, 0, arrows));
+            }
+            let (col, none) = (Collision::open(), Default::default());
+            let (armor, family, powers) = Default::default();
+            let shots = HashMap::from([(597, WeaponShot { uses: 3, range: 12, ammo: 722, speed: 4, returns: false })]);
+            let weapons = HashMap::from([(597, 9), (599, 5)]);
+            let field = Field {
+                col: &col,
+                closed: &none,
+                shots: &shots,
+                weapons: &weapons,
+                armor: &armor,
+                ready: &armor,
+                ammo_family: &family,
+                ammo_damage: &Default::default(),
+                monsters: &Default::default(),
+                damage_types: &Default::default(),
+                hit_flags: &Default::default(),
+                immunity: &Default::default(),
+                avatar_worn: &[],
+                powers: &powers,
+                explosive: &Default::default(),
+                party_fights: true,
+            };
+            let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+            let swing = out.swings.iter().find(|s| s.npc == 1).map(|s| (s.weapon, s.shooting));
+            let left = map.npcs[1].items.iter().filter(|i| i.shape == 722).map(|i| i.quantity).sum::<u16>();
+            (swing, out.bolts.len(), left)
+        };
+        assert_eq!(fight(3), (Some((Some(597), true)), 1, 2), "貼身照射");
+        assert_eq!(fight(0), (Some((Some(599), false)), 0, 0), "沒箭改用劍");
     }
 }
