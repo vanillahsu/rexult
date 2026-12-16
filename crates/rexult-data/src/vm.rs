@@ -120,6 +120,11 @@ fn atoi(s: &str) -> i64 {
     }
 }
 
+/// `click_on_item` 的回傳值（Exult）：`[物件或 0, x, y, z]`，腳本會直接拿後三項當座標。
+fn click_result(item: Value, (x, y, z): (i64, i64, i64)) -> Value {
+    Value::Array(vec![item, Value::Int(x), Value::Int(y), Value::Int(z)])
+}
+
 /// Exult `Usecode_value::operator==`。
 fn values_eq(a: &Value, b: &Value) -> bool {
     use Value::*;
@@ -1147,8 +1152,8 @@ impl Vm {
     /// 回覆 `click_on_item`：`Some(物件索引)` 點到物件、`None` 取消；`ground` 為點到地面的座標。
     pub fn provide_target(&mut self, obj: Option<usize>, ground: Option<(i64, i64, i64)>) {
         let r = match (obj, ground) {
-            (Some(i), _) => Self::obj_ref(i),
-            (None, Some((x, y, z))) => Value::Array(vec![Value::Int(x), Value::Int(y), Value::Int(z)]),
+            (Some(i), _) => click_result(Self::obj_ref(i), self.objs.get(i).map_or((0, 0, 0), |o| o.pos)),
+            (None, Some(at)) => click_result(Value::Int(0), at),
             _ => Value::Int(0),
         };
         self.answer_target(r);
@@ -1166,7 +1171,8 @@ impl Vm {
 
     /// 回覆 `click_on_item`：點到第 `npc` 號人物。
     pub fn provide_npc_target(&mut self, npc: usize) {
-        self.answer_target(Value::Ptr(npc as i32));
+        let at = self.npcs.get(npc).map_or((0, 0, 0), |n| n.pos);
+        self.answer_target(click_result(Value::Ptr(npc as i32), at));
     }
 
     fn answer_target(&mut self, r: Value) {
@@ -2540,6 +2546,12 @@ impl Vm {
     /// 引數若是 `[x, y, z]` 就是位置，否則取物件／NPC 的位置。
     fn pos_of(&self, v: &Value) -> Option<(i64, i64, i64)> {
         if let Value::Array(a) = v {
+            // `click_on_item` 的結果 `[物件或 0, x, y, z]`（Exult `get_position`）。
+            if let [_, x, y, z] = a.as_slice() {
+                if matches!((x, y, z), (Value::Int(_), Value::Int(_), Value::Int(_))) {
+                    return Some((x.int(), y.int(), z.int()));
+                }
+            }
             if a.len() >= 2 && a.iter().all(|x| matches!(x, Value::Int(_))) {
                 return Some((a[0].int(), a[1].int(), a.get(2).map_or(0, |z| z.int())));
             }
@@ -3627,7 +3639,11 @@ impl Vm {
             }
             "click_on_item" => match self.frames.last() {
                 // 武器打中時不用點選，目標就是被打中的（Exult `click_on_item` 的 `weapon` 特例）。
-                Some(f) if f.eventid == 4 && !matches!(f.caller, Value::Int(0) | Value::Undef) => f.caller.clone(),
+                Some(f) if f.eventid == 4 && !matches!(f.caller, Value::Int(0) | Value::Undef) => {
+                    let item = f.caller.clone();
+                    let at = self.pos_of(&item).unwrap_or_default();
+                    click_result(item, at)
+                }
                 _ => {
                     self.awaiting_target = true;
                     Value::Undef
@@ -3837,6 +3853,15 @@ mod tests {
         out.extend_from_slice(&(body.len() as u16).to_le_bytes());
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn click_results_carry_the_position() {
+        let vm = Vm::new(GameKind::BlackGate, &[]);
+        for item in [Value::Int(0), Value::Ptr(3)] {
+            assert_eq!(vm.pos_of(&click_result(item, (10, 20, 1))), Some((10, 20, 1)));
+        }
+        assert_eq!(vm.pos_of(&Value::Array(vec![Value::Int(10), Value::Int(20), Value::Int(1)])), Some((10, 20, 1)));
     }
 
     #[test]

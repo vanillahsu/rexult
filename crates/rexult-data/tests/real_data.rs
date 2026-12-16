@@ -2912,3 +2912,24 @@ fn people_have_swing_frames() {
         }
     }
 }
+
+/// 黑門的武器 782：腳本拿 `click_on_item` 的座標放效果，要落在被打中的人身上。
+#[test]
+fn weapon_usecode_places_its_effects_on_the_victim() -> Result<(), Box<dyn std::error::Error>> {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::vm::{Value, Vm};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return Ok(()) };
+    let infos = ShapeInfos::load(&g)?;
+    let mut m = WorldMap::load(&g)?;
+    m.add_initial_state(&g, &infos)?;
+    let table = rexult_data::monsters::read_weapon_usecode(&g)?;
+    let (Some(&function), Some(victim)) = (table.get(&782), m.npcs.get(1)) else { return Err("缺武器或人物".into()) };
+    let at = (i64::from(victim.cur.0), i64::from(victim.cur.1), i64::from(victim.tz));
+    let mut vm = Vm::for_game(&g, None)?;
+    vm.load_npcs(&m.npcs);
+    vm.start(u32::from(function), Value::Ptr(1), 4, &[])?;
+    vm.run();
+    let made: Vec<_> = vm.objs.iter().filter(|o| o.created).map(|o| o.pos).collect();
+    assert_eq!(made, vec![at, at]);
+    Ok(())
+}
