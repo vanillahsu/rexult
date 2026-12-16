@@ -60,6 +60,7 @@ impl GameView {
     }
 
     pub(super) fn effect_tick(&mut self, cx: &mut Context<Self>) {
+        self.watch_edges(cx);
         if self.effects.is_empty() && self.lightning == 0 && self.quake == 0 && self.hurt.idle() {
             return;
         }

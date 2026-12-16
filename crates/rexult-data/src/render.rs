@@ -25,7 +25,9 @@ pub struct MapRenderer {
     /// 平滑捲動時主角不跟著畫面移動：`(tx, ty, dx, dy)` 是主角所在的格子與多畫的像素位移。
     pub slide: std::cell::Cell<Option<(u16, u16, i32, i32)>>,
     /// 剛挨打、要描紅邊的人所在的格子。
-    pub outlined: std::cell::RefCell<Vec<(u16, u16)>>,
+    pub outlined: std::cell::RefCell<Vec<(u16, u16, Edge)>>,
+    /// 各種邊色在調色盤裡的編號。
+    edges: [u8; 6],
     /// 這一格改用的整套調色盤（受傷閃紅）。
     pub instead: std::cell::RefCell<Option<Palette>>,
 }
@@ -209,7 +211,9 @@ impl MapRenderer {
                 v
             })
             .collect();
+        let edges = Edge::ALL.map(|e| palette.nearest(e.rgb()));
         Self {
+            edges,
             shapes,
             infos,
             palette,
@@ -497,12 +501,17 @@ impl MapRenderer {
                         if let Some((_, _, dx, dy)) = self.slide.get().filter(|s| o.kind == ObjKind::Npc && (s.0, s.1) == (o.tx, o.ty)) {
                             at = (at.0 + dx, at.1 + dy);
                         }
-                        let hit = o.kind == ObjKind::Npc && self.outlined.borrow().contains(&(o.tx, o.ty));
-                        let edged = hit.then(|| outline(f, self.palette.nearest(HIT_RED)));
+                        let edge = (o.kind == ObjKind::Npc).then(|| self.outlined.borrow().iter().find(|e| (e.0, e.1) == (o.tx, o.ty)).map(|e| self.edges[e.2 as usize])).flatten();
+                        let edged = edge.map(|color| outline(f, color));
                         let f = edged.as_ref().unwrap_or(f);
                         if o.kind == ObjKind::Npc && o.quality == 1 {
                             // 隱形的隊員：隔一點畫一點。
-                            let pixels = f.pixels.iter().enumerate().map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) { p } else { TRANSPARENT }).collect();
+                            let pixels = f
+                                .pixels
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) || edge.is_some_and(|c| p == u16::from(c)) { p } else { TRANSPARENT })
+                                .collect();
                             self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at.0, at.1);
                         } else {
                             self.blit(&mut under, (w, h), o.shape, f, at.0, at.1);
@@ -571,8 +580,33 @@ impl MapRenderer {
     }
 }
 
-/// Exult 的 `HIT_PIXEL`：6 位元 (63, 4, 4)。
-const HIT_RED: [u8; 3] = [255, 16, 16];
+/// 人物描邊的種類（Exult `Pixel_colors`）；同時有幾種時排前面的優先。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    Hit,
+    Charmed,
+    Paralyzed,
+    Protected,
+    Cursed,
+    Poisoned,
+}
+
+impl Edge {
+    const ALL: [Edge; 6] = [Edge::Hit, Edge::Charmed, Edge::Paralyzed, Edge::Protected, Edge::Cursed, Edge::Poisoned];
+
+    /// Exult 的 6 位元顏色換成 8 位元。
+    fn rgb(self) -> [u8; 3] {
+        let six = match self {
+            Edge::Hit => [63, 4, 4],
+            Edge::Charmed => [30, 40, 63],
+            Edge::Paralyzed => [49, 27, 49],
+            Edge::Protected => [62, 62, 55],
+            Edge::Cursed => [62, 62, 5],
+            Edge::Poisoned => [4, 63, 4],
+        };
+        six.map(|v: u32| (v * 255 / 63) as u8)
+    }
+}
 
 /// Exult `paint_rle_outline`：每一段的兩端，以及最上、最下一列，改成 `color`。
 fn outline(f: &Frame, color: u8) -> Frame {
