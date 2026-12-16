@@ -495,6 +495,7 @@ impl GameView {
         let Some(victim) = l.map.npcs.get_mut(t) else { return };
         victim.lose_health(lost);
         let dying = t != 0 && victim.is_dying();
+        self.wounded(t, lost, 0);
         self.weapon_hit(t, attacker, weapon, cx);
         if dying {
             self.bury(t, cx);
@@ -954,6 +955,7 @@ impl GameView {
         // Exult 把生命值最低壓在 −50。
         n.lose_health(hps.min(n.props[3] + 50));
         let (left, dying) = (n.props[3], n.is_dying());
+        self.wounded(num, hps, kind);
         if num == 0 {
             self.status = if left <= 0 { "你昏倒了".into() } else { format!("你受到 {hps} 點傷害（剩 {left}）").into() };
         } else if dying {

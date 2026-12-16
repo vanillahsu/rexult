@@ -38,6 +38,7 @@ impl GameView {
             l.map.polymorph(num, original);
         }
         let Some(t) = l.map.npcs.get_mut(num).filter(|t| num > 0 && !t.invulnerable) else { return };
+        let foe = !t.follow && t.alignment >= 2;
         t.flags |= DEAD;
         t.unused = true;
         t.follow = false;
@@ -72,6 +73,9 @@ impl GameView {
         self.status = format!("{name}倒下了").into();
         self.talk.update(cx, |t, _| t.set_npc_flag(num, 4));
         self.dirty = true;
+        if foe {
+            self.foe_died(cx);
+        }
     }
 
     /// 復活 NPC `num`：屍體（地上、容器裡或背包裡）消失，東西和人都回來。

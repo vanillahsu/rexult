@@ -171,6 +171,7 @@ impl GameView {
             let lost = combat::resisted(info, lost, kind);
             n.lose_health(lost);
             if lost > 0 {
+                out.hits.push((i, lost, kind));
                 out.wounded.push(i);
             }
             if i == 0 && lost > 0 {
@@ -184,6 +185,9 @@ impl GameView {
 
     /// 傷人之後：中毒之類的效果、狀態列與倒下的人。
     pub(super) fn aftermath(&mut self, struck: Struck, cause: &str, cx: &mut Context<Self>) {
+        for (i, lost, kind) in struck.hits {
+            self.wounded(i, lost, kind);
+        }
         for (i, flag) in struck.afflicted {
             self.hit_affliction(i, flag, cx);
         }
@@ -199,6 +203,8 @@ impl GameView {
 /// 一次範圍傷害的結果。
 #[derive(Default)]
 pub(super) struct Struck {
+    /// 扣到血的：（誰, 傷害, 傷害種類）。
+    hits: Vec<(usize, i64, u8)>,
     afflicted: Vec<(usize, u32)>,
     avatar: Option<(i64, i64)>,
     dead: Vec<usize>,

@@ -214,6 +214,7 @@ fn direction(dx: f32, dy: f32) -> usize {
 
 mod ambient;
 mod autofight;
+mod barks;
 mod bash;
 mod bg_intro;
 mod cheats;
@@ -557,6 +558,7 @@ pub struct GameView {
     music: crate::audio::Music,
     /// 戰鬥音樂：0 = 無；>0 = 戰鬥中，數字是離開戰鬥還要等幾個 tick。
     battle: u8,
+    gore: barks::Gore,
     /// 按住右鍵：朝滑鼠方向持續走。
     right: RightMouse<Point<Pixels>>,
     /// 左鍵按在地面上：位置與按下的時間。按得夠久就像右鍵一樣一路朝游標走。
@@ -910,6 +912,7 @@ impl GameView {
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
             show_help: true,
             battle: 0,
+            gore: Default::default(),
             music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir), game.kind),
             name_override: Default::default(),
             inventory: inv0,
@@ -1254,6 +1257,7 @@ impl GameView {
         }
         if self.dying.is_none() {
             self.hunger_tick(cx);
+            self.drip();
         }
         let hidden = !self.is_si && self.frozen(cx);
         let Ok(l) = &mut self.data else { return };
@@ -2038,6 +2042,10 @@ impl GameView {
         if let Some(weapon) = wielded {
             self.weapon_hit(index, 0, weapon, cx);
         }
+        self.wounded(index, dmg, kind);
+        if let Some(num) = wielded.and_then(|w| self.hit_sound(w, d > 2)) {
+            self.music.swing(num);
+        }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
         if left <= 0 {
             self.provoke(num, cx);
@@ -2088,31 +2096,23 @@ impl GameView {
             *rng ^= *rng << 17;
             (*rng % n.max(1) as u64) as u32
         });
-        // 同時只有一個音效，這一輪播第一個有聲音的出手。
-        if let Some(num) = out.swings.iter().find_map(|s| self.swing_sound(s.npc, s.weapon)) {
+        // 同時只有一個音效：打中聲優先，沒打中才播出手聲。
+        let thud = out.struck.iter().find_map(|&(_, _, w, ranged)| self.hit_sound(w, ranged));
+        if let Some(num) = thud.or_else(|| out.swings.iter().find_map(|s| self.swing_sound(s.npc, s.weapon))) {
             self.music.swing(num);
         }
         for s in &out.swings {
             self.begin_strike(s.npc, s.weapon, s.to, s.shooting);
         }
-        if out.engaged {
-            if self.battle == 0 {
-                let t = if self.rand(100) < 50 { 11 } else { 12 };
-                self.music.play(t, true);
-            }
-            self.battle = 24;
-        } else if self.battle > 0 {
-            self.battle -= 1;
-            if self.battle == 0 {
-                self.music.play(9, false); // 戰鬥結束
-            }
-        }
+        self.battle_music(out.engaged, cx);
+        let attackers: Vec<usize> = out.swings.iter().map(|s| s.npc).collect();
+        self.battle_cries(&attackers, &out.fled);
         for b in &out.bolts {
             let returns = self.data.as_ref().ok().and_then(|l| l.shots.get(&b.weapon)).is_some_and(|s| s.returns);
             self.shoot(b.shooter, b.to, b.weapon, b.ammo, returns);
         }
         self.seared.extend(out.seared.iter().copied());
-        for &(victim, attacker, weapon) in &out.struck {
+        for &(victim, attacker, weapon, _) in &out.struck {
             self.weapon_hit(victim, attacker, weapon, cx);
         }
         if out.hurt > 0 {
@@ -2120,6 +2120,9 @@ impl GameView {
                 a.lose_health(out.hurt);
                 self.status = if a.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {} 點傷害（剩 {}）", out.hurt, a.props[3]).into() };
             }
+        }
+        for &(victim, lost, kind) in &out.wounds {
+            self.wounded(victim, lost, kind);
         }
         for d in out.blasts {
             self.detonate(d);
@@ -5078,6 +5081,7 @@ impl GameView {
         self.ailments.clear();
         self.slime_hp.clear();
         self.seared.clear();
+        self.forget_gore();
         self.errands = Default::default();
         self.trod.clear();
         self.strode.clear();

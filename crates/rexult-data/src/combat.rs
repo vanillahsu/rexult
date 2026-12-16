@@ -164,8 +164,12 @@ pub struct Outcome {
     pub engaged: bool,
     /// 聖者這一輪受到的傷害（由呼叫端扣）。
     pub hurt: i64,
-    /// 這一輪打中的：（目標, 出手的 NPC, 武器 shape）；武器的 usecode 由呼叫端跑。
-    pub struck: Vec<(usize, usize, u16)>,
+    /// 這一輪打中的：（目標, 出手的 NPC, 武器 shape, 是否遠射）；武器的 usecode 與打中聲由呼叫端處理。
+    pub struck: Vec<(usize, usize, u16, bool)>,
+    /// 實際扣到血的：（目標, 傷害, 傷害種類）。
+    pub wounds: Vec<(usize, i64, u8)>,
+    /// 這一輪在逃命的。
+    pub fled: Vec<usize>,
     /// 這一輪被打中弱點的怪物。
     pub seared: Vec<usize>,
     /// 射出的彈道。
@@ -493,6 +497,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             out.busy.push(i);
         }
         if wounded || timid {
+            out.fled.push(i);
             let threat = if timid { npcs.get(t).map_or(apos, |v| v.cur) } else { apos };
             let Some(n) = npcs.get_mut(i) else { continue };
             let gap = distance(pos, threat);
@@ -608,7 +613,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         }
         let Some(powers) = hit else { continue };
         // 護甲擋掉傷害也算打中（Exult `figure_hit_points`）。
-        out.struck.extend(weapon.map(|w| (t, i, w)));
+        let ranged = out.swings.last().is_some_and(|s| s.npc == i && s.shooting);
+        out.struck.extend(weapon.map(|w| (t, i, w, ranged)));
         let kind = [ammo, weapon].into_iter().flatten().find_map(|s| field.damage_types.get(&s)).copied().unwrap_or(0);
         if npcs.get(t).is_some_and(|v| match t {
             0 => warded(field.immunity, field.avatar_worn.iter().copied(), kind),
@@ -634,12 +640,14 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         }
         if t == 0 {
             out.hurt += damage;
+            out.wounds.push((t, damage, kind));
         } else if let Some(v) = npcs.get_mut(t) {
             let info = v.monster.then(|| field.monsters.get(&v.shape)).flatten();
             if weak_to(info, kind) {
                 out.seared.push(t);
             }
             let damage = resisted(info, damage, kind);
+            out.wounds.push((t, damage, kind));
             let before = v.props[3];
             if v.lose_health(damage) {
                 // 打敗了就收手。
