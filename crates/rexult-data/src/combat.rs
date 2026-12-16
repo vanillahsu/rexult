@@ -454,15 +454,19 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             .filter(|&(j, t)| j != i && (t.tz as i32 - z as i32).abs() <= 3 && visible(t) && if foe { friendly(t) } else { hostile(t) && distance(t.cur, apos) <= RANGE })
             .map(|(j, t)| (distance(pos, t.cur), j))
             .collect();
-        let nearest = match npcs.get(i).filter(|n| n.follow) {
+        // 盯上的打到底（Exult 的 target）：還活著、醒著、在附近就不換。
+        let kept = npcs.get(i).and_then(|me| me.picked).and_then(|p| foes.iter().find(|f| f.1 == p && f.0 <= RANGE && npcs.get(p).is_some_and(|t| !t.knocked_out())).copied());
+        let nearest = kept.or_else(|| match npcs.get(i).filter(|n| n.follow) {
             Some(me) => choose(npcs, me, &foes, roll).and_then(|c| foes.iter().find(|f| f.1 == c).copied()),
             None => foes.iter().min().copied(),
-        };
+        });
         let avatar_seen = npcs.first().is_some_and(visible);
         let avatar_up = avatar_seen && npcs.first().is_some_and(|a| !a.knocked_out());
+        let on_avatar = npcs.get(i).is_some_and(|me| me.picked == Some(0));
         let target = match nearest {
             _ if forced.is_some() => forced,
-            Some((d, j)) if !foe || d < d_avatar || !avatar_up => Some(j),
+            _ if foe && avatar_up && on_avatar && d_avatar <= RANGE => Some(0),
+            Some((d, j)) if !foe || kept.is_some() || d < d_avatar || !avatar_up => Some(j),
             _ if foe && avatar_up => Some(0),
             // 沒有醒著的對手了，才打昏倒的（Exult 同樣如此），重傷到一定程度就會死。
             _ if foe && avatar_seen => Some(
@@ -488,17 +492,16 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         };
         n.action = None;
         n.picked = Some(t);
-        out.engaged |= foe || forced.is_some();
-        // 重傷的怪物逃跑：挑一個離聖者最遠的相鄰可走格。隊友選了逃跑、或只剩一口氣（死戰除外）就躲開對手。
-        let info = n.monster.then(|| field.monsters.get(&n.shape)).flatten();
-        let wounded = foe && n.monster && n.props[3] < 3 && n.props[0] > 4 && !info.is_some_and(|m| m.cant_die);
-        let timid = n.follow && (n.attack_mode == mode::FLEE || n.attack_mode != mode::BERSERK && n.props[3] < 3);
-        if timid {
+        // 重傷的逃跑（Exult `approach_foe`）：選了逃跑、或只剩不到 3 點（死戰與打不死的除外）。
+        let cant_die = n.monster && field.monsters.get(&n.shape).is_some_and(|m| m.cant_die);
+        let flees = !cant_die && (n.attack_mode == mode::FLEE || n.attack_mode != mode::BERSERK && n.props[3] < 3);
+        if flees && n.follow {
             out.busy.push(i);
         }
-        if wounded || timid {
+        if flees {
             out.fled.push(i);
-            let threat = if timid { npcs.get(t).map_or(apos, |v| v.cur) } else { apos };
+            // 躲開正在對付的人。
+            let threat = npcs.get(t).map_or(apos, |v| v.cur);
             let Some(n) = npcs.get_mut(i) else { continue };
             let gap = distance(pos, threat);
             let mut best: Option<(i32, (u16, u16))> = None;
@@ -520,6 +523,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             }
             continue;
         }
+        out.engaged |= foe || forced.is_some();
         if foe {
             out.casters.push(i);
         } else if n.follow {

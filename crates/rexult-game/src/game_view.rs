@@ -1474,10 +1474,19 @@ impl GameView {
                 rexult_data::state::EggEvent::Monster { data: (d1, d2, d3), x, y, z } => {
                     // Exult：data3 > 0 時 shape = data3、frame = data2 低 8 位元；否則 shape = data2 低 10 位元、frame = data2 >> 10。
                     let (shape, frame) = if d3 > 0 { (d3, (d2 & 0xff) as u8) } else { (d2 & 0x3ff, (d2 >> 10) as u8) };
-                    let (sched, align, cnt) = (d1 >> 8, (d1 & 3) as u8, ((d1 & 0xff) >> 2).clamp(1, 6));
+                    let (sched, align, most) = (d1 >> 8, (d1 & 3) as u8, (d1 & 0xff) >> 2);
+                    // 寫幾隻就最多幾隻，實際出幾隻隨機（Exult `Monster_egg`）。
+                    let cnt = if most > 1 {
+                        self.rng ^= self.rng << 13;
+                        self.rng ^= self.rng >> 7;
+                        self.rng ^= self.rng << 17;
+                        1 + (self.rng % u64::from(most)) as u16
+                    } else {
+                        most
+                    };
                     let info = l.monsters.get(&shape).copied().unwrap_or_default();
                     // 只數還在的：死掉、清掉的怪物仍佔清單位置。
-                    if shape == 0 || l.map.npcs.iter().skip(l.base_npcs).filter(|n| !n.unused).count() >= MAX_MONSTERS {
+                    if shape == 0 || cnt == 0 || l.map.npcs.iter().skip(l.base_npcs).filter(|n| !n.unused).count() >= MAX_MONSTERS {
                         continue;
                     }
                     let mut placed = 0;

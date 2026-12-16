@@ -2797,7 +2797,8 @@ fn weapons_and_monsters_have_attack_sounds() {
         };
         let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
         m.npcs.truncate(1);
-        let info = monsters.values().next().copied().unwrap();
+        // 要挑夠壯的：剩不到 3 點生命的小動物會直接逃。
+        let info = monsters.iter().filter(|(_, i)| i.strength >= 3).min_by_key(|(&shape, _)| shape).map(|(_, &i)| i).unwrap();
         let foe = m.spawn_monster("敵".into(), 501, 0, (a.0 + 1, a.1, z), 2, &info);
         let mut roll = |_: u32| 0;
         let out = tick(&mut m.npcs, &field, 0, &mut roll);
