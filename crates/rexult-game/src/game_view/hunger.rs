@@ -152,6 +152,8 @@ impl GameView {
             n.props[HEALTH] -= 1;
             let dying = n.is_dying();
             self.dirty = true;
+            // Exult `starvation_damage`（3）：喊痛、閃紅，不流血。
+            self.wounded(i, 1, 3);
             // 聖者的死亡由 `check_avatar_death` 處理。
             if dying && i != 0 {
                 self.bury(i, cx);
