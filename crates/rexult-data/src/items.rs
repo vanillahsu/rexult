@@ -191,6 +191,27 @@ pub fn can_put(container: u16, content: &[Item], item: u16, volumes: &[u8]) -> b
     container != item && (max == 0 || content.iter().map(|i| vol(i.shape)).sum::<i64>() + vol(item) <= max)
 }
 
+/// 背包的外形。
+pub const BACKPACK_SHAPE: u16 = 801;
+
+/// 聖者的背包還放不放得下 `item`。我們的「背包」清單是背包（801）裡的東西提到最上層再加身上
+/// 穿的，所以最上層沒穿著的東西合計不能超過背包的體積。沒有背包時不限。
+/// `worn` 是穿著的外形，`stacks` 表示 `item` 能併進現有的一疊（不多佔地方）。
+pub fn pack_has_room(items: &[Item], worn: &[u16], item: u16, stacks: bool, volumes: &[u8]) -> bool {
+    let vol = |s: u16| volumes.get(s as usize).copied().unwrap_or(0) as i64;
+    if !items.iter().any(|i| i.shape == BACKPACK_SHAPE) || stacks && items.iter().any(|i| i.shape == item) {
+        return true;
+    }
+    let mut worn = worn.to_vec();
+    let used: i64 = items
+        .iter()
+        .filter(|i| i.shape != BACKPACK_SHAPE && !is_hidden(i.shape))
+        .filter(|i| worn.iter().position(|&w| w == i.shape).map(|k| worn.swap_remove(k)).is_none())
+        .map(|i| vol(i.shape))
+        .sum();
+    used + vol(item) <= vol(BACKPACK_SHAPE)
+}
+
 /// 遊戲內部用、畫面上不顯示的東西：usecode 的隱藏容器（486）與巡邏標記（607）。
 /// 資料照樣保留（usecode 可能會查），只是不列在視窗裡、不算重量。
 pub fn is_hidden(shape: u16) -> bool {
@@ -216,6 +237,17 @@ pub fn lift_backpack(items: Vec<Item>) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backpack_has_a_volume_limit() {
+        let mut volumes = vec![0; 1024];
+        (volumes[usize::from(BACKPACK_SHAPE)], volumes[592], volumes[644]) = (150, 100, 2);
+        let items = [Item::new(BACKPACK_SHAPE, 0, 1), Item::new(592, 0, 1), Item::new(644, 0, 5)];
+        assert!(!pack_has_room(&items, &[], 592, false, &volumes), "兩件大的放不下");
+        assert!(pack_has_room(&items, &[592], 592, false, &volumes), "穿著的不佔背包");
+        assert!(pack_has_room(&items[1..], &[], 592, false, &volumes), "沒有背包不限");
+        assert!(pack_has_room(&items, &[], 644, true, &volumes));
+    }
 
     #[test]
     fn merged_unstackables_are_split() {

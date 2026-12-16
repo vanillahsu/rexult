@@ -4651,6 +4651,15 @@ impl GameView {
                 self.refuse(refusal::Refusal::TooHeavy, "太重了，拿不動", cx);
                 return;
             }
+            // 放進背包（穿到身上的不算）：體積要放得下。
+            let loose = matches!(&d.src, DragSrc::Item(r, _) if *r == inv_top);
+            if *to == inv_top && !loose && !(over == Some(Win::Actor) && equippable) {
+                let worn: Vec<u16> = self.worn.iter().map(|w| w.1).collect();
+                if !items::pack_has_room(&self.inventory, &worn, item.shape, l.infos.get(item.shape).class == 3, &l.volumes) {
+                    self.refuse(refusal::Refusal::WontFit, format!("背包放不下{name}"), cx);
+                    return;
+                }
+            }
         }
         // 拿別人的東西（Exult `Dragging_info::drop`）：從地上收走或搬超過兩格、從世界裡的容器拿出來。
         let stolen = item.owned
