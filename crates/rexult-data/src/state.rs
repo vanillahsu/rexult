@@ -2298,7 +2298,7 @@ impl WorldMap {
         for i in 0..self.eggs.len() {
             let Some(g) = self.eggs.get(i) else { continue };
             let under = g.criteria == CRITERIA_SOMETHING_ON && (z - g.tz as i32) / 4 == 0 && g.contains(x, y);
-            let spent = g.hatched && !g.auto_reset;
+            let spent = g.removed || g.hatched && !g.auto_reset;
             let asleep = g.nocturnal && (5..21).contains(&hour);
             if under && !spent && !asleep && (g.prob >= 100 || roll() <= g.prob) {
                 self.hatch(i, &mut events, &mut roll);
@@ -2307,6 +2307,18 @@ impl WorldMap {
         // 傳送只帶得走隊伍，東西觸發的傳送蛋沒有作用。
         events.retain(|e| !matches!(e, EggEvent::Teleport(..)));
         events
+    }
+
+    /// 劇情把蛋拿掉（Exult `remove_this`）。
+    pub fn remove_egg(&mut self, i: usize) {
+        if let Some(g) = self.eggs.get_mut(i) {
+            (g.removed, g.changed) = (true, true);
+        }
+    }
+
+    /// `at` 上外形、影格相符、還在的蛋。
+    pub fn egg_at(&self, at: (u16, u16, u8), shape: u16, frame: u8) -> Option<usize> {
+        self.eggs.iter().position(|g| !g.gone() && (g.tx, g.ty, g.tz, g.shape, g.frame) == (at.0, at.1, at.2, shape, frame))
     }
 
     /// script 的 `set_egg` 指令。
@@ -2358,7 +2370,7 @@ impl WorldMap {
                     .collect();
                 for j in wired {
                     // 連鎖中可能已被別的按鈕蛋孵化過。
-                    let Some(e) = self.eggs.get(j).filter(|e| !e.hatched) else { continue };
+                    let Some(e) = self.eggs.get(j).filter(|e| !e.hatched && !e.removed) else { continue };
                     if e.prob >= 100 || roll() <= e.prob {
                         self.hatch(j, events, roll);
                     }
@@ -2394,9 +2406,25 @@ mod egg_tests {
             data1,
             data2,
             data3: 0,
+            removed: false,
             changed: false,
             area,
         }
+    }
+
+    #[test]
+    fn a_removed_egg_never_fires_again() {
+        let mut map = WorldMap::default();
+        map.eggs.push(egg(100, 2, 1, 0, 0));
+        map.eggs[0].auto_reset = true;
+        map.remove_egg(0);
+        assert!(map.check_eggs((3000, 100, 0), (100, 100), 12, || 1).is_empty());
+        assert!(map.check_eggs((100, 100, 0), (3000, 100), 12, || 1).is_empty());
+        assert_eq!(map.egg_at((100, 100, 0), map.eggs[0].shape, map.eggs[0].frame), None);
+        // 按鈕蛋也叫不醒拿掉的蛋。
+        let mut map = WorldMap { eggs: vec![egg(100, 10, 2, 3, 0), egg(102, 5, 7, 0, 0x500)], ..Default::default() };
+        map.remove_egg(1);
+        assert!(map.check_eggs((100, 100, 0), (99, 100), 12, || 1).is_empty());
     }
 
     #[test]

@@ -82,8 +82,9 @@ pub struct WorldState {
     pub stowed: Vec<(u16, u16)>,
     /// 正在跟人打的原版 NPC：`(編號, 對手的索引)`。
     pub foes: Vec<(u16, u16)>,
-    /// 改過的蛋的 `(索引, data1, once)`：usecode 拿 quality（data1 低位元組）數次數，也會把蛋移除。
-    pub egg_data: Vec<(u32, u16, bool)>,
+    /// 改過的蛋的 `(索引, data1, 旗標)`：usecode 拿 quality（data1 低位元組）數次數，也會把蛋移除。
+    /// 旗標 bit 0 是 `once`，bit 1 是 `removed`。
+    pub egg_data: Vec<(u32, u16, u8)>,
 }
 
 /// 進行中的事。
@@ -203,10 +204,10 @@ fn write_world(w: &mut W, s: &WorldState) {
         w.u16(foe);
     }
     w.u32(s.egg_data.len() as u32);
-    for &(egg, data1, once) in &s.egg_data {
+    for &(egg, data1, flags) in &s.egg_data {
         w.u32(egg);
         w.u16(data1);
-        w.u8(u8::from(once));
+        w.u8(flags);
     }
 }
 
@@ -243,7 +244,7 @@ fn read_world(r: &mut R) -> Option<WorldState> {
     }
     // 舊版寫到這裡為止。
     for _ in 0..r.u32().unwrap_or(0) {
-        s.egg_data.push((r.u32()?, r.u16()?, r.u8()? != 0));
+        s.egg_data.push((r.u32()?, r.u16()?, r.u8()?));
     }
     Some(s)
 }
@@ -406,7 +407,7 @@ impl SaveData {
             world.owned = map.owned.iter().copied().collect();
             world.owned.sort_unstable();
             world.eggs = map.eggs.iter().enumerate().filter(|(_, e)| e.changed).map(|(i, e)| (i as u32, e.criteria, e.distance)).collect();
-            world.egg_data = map.eggs.iter().enumerate().filter(|(_, e)| e.changed).map(|(i, e)| (i as u32, e.data1, e.once)).collect();
+            world.egg_data = map.eggs.iter().enumerate().filter(|(_, e)| e.changed).map(|(i, e)| (i as u32, e.data1, u8::from(e.once) | u8::from(e.removed) << 1)).collect();
         }
     }
 
@@ -432,9 +433,9 @@ impl SaveData {
             // 陷阱讀檔後要能再啟動（和從地圖讀入時一樣）。
             e.hatched = h && e.kind != 6;
         }
-        for &(i, data1, once) in self.world.iter().flat_map(|w| &w.egg_data) {
+        for &(i, data1, flags) in self.world.iter().flat_map(|w| &w.egg_data) {
             if let Some(e) = map.eggs.get_mut(i as usize) {
-                (e.data1, e.once, e.changed) = (data1, once, true);
+                (e.data1, e.once, e.removed, e.changed) = (data1, flags & 1 != 0, flags & 2 != 0, true);
             }
         }
     }
@@ -849,7 +850,7 @@ mod schedule_tests {
             eggs: vec![(3, 2, 5)],
             stowed: vec![(1, 0), (4, 7)],
             foes: vec![(12, 0)],
-            egg_data: vec![(3, 0x0203, true)],
+            egg_data: vec![(3, 0x0203, 3)],
         };
         let data = SaveData {
             worn: Some(Vec::new()),

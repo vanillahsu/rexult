@@ -32,6 +32,8 @@ pub struct Egg {
     pub data3: u16,
     /// 觸發範圍（含）：`(x0, y0, x1, y1)`。
     pub area: (i32, i32, i32, i32),
+    /// 劇情拿掉了（Exult `remove_this`），不再啟動（要存檔）。
+    pub removed: bool,
     /// 劇情改過啟動條件（要存檔）。
     pub changed: bool,
 }
@@ -65,6 +67,7 @@ impl Egg {
             data2: u16at(10).unwrap_or(0),
             data3: u16at(12).unwrap_or(0),
             area: (0, 0, -1, -1),
+            removed: false,
             changed: false,
         };
         // 隊伍靠近與自動重設不相容，改成主角靠近。
@@ -107,7 +110,7 @@ impl Egg {
 
     /// 只孵一次的蛋孵過就沒了（Exult `remove_this`）。
     pub fn gone(&self) -> bool {
-        self.once && self.hatched
+        self.removed || self.once && self.hatched
     }
 
     /// `(x, y)` 換成離啟動範圍最近的等價座標。
@@ -125,7 +128,7 @@ impl Egg {
 
     /// 主角踏上 `(tx, ty, tz)`（從 `from` 走來）時是否啟動。`hour` 為遊戲小時。
     pub fn is_active(&self, (tx, ty, tz): (i32, i32, i32), from: (i32, i32), hour: i64) -> bool {
-        if self.hatched && !self.auto_reset {
+        if self.removed || self.hatched && !self.auto_reset {
             return false;
         }
         if self.nocturnal && hour < 21 && hour > 4 {
@@ -171,7 +174,7 @@ impl Egg {
         }
         // 找品質相同的路徑蛋（shape 275、frame 6），取最近的。
         eggs.iter()
-            .filter(|g| g.kind == TYPE_PATH && g.shape == 275 && g.frame == 6 && (g.data1 & 0xff) as u8 == quality)
+            .filter(|g| !g.removed && g.kind == TYPE_PATH && g.shape == 275 && g.frame == 6 && (g.data1 & 0xff) as u8 == quality)
             .min_by_key(|g| crate::map::dist((g.tx, g.ty), (self.tx, self.ty)))
             .map(|g| (g.tx, g.ty, g.tz))
     }

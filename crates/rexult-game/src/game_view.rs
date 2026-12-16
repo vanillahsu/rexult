@@ -4013,13 +4013,14 @@ impl GameView {
                     let b = &sess.base[k];
                     if o.quality != b.quality || o.removed {
                         let at = (b.pos.0, b.pos.1, b.pos.2);
-                        if let Some(g) =
-                            l.map.eggs.iter_mut().find(|g| (g.tx as i64, g.ty as i64, g.tz as i64, g.shape, g.frame) == (at.0, at.1, at.2, b.shape, b.frame) && g.data1 & 0xff == u16::from(b.quality))
-                        {
-                            g.changed = true;
+                        let found =
+                            l.map.eggs.iter().position(|g| (g.tx as i64, g.ty as i64, g.tz as i64, g.shape, g.frame) == (at.0, at.1, at.2, b.shape, b.frame) && g.data1 & 0xff == u16::from(b.quality));
+                        if let Some(n) = found {
                             if o.removed {
-                                (g.once, g.hatched) = (true, true);
-                            } else {
+                                l.map.remove_egg(n);
+                                self.traps.retain(|t| t.egg != n);
+                            } else if let Some(g) = l.map.eggs.get_mut(n) {
+                                g.changed = true;
                                 g.data1 = (g.data1 & !0xff) | u16::from(o.quality);
                             }
                         }

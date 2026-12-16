@@ -3272,8 +3272,8 @@ impl Vm {
             }
             "is_on_keyring" => Value::Int(u16::try_from(p(0).int()).is_ok_and(|k| self.keyring.contains(&k)) as i64),
             "remove_item" => {
-                // 怪物也能拿掉（Exult 對角色一樣適用）。
-                if let Some(n) = self.npc_of(&p(0)).filter(|&n| self.monster_base.is_some_and(|b| n >= b)) {
+                // 角色也能拿掉（聖者除外）。
+                if let Some(n) = self.npc_of(&p(0)).filter(|&n| n > 0) {
                     self.npcs[n].pos = crate::state::LIMBO;
                     self.events.push(Event::Remove { npc: n });
                 }

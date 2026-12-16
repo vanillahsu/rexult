@@ -136,6 +136,9 @@ struct Effects {
     weather: Option<i64>,
     /// script 要出手的 NPC。
     attacks: Vec<usize>,
+    /// 被 script 拿掉的 NPC 與蛋。
+    gone_npcs: Vec<usize>,
+    gone_eggs: Vec<usize>,
     /// 受傷的 NPC 與傷害點數。
     hits: Vec<(usize, i64, i64)>,
     /// 要啟動的蛋：位置、外形、影格。
@@ -302,6 +305,11 @@ impl ScriptWorld for World<'_> {
     }
 
     fn remove(&mut self) {
+        match *self.target {
+            Target::Npc(n) => return self.fx.gone_npcs.push(n),
+            Target::Virtual { x, y, z, shape, frame } => return self.fx.gone_eggs.extend(self.l.map.egg_at((x, y, z), shape, frame)),
+            Target::Obj { .. } => {}
+        }
         let Some((ci, i)) = self.object() else { return };
         let o = self.l.map.objects[ci].remove(i);
         let info = self.l.infos.get(o.shape);
@@ -970,6 +978,16 @@ impl GameView {
             }
         }
         self.calls.append(&mut fx.calls);
+        if let Ok(l) = &mut self.data {
+            for i in fx.gone_eggs {
+                l.map.remove_egg(i);
+                self.traps.retain(|t| t.egg != i);
+            }
+            for n in fx.gone_npcs {
+                l.map.remove_npc(n, n >= l.base_npcs);
+                self.dirty = true;
+            }
+        }
         for (n, hps, kind) in fx.hits {
             self.script_hit(n, hps, kind, cx);
         }
