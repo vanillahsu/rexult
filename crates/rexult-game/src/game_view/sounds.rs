@@ -5,20 +5,26 @@ use rexult_data::monsters::swing_frames;
 
 use super::GameView;
 
-/// 排著隊的聲音：（還剩幾拍, 音效編號, 是不是打中聲）。
+/// 排著隊的聲音：（還剩幾拍, 音效編號, 種類）。
 #[derive(Default)]
-pub(super) struct Queued(Vec<(u32, i64, bool)>);
+pub(super) struct Queued(Vec<(u32, i64, u8)>);
+
+/// 同一拍只播一個，數字大的優先。
+pub(super) const SWING: u8 = 0;
+pub(super) const HIT: u8 = 1;
+pub(super) const BLOCKED: u8 = 2;
 
 impl Queued {
-    pub(super) fn push(&mut self, ticks: u32, num: i64, hit: bool) {
-        self.0.push((ticks.max(1), num, hit));
+    pub(super) fn push(&mut self, ticks: u32, num: i64, rank: u8) {
+        self.0.push((ticks.max(1), num, rank));
     }
 
-    /// 走一拍，回傳這一拍要播的那一個（同時到期時打中聲優先）。
+    /// 走一拍，回傳這一拍要播的那一個。
     fn advance(&mut self) -> Option<i64> {
         self.0.iter_mut().for_each(|s| s.0 = s.0.saturating_sub(1));
         let due = self.0.iter().filter(|s| s.0 == 0);
-        let pick = due.clone().find(|s| s.2).or_else(|| due.clone().next()).map(|s| s.1);
+        // 同種的取先排的。
+        let pick = due.rev().max_by_key(|s| s.2).map(|s| s.1);
         self.0.retain(|s| s.0 > 0);
         pick
     }
@@ -46,12 +52,12 @@ impl GameView {
 
     pub(super) fn queue_swing(&mut self, num: i64, weapon: Option<u16>, shooting: bool) {
         let len = self.strike_len(weapon, shooting);
-        self.sounds.push(swing_delay(len, shooting), num, false);
+        self.sounds.push(swing_delay(len, shooting), num, SWING);
     }
 
     pub(super) fn queue_hit(&mut self, num: i64, weapon: Option<u16>, shooting: bool) {
         let len = self.strike_len(weapon, shooting);
-        self.sounds.push(len, num, true);
+        self.sounds.push(len, num, HIT);
     }
 
     pub(super) fn sound_tick(&mut self) {
@@ -68,9 +74,9 @@ mod tests {
     #[test]
     fn sounds_wait_for_the_swing_and_hits_win_a_tie() {
         let mut q = Queued::default();
-        q.push(2, 10, false);
-        q.push(4, 11, false);
-        q.push(4, 20, true);
+        q.push(2, 10, SWING);
+        q.push(4, 11, SWING);
+        q.push(4, 20, HIT);
         let heard: Vec<_> = (0..5).map(|_| q.advance()).collect();
         assert_eq!(heard, [None, Some(10), None, Some(20), None]);
     }

@@ -215,6 +215,7 @@ mod autofight;
 mod barks;
 mod bash;
 mod bg_intro;
+mod blocked;
 mod cheats;
 mod death;
 mod doors;
@@ -1965,7 +1966,7 @@ impl GameView {
             return;
         }
         if let Some(num) = sound {
-            self.sounds.push(swing_wait, num, false);
+            self.sounds.push(swing_wait, num, sounds::SWING);
         }
         let (aim, shooting) = (t.cur, thrown.is_some() || spend.is_some());
         let style = wielded.and_then(|w| l.swing_styles.get(&w)).copied().unwrap_or(2);
@@ -2055,6 +2056,14 @@ impl GameView {
         let kind = [ammo.filter(|_| d > 1 || bow), wielded].into_iter().flatten().find_map(|s| l.damage_types.get(&s)).copied().unwrap_or(0);
         let info = t.monster.then(|| l.monsters.get(&t.shape)).flatten();
         let warded = combat::warded(&l.immunity, guard.iter().copied(), kind);
+        // 怪物天生免疫的沒有回饋；穿的防具免疫、護甲吃掉的才有。
+        let block = if harmless {
+            None
+        } else if warded {
+            Some(false)
+        } else {
+            (dealt == 0).then_some(true)
+        };
         let dmg = if harmless || warded { 0 } else { combat::resisted(info, dealt, kind) };
         let weak = dmg > 0 && combat::weak_to(info, kind);
         let alive = t.props[3] > 0;
@@ -2082,7 +2091,9 @@ impl GameView {
             self.weapon_hit(index, Some(0), weapon, cx);
         }
         self.wounded(index, dmg, kind);
-        if let Some(num) = wielded.and_then(|w| self.hit_sound(w, loosed)) {
+        if let Some(absorbed) = block {
+            self.blocked(index, wielded, shooting, absorbed);
+        } else if let Some(num) = wielded.and_then(|w| self.hit_sound(w, loosed)) {
             self.queue_hit(num, wielded, shooting);
         }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
@@ -2146,6 +2157,10 @@ impl GameView {
                 let shooting = out.swings.iter().any(|s| s.npc == attacker && s.shooting);
                 self.queue_hit(num, Some(weapon), shooting);
             }
+        }
+        for &(victim, attacker, absorbed) in &out.blocked {
+            let swing = out.swings.iter().find(|s| s.npc == attacker);
+            self.blocked(victim, swing.and_then(|s| s.weapon), swing.is_some_and(|s| s.shooting), absorbed);
         }
         let ours = |i: usize| i == 0 || self.data.as_ref().is_ok_and(|l| l.map.npcs.get(i).is_some_and(|n| n.follow));
         let hit = out.wounds.iter().any(|&(victim, ..)| ours(victim)) || out.struck.iter().any(|&(victim, ..)| ours(victim));

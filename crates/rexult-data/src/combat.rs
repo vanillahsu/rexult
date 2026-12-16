@@ -168,6 +168,8 @@ pub struct Outcome {
     pub struck: Vec<(usize, usize, u16, bool)>,
     /// 實際扣到血的：（目標, 傷害, 傷害種類）。
     pub wounds: Vec<(usize, i64, u8)>,
+    /// 打中卻沒受傷的：（目標, 出手的 NPC, 是不是護甲吃掉的）；否則是防具免疫。
+    pub blocked: Vec<(usize, usize, bool)>,
     /// 這一輪在逃命的。
     pub fled: Vec<usize>,
     /// 這一輪被打中弱點的怪物。
@@ -639,6 +641,10 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             0 => warded(field.immunity, field.avatar_worn.iter().copied(), kind),
             _ => warded(field.immunity, gear_shapes(v, field.ready).into_iter(), kind),
         }) {
+            // 不傷人的武器根本不走傷害判定（Exult），也就沒有格擋聲。
+            if powers & power::NO_DAMAGE == 0 {
+                out.blocked.push((t, i, false));
+            }
             continue;
         }
         if let Some(v) = npcs.get(t) {
@@ -648,6 +654,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             damage = 0;
         } else if damage == 0 {
             // 護甲全擋掉了：武器的附帶能力也不生效。
+            out.blocked.push((t, i, true));
             continue;
         }
         if let Some(v) = npcs.get(t) {
@@ -826,6 +833,42 @@ mod affliction_tests {
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
         assert!(out.hurt > 0);
         assert_eq!(out.afflictions, vec![(0, POISONED)]);
+    }
+
+    #[test]
+    fn hits_the_armour_swallows_are_reported_as_blocked() {
+        let mut map = WorldMap::default();
+        let info = MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &info);
+        map.spawn_monster(String::new(), 529, 0, (101, 100, 0), 3, &info);
+        for n in &mut map.npcs {
+            n.props[0] = 10;
+            n.props[3] = 10;
+        }
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family) = Default::default();
+        let weapons = HashMap::from([(529, 3)]);
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ready: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
+            powers: &Default::default(),
+            explosive: &Default::default(),
+            party_fights: false,
+        };
+        // 命中要擲得小，護甲擲最大。
+        let out = tick(&mut map.npcs, &field, 100, &mut |n| if n == 30 { 29 } else { n.saturating_sub(1) * u32::from(n >= 100) });
+        assert_eq!((out.hurt, out.blocked), (0, vec![(0, 1, true)]));
     }
 
     /// 麻痺對力量擲骰；麻痺的隊友和睡著的一樣不能行動。
