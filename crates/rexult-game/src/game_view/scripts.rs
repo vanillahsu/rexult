@@ -73,6 +73,16 @@ pub(crate) struct Running {
     wait: u64,
 }
 
+/// 再過這麼多 tick 內就要跑的 script 算「劇情還在進行」；排得更遠的（蛇島刺青椅幾分鐘後的收尾）
+/// 不該擋住 NPC 開口。
+const SOON: u64 = 40;
+
+impl Running {
+    pub(crate) fn imminent(&self) -> bool {
+        self.wait <= SOON && !self.script.endless()
+    }
+}
+
 /// 物件在世界裡的鍵：`(x, y, z, shape)`。
 type Key = (u16, u16, u8, u16);
 
@@ -1170,5 +1180,12 @@ mod tests {
         assert_eq!(scripts.len(), 3);
         enqueue(&mut scripts, vec![say(PARROT, "三", 1)], false);
         assert_eq!(scripts.len(), 2);
+    }
+
+    #[test]
+    fn a_distant_script_does_not_count_as_running() {
+        let at = |wait| Running { target: Target::Npc(0), script: Script::new(Vec::new()), wait };
+        assert!(at(SOON).imminent());
+        assert!(!at(SOON + 1).imminent());
     }
 }

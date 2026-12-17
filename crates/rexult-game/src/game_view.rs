@@ -1414,7 +1414,7 @@ impl GameView {
             || self.right.hold().is_some()
             || self.drag.as_ref().is_some_and(|d| d.active)
             || !self.calls.is_empty()
-            || self.scripts.iter().any(|r| !r.script.endless())
+            || self.scripts.iter().any(scripts::Running::imminent)
             || self.avatar_down()
         {
             return;
@@ -1443,7 +1443,7 @@ impl GameView {
             || self.drag.as_ref().is_some_and(|d| d.active)
             || self.fade.level() > 0.0
             || !self.calls.is_empty()
-            || self.scripts.iter().any(|r| !r.script.endless())
+            || self.scripts.iter().any(scripts::Running::imminent)
             || self.avatar_down();
         if busy {
             return false;
@@ -4128,6 +4128,10 @@ impl GameView {
         let props: Vec<(usize, [i64; 10])> = l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num, n.props)).collect();
         let frames: Vec<u8> = l.map.npcs.iter().map(|n| n.frame).collect();
         self.talk.update(cx, |t, _| t.set_frames(&frames));
+        let Ok(l) = &self.data else { return };
+        let slot = self.slot;
+        let scheduled: Vec<(usize, u8)> = l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0 && !n.follow).filter_map(|n| Some((n.num, n.kind_at(Some(slot))?))).collect();
+        self.talk.update(cx, |t, _| t.set_scheduled(&scheduled));
         let Ok(l) = &self.data else { return };
         let combat = self.combat;
         let now: Vec<(usize, u8, u8)> = l

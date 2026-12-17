@@ -701,6 +701,8 @@ pub struct NpcInfo {
     /// 依 Exult `Actor::Item_properties` 順序：力量、敏捷、智力、生命、戰鬥、法力、魔力、訓練、經驗、食物。
     pub props: [i64; 10],
     pub schedule: i64,
+    /// 日程表上這個時段該做的事（遊戲端執行 usecode 前填）：`run_schedule` 換回它。
+    pub scheduled: Option<i64>,
     pub alignment: i64,
     /// `get_npc_id`／`set_npc_id` 用的識別值。
     pub ident: i64,
@@ -725,7 +727,8 @@ fn item_quality(i: &ItemEntry) -> u8 {
 
 /// 三個條件各自 -359 表示不限。
 fn matches_item(i: &ItemEntry, shape: i64, frame: i64, quality: i64) -> bool {
-    (shape == -359 || i.0 as i64 == shape) && (frame == -359 || i.1 as i64 == frame) && (quality == -359 || item_quality(i) as i64 == quality)
+    // 影格只比低 5 位（Exult `count_objects`）：高位是轉向，轉向躺著的屍體也算。
+    (shape == -359 || i.0 as i64 == shape) && (frame == -359 || i64::from(i.1 & 31) == frame) && (quality == -359 || item_quality(i) as i64 == quality)
 }
 
 /// 往清單加 `qty` 件；quality -359 表示沒指定。同款同 quality 併成一筆（不能疊的由遊戲端拆開），
@@ -3277,6 +3280,10 @@ impl Vm {
             }
             "run_schedule" => {
                 if let Some(n) = self.npc_of(&p(0)).filter(|&n| n != 0) {
+                    // Exult 當下就換回日程上的活動，同一段劇情接著會查它（蛇島毛皮匠收屍體）。
+                    if let Some(info) = self.npcs.get_mut(n) {
+                        info.schedule = info.scheduled.unwrap_or(info.schedule);
+                    }
                     self.events.push(Event::RunSchedule { npc: n });
                 }
                 Value::Undef
@@ -4070,6 +4077,28 @@ mod tests {
             vm.push(v);
             assert_eq!(vm.popi(), want);
         }
+    }
+
+    #[test]
+    fn run_schedule_restores_the_activity_at_once() {
+        // run_schedule(npc 1)，接著回傳 get_schedule_type(npc 1)。
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        vm.npcs.push(NpcInfo { schedule: 3, scheduled: Some(7), ..Default::default() });
+        let call = |vm: &mut Vm, name: &str| {
+            let id = (0..0x400).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some(name)).expect("intrinsic");
+            vm.stack.push(Value::Int(-1));
+            vm.call_intrinsic(id, 1)
+        };
+        call(&mut vm, "run_schedule");
+        assert_eq!(call(&mut vm, "get_schedule_type"), Value::Int(7));
+    }
+
+    #[test]
+    fn rotated_frames_still_match() {
+        assert!(matches_item(&(892, 7 | 32, 1, 0), 892, 7, -359));
+        assert!(!matches_item(&(892, 8 | 32, 1, 0), 892, 7, -359));
     }
 
     #[test]

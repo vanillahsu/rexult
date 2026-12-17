@@ -23,6 +23,11 @@ enum Line {
     Note(String),
 }
 
+/// 選項裡的「再見」。翻譯是直接改寫 usecode 的字串，所以英文和中譯都要認。
+fn goodbye(answers: &[String]) -> Option<usize> {
+    answers.iter().position(|a| a == "bye" || a == "再見")
+}
+
 #[derive(Clone, PartialEq)]
 enum State {
     Idle,
@@ -388,6 +393,17 @@ impl TalkView {
             for &(n, p) in props {
                 if let Some(info) = vm.npcs.get_mut(n) {
                     info.props = p;
+                }
+            }
+        }
+    }
+
+    /// 各 NPC 這個時段在日程表上的活動（執行 usecode 前呼叫）。
+    pub fn set_scheduled(&mut self, kinds: &[(usize, u8)]) {
+        if let Ok(vm) = &mut self.vm {
+            for &(n, kind) in kinds {
+                if let Some(info) = vm.npcs.get_mut(n) {
+                    info.scheduled = Some(kind.into());
                 }
             }
         }
@@ -1049,7 +1065,25 @@ impl TalkView {
                 self.advance();
                 true
             }
-            (State::Finished(_), "space" | "enter") => {
+            // Escape 不中斷劇情（Exult）：翻到下一段（書和告示是整本收起）；選項上等於回「再見」。
+            (State::Click, "escape") => {
+                if self.sign.is_some() || self.reading.is_some() || self.picture.is_some() {
+                    if let Some(book) = &mut self.reading {
+                        book.page = book.spreads.saturating_sub(1);
+                    }
+                    self.dismiss_sign(cx);
+                } else {
+                    self.advance();
+                }
+                true
+            }
+            (State::Choice(a), "escape") => {
+                if let Some(i) = goodbye(a) {
+                    self.choose(i);
+                }
+                true
+            }
+            (State::Finished(_), "space" | "enter" | "escape") => {
                 cx.emit(CloseTalk);
                 true
             }
@@ -1536,5 +1570,16 @@ mod face_tests {
         assert_eq!((f.slots.len(), f.speaking()), (1, Some((12, 0))));
         f.remove(-1);
         assert!(f.slots.is_empty() && f.speaking().is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn escape_picks_goodbye_in_either_language() {
+        let list = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::goodbye(&list(&["加入", "再見"])), Some(1));
+        assert_eq!(super::goodbye(&list(&["bye", "name"])), Some(0));
+        assert_eq!(super::goodbye(&list(&["是", "否"])), None);
     }
 }
