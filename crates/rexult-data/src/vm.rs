@@ -869,6 +869,8 @@ pub struct Vm {
     reach: Option<Reach>,
     /// 上一次要求走位就沒有路：接著的 `set_path_failure` 不能掛到別人的走位上。
     path_blocked: bool,
+    /// 這段 usecode 改過世界物件（例如開門）：`reach` 看的是改之前的地圖，不能拿來判定走不到。
+    world_changed: bool,
     game: GameKind,
     funcs: HashMap<u32, Rc<Func>>,
     stack: Vec<Value>,
@@ -972,6 +974,7 @@ impl Vm {
         Vm {
             reach: None,
             path_blocked: false,
+            world_changed: false,
             game,
             funcs,
             stack: Vec::new(),
@@ -1107,6 +1110,7 @@ impl Vm {
 
     pub fn set_reach(&mut self, reach: Reach) {
         self.reach = Some(reach);
+        self.world_changed = false;
     }
 
     pub fn function_count(&self) -> usize {
@@ -2843,7 +2847,7 @@ impl Vm {
         }
         // Exult：主角沒有路過去就回傳失敗，劇情才會改試別的位置。
         // `always` 的走位走不到也要照樣呼叫函式（事件換成失敗），所以事件還是要送出。
-        let blocked = npc == 0 && self.reach.as_ref().is_some_and(|r| !r(at, to, self.pos_of(item)));
+        let blocked = npc == 0 && !self.world_changed && self.reach.as_ref().is_some_and(|r| !r(at, to, self.pos_of(item)));
         self.path_blocked = blocked && !always;
         if self.path_blocked {
             return Value::Int(0);
@@ -3090,6 +3094,7 @@ impl Vm {
             "set_item_shape" => {
                 if let Some(i) = self.obj_of(&p(0)) {
                     let shape = p(1).int().clamp(0, 0x3ff) as u16;
+                    self.world_changed |= self.objs[i].shape != shape;
                     self.objs[i].shape = shape;
                     if let Some(e) = self.entry_of(i) {
                         e.0 = shape;
@@ -3115,6 +3120,7 @@ impl Vm {
                 }
                 if let Some(i) = self.obj_of(&p(0)) {
                     let frame = p(1).int().clamp(0, 255) as u8;
+                    self.world_changed |= self.objs[i].frame != frame;
                     self.objs[i].frame = frame;
                     if let Some(e) = self.entry_of(i) {
                         e.1 = frame;
@@ -3387,6 +3393,7 @@ impl Vm {
                 }
                 if let Some(i) = self.obj_of(&p(0)) {
                     let frame = p(1).int().clamp(0, 255) as u8;
+                    self.world_changed |= self.objs[i].frame != frame;
                     self.objs[i].frame = frame;
                     if let Some(e) = self.entry_of(i) {
                         e.1 = frame;
@@ -3580,6 +3587,7 @@ impl Vm {
                     self.events.push(Event::Remove { npc: n });
                 }
                 if let Some(i) = self.obj_of(&p(0)) {
+                    self.world_changed = true;
                     self.objs[i].removed = true;
                     if let Some((owner, at)) = self.transient.get(&i).copied() {
                         if let Some(it) = self.list_mut_of(owner).and_then(|l| l.get_mut(at)) {
@@ -4077,6 +4085,9 @@ mod tests {
         assert!(vm.events.is_empty() && vm.path_blocked);
         assert_eq!(vm.path_run(0, to, 0x500, &Value::Int(0), 1, true), Value::Int(0));
         assert!(matches!(vm.events[..], [Event::PathRun { always: true, .. }]), "照樣要跑失敗函式");
+        // 同一段劇情改過世界（開門）之後，舊地圖不算數。
+        vm.world_changed = true;
+        assert_eq!(vm.path_run(0, to, 0x500, &Value::Int(0), 1, false), Value::Int(1));
         // NPC 的走位不受影響。
         assert_eq!(vm.path_run(1, to, 0x500, &Value::Int(0), 1, false), Value::Int(1));
     }
