@@ -1242,12 +1242,32 @@ impl Vm {
         let mut out = Vec::new();
         for (at, it) in list.iter().enumerate() {
             if it.2 > 0 && matches_item(it, shape, frame, quality) {
-                self.objs.push(WorldObj { shape: it.0, frame: it.1, quality: item_quality(it), pos, removed: false, created: false, placed: false, temporary: false });
-                self.transient.insert(self.objs.len() - 1, (owner, at));
-                out.push(Self::obj_ref(self.objs.len() - 1));
+                out.push(Self::obj_ref(self.transient_item(owner, at, it, pos)));
             }
         }
         out
+    }
+
+    /// 替清單裡的一件物品建暫存物件，改動經 `transient` 寫回清單。
+    fn transient_item(&mut self, owner: Result<usize, usize>, at: usize, it: &ItemEntry, pos: (i64, i64, i64)) -> usize {
+        self.objs.push(WorldObj { shape: it.0, frame: it.1, quality: item_quality(it), pos, removed: false, created: false, placed: false, temporary: false });
+        self.transient.insert(self.objs.len() - 1, (owner, at));
+        self.objs.len() - 1
+    }
+
+    /// 回覆 `click_on_item`：點到清單裡（身上或容器中）的第 `at` 件物品。沒有那一件就繼續等。
+    pub fn provide_item_target(&mut self, owner: Result<usize, usize>, at: usize) {
+        if !self.awaiting_target {
+            return;
+        }
+        let pos = match owner {
+            Ok(n) => self.npcs.get(n).map(|n| n.pos),
+            Err(o) => self.objs.get(o).map(|o| o.pos),
+        };
+        let Some(it) = self.list_mut_of(owner).and_then(|l| l.get(at).copied()) else { return };
+        let pos = pos.unwrap_or_default();
+        let i = self.transient_item(owner, at, &it, pos);
+        self.answer_target(click_result(Self::obj_ref(i), pos));
     }
 
     /// `is_water([x, y, z])`，或 Exult 擴充的 `[物件, x, y, z]`。
@@ -3920,6 +3940,24 @@ mod tests {
         call("add_cont_items", &[-356, 4, 419, -359, -359]);
         assert_eq!(call("remove_party_items", &[5, 419, -359, -359]), (Value::Int(0), 4));
         assert_eq!(call("remove_party_items", &[-359, 419, -359, -359]), (Value::Int(1), 0));
+    }
+
+    #[test]
+    fn an_item_in_a_list_can_be_the_target() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo { pos: (5, 6, 0), ..Default::default() });
+        add_items(&mut vm.inv, 1, 955, 1, 0);
+        add_items(&mut vm.inv, 1, 623, 0, 0);
+        vm.awaiting_target = true;
+        vm.stack.push(Value::Int(0));
+        vm.provide_item_target(Ok(0), 9);
+        assert!(vm.awaiting_target, "沒有那一件就繼續等");
+        vm.provide_item_target(Ok(0), 1);
+        assert!(!vm.awaiting_target);
+        let i = vm.objs.len() - 1;
+        assert_eq!((vm.objs[i].shape, vm.objs[i].pos), (623, (5, 6, 0)));
+        assert_eq!(vm.transient.get(&i), Some(&(Ok(0), 1)));
     }
 
     #[test]

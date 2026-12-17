@@ -2451,8 +2451,10 @@ impl GameView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
-                        // 等目標時不拿東西，交給視窗處理。
+                        // 等目標時不拿東西，這件就是目標。
                         if t.talking && t.talk.read(cx).targeting() {
+                            t.target_item(owner.child(n), cx);
+                            cx.stop_propagation();
                             return;
                         }
                         if ev.click_count >= 2 {
@@ -3020,6 +3022,37 @@ impl GameView {
         self.after_target(cx);
     }
 
+    /// 等目標時點了視窗裡的一件物品（`item` 的路徑最後一格就是它）。
+    fn target_item(&mut self, item: ContRef, cx: &mut Context<Self>) {
+        let found = self.pushed.as_ref().and_then(|p| {
+            let at = |paths: &[Vec<usize>]| paths.iter().position(|q| *q == item.path);
+            match item.root {
+                Root::Inv => at(&p.inv).map(|i| (Ok(0), i)),
+                Root::Npc(num) => {
+                    let index = self.data.as_ref().ok()?.map.npcs.iter().position(|n| n.num == num)?;
+                    let paths = &p.npcs.iter().find(|(n, _)| *n == index)?.1;
+                    at(paths).map(|i| (Ok(index), i))
+                }
+                Root::World(key) => {
+                    let l = self.data.as_ref().ok()?;
+                    let map = &self.session.as_ref()?.map;
+                    let k = map
+                        .iter()
+                        .position(|&(ci, j, kind)| kind != rexult_data::map::ObjKind::Npc && l.map.objects.get(ci).and_then(|v| v.get(j)).is_some_and(|o| (o.tx, o.ty, o.tz, o.shape) == key))?;
+                    at(p.conts.get(&k)?).map(|i| (Err(k), i))
+                }
+            }
+        });
+        let Some((owner, i)) = found else {
+            self.status = "這件東西不能當目標".into();
+            cx.notify();
+            return;
+        };
+        self.talk.update(cx, |t, _| t.provide_item_target(owner, i));
+        self.after_target(cx);
+    }
+
+    /// 等目標時點到視窗：人物視窗就是指那個人（Exult 點紙娃娃等於點他本人）。
     fn target_window(&mut self, win: Win, cx: &mut Context<Self>) {
         let who = match win {
             Win::Actor => Some(0),
@@ -3031,7 +3064,7 @@ impl GameView {
             self.talk.update(cx, |t, _| t.provide_npc_target(num));
             self.after_target(cx);
         } else {
-            self.status = "請點人像或地圖上的目標（Esc 取消）".into();
+            self.status = "請點物品、人像或地圖上的目標（Esc 取消）".into();
             cx.notify();
         }
     }

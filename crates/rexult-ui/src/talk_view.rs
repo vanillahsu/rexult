@@ -529,6 +529,14 @@ impl TalkView {
         }
     }
 
+    /// 目標點到清單裡的一件物品。
+    pub fn provide_item_target(&mut self, owner: Result<usize, usize>, at: usize) {
+        if let Ok(vm) = &mut self.vm {
+            vm.provide_item_target(owner, at);
+            self.advance();
+        }
+    }
+
     /// 回覆目標點選（物件在快照中的索引，或地面座標；兩者皆無 = 取消）。
     pub fn provide_target(&mut self, obj: Option<usize>, ground: Option<(i64, i64, i64)>) {
         if let Ok(vm) = &mut self.vm {
