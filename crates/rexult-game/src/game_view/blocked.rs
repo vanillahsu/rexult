@@ -3,10 +3,9 @@
 use super::{sounds, GameView};
 
 impl GameView {
-    /// 近身與射擊：聲音跟著出手的動作走。`absorbed`：護甲吃掉傷害（穿著對這種傷害免疫的
-    /// 防具則只有聲音）。
-    pub(super) fn blocked(&mut self, npc: usize, weapon: Option<u16>, shooting: bool, absorbed: bool) {
-        let wait = self.strike_len(weapon, shooting);
+    /// 近身與射擊：等 `wait` 拍（出手動作或飛行）。`absorbed`：護甲吃掉傷害（穿著對這種傷害
+    /// 免疫的防具則只有聲音）。
+    pub(super) fn blocked(&mut self, npc: usize, wait: u32, absorbed: bool) {
         self.block_after(wait, npc, absorbed);
     }
 

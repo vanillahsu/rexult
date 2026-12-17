@@ -478,9 +478,8 @@ impl GameView {
                 return;
             }
         }
-        if self.flies(weapon, (from.0.into(), from.1.into()), (to.0.into(), to.1.into())) {
-            self.shoot(attacker, to, weapon, None, false);
-        }
+        let flies = self.flies(weapon, (from.0.into(), from.1.into()), (to.0.into(), to.1.into()));
+        let arrival = if flies { self.shoot(attacker, to, weapon, None, false) } else { None };
         self.dirty = true;
         if self.detonate(rexult_data::combat::Detonation { at: (to.0, to.1, z), weapon, ammo: None, strength }) {
             return;
@@ -496,7 +495,7 @@ impl GameView {
         victim.lose_health(lost);
         let dying = t != 0 && victim.is_dying();
         if lost == 0 {
-            self.blocked_now(t, true);
+            self.blocked(t, arrival.unwrap_or(1), true);
         }
         self.wounded(t, lost, 0);
         self.weapon_hit(t, Some(attacker), weapon, cx);

@@ -1969,9 +1969,6 @@ impl GameView {
             cx.notify();
             return;
         }
-        if let Some(num) = sound {
-            self.sounds.push(swing_wait, num, sounds::SWING);
-        }
         let (aim, shooting) = (t.cur, thrown.is_some() || spend.is_some());
         let style = wielded.and_then(|w| l.swing_styles.get(&w)).copied().unwrap_or(2);
         if let Some(me) = l.map.npcs.first_mut() {
@@ -2028,8 +2025,10 @@ impl GameView {
         let ammo_shot = ammo.filter(|_| loosed);
         // 會丟的爆炸物貼身時拿在手上打，不引爆。
         let throwable = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| (1..=2).contains(&s.uses));
-        if let Some((aim, weapon, comes_back)) = flight {
-            self.shoot(0, aim, weapon, ammo, comes_back);
+        let arrival = flight.and_then(|(aim, weapon, comes_back)| self.shoot(0, aim, weapon, ammo, comes_back));
+        // 飛出去的當下就出手，聲音不等動作做完。
+        if let Some(num) = sound {
+            self.sounds.push(if arrival.is_some() { 1 } else { swing_wait }, num, sounds::SWING);
         }
         if let Some(weapon) = wielded.filter(|_| !charged && (!throwable || (thrown.is_some() && d > 2))) {
             if self.detonate(combat::Detonation { at, weapon, ammo: ammo_shot, strength: str_ }) {
@@ -2095,10 +2094,11 @@ impl GameView {
             self.weapon_hit(index, Some(0), weapon, cx);
         }
         self.wounded(index, dmg, kind);
+        let wait = self.impact_wait(wielded, shooting, arrival);
         if let Some(absorbed) = block {
-            self.blocked(index, wielded, shooting, absorbed);
+            self.blocked(index, wait, absorbed);
         } else if let Some(num) = wielded.and_then(|w| self.hit_sound(w, loosed)) {
-            self.queue_hit(num, wielded, shooting);
+            self.queue_hit(num, wait);
         }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
         if left <= 0 {
@@ -2150,31 +2150,41 @@ impl GameView {
             *rng ^= *rng << 17;
             (*rng % n.max(1) as u64) as u32
         });
+        // 先放出飛行物：打中聲要知道幾拍後飛到（出手的人 → 等幾拍）。
+        let mut arrivals = std::collections::HashMap::new();
+        for b in &out.bolts {
+            let returns = self.data.as_ref().ok().and_then(|l| l.shots.get(&b.weapon)).is_some_and(|s| s.returns);
+            if let Some(wait) = self.shoot(b.shooter, b.to, b.weapon, b.ammo, returns) {
+                arrivals.insert(b.shooter, wait);
+            }
+        }
         for s in &out.swings {
             self.begin_strike(s.npc, s.weapon, s.to, s.shooting);
             if let Some(num) = self.swing_sound(s.npc, s.weapon) {
-                self.queue_swing(num, s.weapon, s.shooting);
+                if arrivals.contains_key(&s.npc) {
+                    self.sounds.push(1, num, sounds::SWING);
+                } else {
+                    self.queue_swing(num, s.weapon, s.shooting);
+                }
             }
         }
         for &(_, attacker, weapon, ranged) in &out.struck {
             if let Some(num) = self.hit_sound(weapon, ranged) {
                 let shooting = out.swings.iter().any(|s| s.npc == attacker && s.shooting);
-                self.queue_hit(num, Some(weapon), shooting);
+                let wait = self.impact_wait(Some(weapon), shooting, arrivals.get(&attacker).copied());
+                self.queue_hit(num, wait);
             }
         }
         for &(victim, attacker, absorbed) in &out.blocked {
             let swing = out.swings.iter().find(|s| s.npc == attacker);
-            self.blocked(victim, swing.and_then(|s| s.weapon), swing.is_some_and(|s| s.shooting), absorbed);
+            let wait = self.impact_wait(swing.and_then(|s| s.weapon), swing.is_some_and(|s| s.shooting), arrivals.get(&attacker).copied());
+            self.blocked(victim, wait, absorbed);
         }
         let ours = |i: usize| i == 0 || self.data.as_ref().is_ok_and(|l| l.map.npcs.get(i).is_some_and(|n| n.follow));
         let hit = out.wounds.iter().any(|&(victim, ..)| ours(victim)) || out.struck.iter().any(|&(victim, ..)| ours(victim));
         self.battle_music(out.engaged, hit, cx);
         let attackers: Vec<usize> = out.swings.iter().map(|s| s.npc).collect();
         self.battle_cries(&attackers, &out.fled);
-        for b in &out.bolts {
-            let returns = self.data.as_ref().ok().and_then(|l| l.shots.get(&b.weapon)).is_some_and(|s| s.returns);
-            self.shoot(b.shooter, b.to, b.weapon, b.ammo, returns);
-        }
         self.seared.extend(out.seared.iter().copied());
         for &(victim, attacker, weapon, _) in &out.struck {
             self.weapon_hit(victim, Some(attacker), weapon, cx);

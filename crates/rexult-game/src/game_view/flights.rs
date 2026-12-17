@@ -22,9 +22,9 @@ pub(super) struct Launch {
 
 impl GameView {
     /// 從 NPC `shooter` 身上朝 `to` 發射 `weapon`。
-    pub(super) fn shoot(&mut self, shooter: usize, to: (u16, u16), weapon: u16, ammo: Option<u16>, returns: bool) {
-        let Some(from) = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(shooter)).map(|n| (i32::from(n.cur.0), i32::from(n.cur.1), i32::from(n.tz))) else { return };
-        self.launch(Launch { shooter: Some(shooter), from, to: (to.0.into(), to.1.into()), weapon, ammo, sprite: None, returns });
+    pub(super) fn shoot(&mut self, shooter: usize, to: (u16, u16), weapon: u16, ammo: Option<u16>, returns: bool) -> Option<u32> {
+        let from = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(shooter)).map(|n| (i32::from(n.cur.0), i32::from(n.cur.1), i32::from(n.tz)))?;
+        self.launch(Launch { shooter: Some(shooter), from, to: (to.0.into(), to.1.into()), weapon, ammo, sprite: None, returns })
     }
 
     /// usecode 叫人出手時，這個距離看不看得到東西飛過去：遠程武器，或超出近戰範圍
@@ -35,12 +35,13 @@ impl GameView {
         w.uses == 3 || dist > i32::from(w.range)
     }
 
-    pub(super) fn launch(&mut self, shot: Launch) {
-        let Ok(l) = &self.data else { return };
-        let Some(shape) = shot.sprite.or_else(|| l.looks.sprite(shot.weapon, shot.ammo)) else { return };
+    /// 回傳命中聲要等幾拍（第一拍留給出手聲）；沒有東西可畫就是 `None`。
+    pub(super) fn launch(&mut self, shot: Launch) -> Option<u32> {
+        let Ok(l) = &self.data else { return None };
+        let shape = shot.sprite.or_else(|| l.looks.sprite(shot.weapon, shot.ammo))?;
         let explosive = [Some(shot.weapon), shot.ammo].into_iter().flatten().any(|s| l.explosives.contains_key(&s));
         let (x, y, mut z) = shot.from;
-        let Some(frame) = projectile::first_frame(l.renderer.shape_frames(shape), explosive, (x, y), shot.to) else { return };
+        let frame = projectile::first_frame(l.renderer.shape_frames(shape), explosive, (x, y), shot.to)?;
         // 從出手的人身高四分之三的地方飛出去（Exult `get_missile_tile`）。
         if let Some(n) = shot.shooter.and_then(|i| l.map.npcs.get(i)) {
             z += l.infos.dims(n.shape, n.frame).2 * 3 / 4;
@@ -48,6 +49,8 @@ impl GameView {
         let speed = l.shots.get(&shot.weapon).filter(|_| shot.sprite.is_none()).map_or(SPEED, |w| w.speed);
         self.flights.push(Shot::new(shape, frame, (x, y), shot.to, z).flying(speed, l.looks.spin(shot.weapon), shot.returns));
         self.dirty = true;
+        let distance = rexult_data::map::delta(x, shot.to.0).abs().max(rexult_data::map::delta(y, shot.to.1).abs());
+        Some(1 + super::sounds::arrival_ticks(distance, speed))
     }
 
     /// 這一刻所有要蓋在畫面上的圖：特效、飛行物、陷阱飛彈。
