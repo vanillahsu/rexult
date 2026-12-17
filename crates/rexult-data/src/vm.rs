@@ -3566,19 +3566,25 @@ impl Vm {
                 _ => Value::Int(0),
             },
             "give_last_created" => {
-                // 放進 NPC 或容器：世界裡不再出現。
+                // 放進 NPC 或容器：世界裡不再出現。放成功才忘掉（Exult 從堆疊取出）。
                 if let Some(i) = self.last_created {
                     let o = &self.objs[i];
-                    let (shape, frame, quality, gone) = (o.shape as i64, o.frame as i64, o.quality as i64, o.removed);
+                    let (shape, frame, quality, gone) = (o.shape, o.frame as i64, o.quality as i64, o.removed);
                     let owner = self.npc_of(&p(0)).map(Ok).or_else(|| self.obj_of(&p(0)).map(Err));
-                    if owner.is_some() && !gone {
-                        // 身上拿起來的要從原主那裡扣掉（蛇島坐牢時把東西收進箱子）。
-                        let count = self.lift_out(i).unwrap_or(1);
-                        if let Some(list) = owner.and_then(|w| self.list_mut_of(w)) {
-                            add_items(list, count, shape, frame, quality);
+                    if let (Some(owner), false) = (owner, gone) {
+                        // 身上拿起來的要從原主那裡扣掉（蛇島坐牢時把東西收進箱子）；
+                        // 地上的一堆，數量記在 quality 低 7 位元。
+                        let (count, quality) = match self.lift_out(i) {
+                            Some(count) => (count, quality),
+                            None if self.stacks.contains(&shape) => ((quality & 0x7f).max(1), 0),
+                            None => (1, quality),
+                        };
+                        if let Some(list) = self.list_mut_of(owner) {
+                            add_items(list, count, shape.into(), frame, quality);
                         }
+                        self.objs[i].removed = true;
+                        self.last_created = None;
                     }
-                    self.objs[i].removed = true;
                 }
                 Value::Int(1)
             }
@@ -4298,6 +4304,40 @@ mod tests {
         let theirs = vm.items_of(Ok(0), 701, -359, -359);
         assert_eq!(vm.derived_flag(&mine[0], 11), Some(true));
         assert_eq!(vm.derived_flag(&theirs[0], 11), Some(false));
+    }
+
+    #[test]
+    fn piles_keep_their_count_when_put_into_containers() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        vm.npcs.push(NpcInfo::default());
+        vm.stacks.insert(644);
+        let id = |name| (0..512).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some(name)).unwrap_or(0);
+        let give = |vm: &mut Vm, item: Value| {
+            vm.stack.push(item);
+            vm.call_intrinsic(id("set_last_created"), 1);
+            vm.stack.push(Value::Int(-1));
+            vm.call_intrinsic(id("give_last_created"), 1);
+        };
+        // 地上的一堆（數量在 quality）、和帶 quality 的單件。
+        vm.objs.push(WorldObj { shape: 644, frame: 0, quality: 37, pos: (1, 1, 0), removed: false, created: false, placed: false, temporary: false });
+        vm.objs.push(WorldObj { shape: 700, frame: 0, quality: 12, pos: (1, 1, 0), removed: false, created: false, placed: false, temporary: false });
+        give(&mut vm, Value::Ptr(OBJ_BASE));
+        give(&mut vm, Value::Ptr(OBJ_BASE + 1));
+        assert_eq!(vm.npcs[1].items.iter().map(|i| (i.0, i.2, i.3)).collect::<Vec<_>>(), [(644, 37, 0), (700, 1, 12)]);
+        // 放好之後就忘掉（Exult 取出堆疊）：之後不能再動到它。
+        assert!(vm.last_created.is_none());
+        // 劇情現做一堆再給人（獎賞、找零）。
+        vm.stack.push(Value::Int(644));
+        vm.call_intrinsic(id("create_new_object"), 1);
+        let made = Value::Ptr(OBJ_BASE + 2);
+        vm.stack.push(Value::Int(80));
+        vm.stack.push(made);
+        vm.call_intrinsic(id("set_item_quantity"), 2);
+        vm.stack.push(Value::Int(-1));
+        vm.call_intrinsic(id("give_last_created"), 1);
+        assert_eq!(vm.npcs[1].items[0].2, 37 + 80);
     }
 
     #[test]

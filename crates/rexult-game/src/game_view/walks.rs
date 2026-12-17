@@ -55,6 +55,17 @@ fn spots(to: (u16, u16), wide: bool) -> impl Iterator<Item = (u16, u16)> {
     })
 }
 
+/// usecode 指定的格子被別的東西佔著時（拉桿前面擺了桌子），要操作的物件旁邊、站得上去的
+/// 格子優先：走到指定格的另一側會離物件太遠，usecode 只好一直叫人重走。指定格就是物件本身
+/// （椅子、床）時照原本的順序。
+fn beside_first(to: (u16, u16), item: Option<(u16, u16)>, open: impl Fn((u16, u16)) -> bool) -> Vec<(u16, u16)> {
+    let mut all: Vec<_> = spots(to, true).collect();
+    if let Some(item) = item.filter(|&i| i != to) {
+        all.sort_by_key(|&g| !(rexult_data::map::dist(g, item) <= 1 && open(g)));
+    }
+    all
+}
+
 impl GameView {
     /// 劇情正在帶著聖者走（這時「定住」不擋它）。
     pub(super) fn led(&self) -> bool {
@@ -66,8 +77,15 @@ impl GameView {
         if npc == 0 {
             let from = self.avatar()?;
             self.path.clear();
-            let wide = self.data.as_ref().is_ok_and(|l| l.col.blocked(to.0.into(), to.1.into(), l.map.npcs.first().map_or(0, |a| a.tz as i32)));
-            return spots(to, wide).find(|&g| (g == from && stays(from, to)) || (g != from && self.walk_to(g)));
+            let z = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
+            let col = self.data.as_ref().ok().map(|l| l.col.clone())?;
+            let open = |g: (u16, u16)| !col.blocked(g.0.into(), g.1.into(), z);
+            let item = match self.walks[i].success.map(|r| r.target) {
+                Some(Target::Obj { x, y, .. }) => Some((x, y)),
+                _ => None,
+            };
+            let goals = if open(to) { spots(to, false).collect() } else { beside_first(to, item, open) };
+            return goals.into_iter().find(|&g| (g == from && stays(from, to)) || (g != from && self.walk_to(g)));
         }
         let Ok(l) = &mut self.data else { return None };
         let col = l.col.clone();
@@ -165,7 +183,17 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{outcome, spots, GIVE_UP};
+    use super::{beside_first, outcome, spots, GIVE_UP};
+
+    #[test]
+    fn a_blocked_spot_is_replaced_by_one_next_to_the_item() {
+        // 蛇島 Fawn 牢房：指定格 (9,14) 是桌子，拉桿在 (8,13)，只有北側那一排碰得到。
+        let open = |g: (u16, u16)| g.1 == 12 || g.1 == 15;
+        let first = beside_first((9, 14), Some((8, 13)), open)[0];
+        assert_eq!(first.1, 12);
+        // 指定格就是物件本身：順序不變。
+        assert_eq!(beside_first((9, 14), Some((9, 14)), open), spots((9, 14), true).collect::<Vec<_>>());
+    }
 
     #[test]
     fn walk_outcomes() {
