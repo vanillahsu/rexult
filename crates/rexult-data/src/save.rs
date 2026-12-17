@@ -98,8 +98,34 @@ pub struct Tasks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SavedTarget {
     Npc(u32),
-    Obj { pos: (u16, u16, u8), shape: u16 },
-    Virtual { pos: (u16, u16, u8), shape: u16, frame: u8 },
+    Obj {
+        pos: (u16, u16, u8),
+        shape: u16,
+    },
+    Virtual {
+        pos: (u16, u16, u8),
+        shape: u16,
+        frame: u8,
+    },
+    /// 身上或容器裡的物品。
+    Carried {
+        owner: SavedOwner,
+        shape: u16,
+        frame: u8,
+        quality: u8,
+    },
+}
+
+/// 物品清單的主人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedOwner {
+    /// 聖者的背包。
+    Avatar,
+    Npc(u32),
+    Container {
+        pos: (u16, u16, u8),
+        shape: u16,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -300,6 +326,24 @@ fn write_tasks(w: &mut W, tasks: &Tasks) {
                 w.u16(shape);
                 w.u8(frame);
             }
+            SavedTarget::Carried { owner, shape, frame, quality } => {
+                w.u8(3);
+                match owner {
+                    SavedOwner::Avatar => w.u8(0),
+                    SavedOwner::Npc(num) => {
+                        w.u8(1);
+                        w.u32(num);
+                    }
+                    SavedOwner::Container { pos, shape } => {
+                        w.u8(2);
+                        write_pos(w, pos);
+                        w.u16(shape);
+                    }
+                }
+                w.u16(shape);
+                w.u8(frame);
+                w.u8(quality);
+            }
         }
         w.u32(s.wait);
         w.u32(s.ip);
@@ -338,6 +382,15 @@ fn read_tasks(r: &mut R) -> Option<Tasks> {
             0 => SavedTarget::Npc(r.u32()?),
             1 => SavedTarget::Obj { pos: read_pos(r)?, shape: r.u16()? },
             2 => SavedTarget::Virtual { pos: read_pos(r)?, shape: r.u16()?, frame: r.u8()? },
+            3 => {
+                let owner = match r.u8()? {
+                    0 => SavedOwner::Avatar,
+                    1 => SavedOwner::Npc(r.u32()?),
+                    2 => SavedOwner::Container { pos: read_pos(r)?, shape: r.u16()? },
+                    _ => return None,
+                };
+                SavedTarget::Carried { owner, shape: r.u16()?, frame: r.u8()?, quality: r.u8()? }
+            }
             _ => return None,
         };
         let (wait, ip, flags) = (r.u32()?, r.u32()?, r.u8()?);
@@ -926,7 +979,9 @@ mod schedule_tests {
             ops: vec![crate::script::Cell::Int(-2), crate::script::Cell::Str("喂".into())],
         };
         let call = SavedCall { function: 0x634, at: (5, 6, 0), shape: 721, frame: 1, event: 1, npc: Some(0) };
-        let busy = SaveData { barges: Some(Vec::new()), tasks: Some(Tasks { scripts: vec![script], calls: vec![call] }), ..marked.clone() };
+        let timer = SavedScript { target: SavedTarget::Carried { owner: SavedOwner::Npc(3), shape: 607, frame: 4, quality: 0 }, ..script.clone() };
+        let held = SavedScript { target: SavedTarget::Carried { owner: SavedOwner::Container { pos: (4, 5, 6), shape: 800 }, shape: 607, frame: 3, quality: 9 }, ..script.clone() };
+        let busy = SaveData { barges: Some(Vec::new()), tasks: Some(Tasks { scripts: vec![script, timer, held], calls: vec![call] }), ..marked.clone() };
         let back = SaveData::from_bytes(&busy.to_bytes()).ok();
         assert_eq!(back.and_then(|b| b.tasks), busy.tasks);
         // 怪物行程接在最後；沒有那一段的舊存檔當成 0。

@@ -65,6 +65,9 @@ pub struct OpenBook {
     spreads: usize,
 }
 
+/// 正在使用的那件東西：快照索引、持有者、在持有者清單裡的位置。
+type Held = (usize, Option<Result<usize, usize>>, Option<usize>);
+
 pub struct TalkView {
     game: GameDir,
     vm: Result<Vm, String>,
@@ -84,7 +87,7 @@ pub struct TalkView {
     page_start: usize,
     /// 正在顯示的告示牌（牌子編號、各行、是否蛇文）。
     /// 見 [`Self::set_held`]。
-    held: Option<(usize, Option<Result<usize, usize>>)>,
+    held: Option<Held>,
     sign: Option<(u16, Vec<String>, bool)>,
     /// 打開中的書或卷軸。
     reading: Option<OpenBook>,
@@ -285,9 +288,9 @@ impl TalkView {
             }
         }
         vm.load_objects(objs);
-        (vm.held, vm.held_by) = match self.held.take() {
-            Some((item, owner)) => (Some(item), owner),
-            None => (None, None),
+        (vm.held, vm.held_by, vm.held_at) = match self.held.take() {
+            Some((item, owner, at)) => (Some(item), owner, at),
+            None => (None, None, None),
         };
         vm.cont = conts;
         // item >= 2^30：表示 usecode 的 item 是第 `item - 2^30` 號 NPC（例如施法者）。
@@ -643,8 +646,8 @@ impl TalkView {
     }
 
     /// 快照中代表背包物品的索引，在下一次 [`Self::start_object`] 生效。
-    pub fn set_held(&mut self, item: usize, owner: Option<Result<usize, usize>>) {
-        self.held = Some((item, owner));
+    pub fn set_held(&mut self, item: usize, owner: Option<Result<usize, usize>>, at: Option<usize>) {
+        self.held = Some((item, owner, at));
     }
 
     /// 讀檔用：還原旗標；之後的對話都沿用這個 VM。

@@ -344,7 +344,7 @@ const PANEL: u16 = u16::MAX;
 const PAPERDOLL: u16 = u16::MAX - 1;
 
 /// 一份物品清單的根：主角背包、某位 NPC 身上、某個世界容器。
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Root {
     Inv,
     Npc(usize),
@@ -723,6 +723,8 @@ pub struct GameView {
     /// 正在分步播放的 usecode script。
     pub(crate) scripts: Vec<scripts::Running>,
     pub(crate) calls: Vec<scripts::Call>,
+    /// 排著、要對清單裡的物品呼叫的函式。
+    item_calls: Vec<scripts::ItemCall>,
     /// 會特殊能力的怪物的計時（鍵是 NPC 編號）。
     specials: std::collections::HashMap<usize, monsters::Special>,
     /// 正按著的方向鍵：放開前由 [`Self::avatar_tick`] 固定步速走。
@@ -1038,6 +1040,7 @@ impl GameView {
             pending_eggs: Vec::new(),
             scripts: Vec::new(),
             calls: Vec::new(),
+            item_calls: Vec::new(),
             specials: Default::default(),
             key_walk: None,
             strode: Vec::new(),
@@ -1225,7 +1228,7 @@ impl GameView {
             // 重新開始時不重播當下正在跑的 script。
             self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
         }
-        let story = self.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| !r.script.endless()) || self.session.is_some();
+        let story = self.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(scripts::Running::in_story) || self.session.is_some();
         if self.fade.watch(story) {
             cx.notify();
         }
@@ -2490,7 +2493,7 @@ impl GameView {
     /// 開著任何視窗（Exult 的 gump 會暫停遊戲），或戰鬥中按了暫停。劇情進行中不停。
     /// 有劇情正在進行（昏迷、睡覺、對話、排隊的呼叫、會結束的 script、走到定點的回呼）。
     fn story_running(&self) -> bool {
-        self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || !self.walks.is_empty() || self.scripts.iter().any(|r| !r.script.endless())
+        self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || !self.walks.is_empty() || self.scripts.iter().any(scripts::Running::in_story)
     }
 
     fn paused(&self) -> bool {
@@ -3554,6 +3557,11 @@ impl GameView {
 
     /// 對清單 `root` 裡 `path` 那件執行它的 usecode，事件是 `event`。
     fn use_item_event(&mut self, root: Root, path: Vec<usize>, event: i64, cx: &mut Context<Self>) {
+        self.call_on_item(root, path, None, event, cx);
+    }
+
+    /// 以清單裡的那件物品當 `item` 執行函式 `function`（`None` 是它自己外形的 usecode）。
+    fn call_on_item(&mut self, root: Root, path: Vec<usize>, function: Option<u16>, event: i64, cx: &mut Context<Self>) {
         use rexult_data::map::ObjKind;
         use rexult_data::vm::WorldObj;
         if self.talking || self.session.is_some() {
@@ -3562,11 +3570,12 @@ impl GameView {
         let Some((&n, parent)) = path.split_last() else { return };
         let list = ContRef { root, path: parent.to_vec() };
         let Some((shape, frame, qty, item_quality)) = self.list(&list).get(n).map(|i| (i.shape, i.frame, i.quantity, i.quality)) else { return };
-        if !self.talk.read(cx).has_usecode(shape) {
+        if function.is_none() && !self.talk.read(cx).has_usecode(shape) {
             self.status = format!("{}不能這樣用", self.object_name(shape, frame, None, 1)).into();
             cx.notify();
             return;
         }
+        let at_in_list = rexult_data::items::flatten(self.list(&ContRef::top(root))).1.iter().position(|p| *p == path);
         let Some((ax, ay)) = self.avatar() else { return };
         let Ok(l) = &self.data else { return };
         let az = l.map.npcs.first().map_or(0, |a| a.tz);
@@ -3605,8 +3614,11 @@ impl GameView {
             Root::World(key) => {
                 let found = map.iter().position(|&(cj, j, _)| l.map.objects[cj].get(j).is_some_and(|o| (o.tx, o.ty, o.tz, o.shape) == key));
                 let Some(k) = found else {
-                    self.status = "太遠了".into();
-                    cx.notify();
+                    // 計時器自己呼叫的就安靜放棄。
+                    if function.is_none() {
+                        self.status = "太遠了".into();
+                        cx.notify();
+                    }
                     return;
                 };
                 at = (key.0.into(), key.1.into(), key.2.into());
@@ -3623,8 +3635,8 @@ impl GameView {
         let conts = self.push_items(cx);
         self.push_props(cx);
         self.talk.update(cx, |t, _| {
-            t.set_held(item_idx, owner);
-            t.start_object(item_idx, shape as u32, event, base, &npc_pos, hour, conts);
+            t.set_held(item_idx, owner, at_in_list);
+            t.start_object(item_idx, function.unwrap_or(shape).into(), event, base, &npc_pos, hour, conts);
         });
         if self.talk.read(cx).active() {
             self.talking = true;
@@ -4396,7 +4408,7 @@ impl GameView {
             }
         }
         l.map.rekey_contents(&moved);
-        scripts::retarget(&mut self.scripts, &mut self.calls, &moved);
+        scripts::retarget(&mut self.scripts, &mut self.calls, &mut self.item_calls, &moved);
         for o in &mut self.open {
             if let Root::World(key) = &mut o.r.root {
                 if let Some(&(_, to)) = moved.iter().find(|m| m.0 == *key) {
@@ -5299,6 +5311,7 @@ impl GameView {
         // 讀得到存檔才丟掉正在播的 script；NPC 解除控制。
         self.scripts.clear();
         self.calls.clear();
+        self.item_calls.clear();
         self.specials.clear();
         self.auto = Default::default();
         self.mark_scripted();

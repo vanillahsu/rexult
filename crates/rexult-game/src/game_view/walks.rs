@@ -223,6 +223,8 @@ impl GameView {
             }
             Target::Obj { x, y, z, shape } => Call { function, at: (x, y, z), shape, frame: 0, event, npc: None },
             Target::Virtual { x, y, z, shape, frame } => Call { function, at: (x, y, z), shape, frame, event, npc: None },
+            // 身上的東西不會走路。
+            Target::Carried(_) => return,
         };
         self.calls.push(call);
     }

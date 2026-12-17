@@ -606,6 +606,14 @@ pub enum ScriptTarget {
     /// [`Vm::objs`] 的索引。
     Obj(usize),
     Npc(usize),
+    /// 身上或容器裡的物品。它沒有世界位置，排著的 script 靠持有者與外形、影格、quality 找回它。
+    /// `owner`：`Ok(n)` 是第 n 號 NPC（0 = 聖者），`Err(o)` 是第 o 號快照容器。
+    Carried {
+        owner: Result<usize, usize>,
+        shape: u16,
+        frame: u8,
+        quality: u8,
+    },
 }
 
 /// [`Vm::finish_script`] 用：只改得到快照物件本身。
@@ -960,6 +968,8 @@ pub struct Vm {
     pub held: Option<usize>,
     /// `held` 那件在誰身上：`Ok(n)` 是第 n 號 NPC，`Err(o)` 是第 o 號世界容器；`None` 是聖者。
     pub held_by: Option<Result<usize, usize>>,
+    /// `held` 那件在持有者攤平清單裡的位置。
+    pub held_at: Option<usize>,
     /// 蛇島鑰匙圈上的鑰匙（quality）。
     pub keyring: BTreeSet<u16>,
     /// `save_pos` 記下的位置。
@@ -1029,6 +1039,7 @@ impl Vm {
             facts: None,
             held: None,
             held_by: None,
+            held_at: None,
             keyring: BTreeSet::new(),
             saved_pos: None,
             marks: BTreeMap::new(),
@@ -1196,7 +1207,25 @@ impl Vm {
     }
 
     pub fn drain_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+        let mut events = std::mem::take(&mut self.events);
+        // 身上的東西要到這時才認定是哪一件：排計時器之後，同一段 usecode 可能還會改它。
+        for e in &mut events {
+            match e {
+                // 立刻跑完就好的（換影格、說話）照舊在快照上做；要等的或要呼叫函式的才記住是哪一件。
+                Event::Script { target, ops, delay } if *delay > 1 || ops.iter().any(|c| matches!(c, &Cell::Int(0x55 | 0x80))) => {
+                    if let ScriptTarget::Obj(i) = *target {
+                        *target = self.carried(i).unwrap_or(*target);
+                    }
+                }
+                Event::HaltScripts(target) => {
+                    if let ScriptTarget::Obj(i) = *target {
+                        *target = self.carried(i).unwrap_or(*target);
+                    }
+                }
+                _ => {}
+            }
+        }
+        events
     }
 
     /// 目前可選的答案。
@@ -1365,10 +1394,29 @@ impl Vm {
             Err(o) => (self.cont.get(&o).cloned().unwrap_or_default(), self.objs[o].pos),
         };
         let mut out = Vec::new();
+        let held = self.held.filter(|_| self.held_by.unwrap_or(Ok(0)) == owner);
         for (at, it) in list.iter().enumerate() {
-            if it.2 > 0 && matches_item(it, shape, frame, quality) {
-                out.push(Self::obj_ref(self.transient_item(owner, at, it, pos)));
+            if it.2 == 0 || !matches_item(it, shape, frame, quality) {
+                continue;
             }
+            // 同一件東西每次查到都要是同一個物件：usecode 會拿 `item` 和查詢結果相比。
+            if let Some(held) = held.filter(|_| self.held_at == Some(at)) {
+                if self.objs.get(held).is_some_and(|o| !o.removed) {
+                    out.push(Self::obj_ref(held));
+                }
+                continue;
+            }
+            let known = self.transient.iter().find(|t| *t.1 == (owner, at)).map(|t| *t.0);
+            let i = match known {
+                Some(i) => {
+                    if let Some(o) = self.objs.get_mut(i) {
+                        (o.shape, o.frame, o.quality) = (it.0, it.1, item_quality(it));
+                    }
+                    i
+                }
+                None => self.transient_item(owner, at, it, pos),
+            };
+            out.push(Self::obj_ref(i));
         }
         out
     }
@@ -1378,6 +1426,41 @@ impl Vm {
         self.objs.push(WorldObj { shape: it.0, frame: it.1, quality: item_quality(it), pos, removed: false, created: false, placed: false, temporary: false });
         self.transient.insert(self.objs.len() - 1, (owner, at));
         self.objs.len() - 1
+    }
+
+    /// 第 `obj` 個物件是清單裡的哪一筆：持有者、位置。
+    fn slot_of(&self, obj: usize) -> Option<(Result<usize, usize>, usize)> {
+        Some(match self.held {
+            Some(held) if held == obj => (self.held_by.unwrap_or(Ok(0)), self.held_at?),
+            _ => self.transient.get(&obj).copied()?,
+        })
+    }
+
+    fn entry_at(&self, owner: Result<usize, usize>, at: usize) -> Option<&ItemEntry> {
+        match owner {
+            Ok(0) => &self.inv,
+            Ok(n) => &self.npcs.get(n)?.items,
+            Err(o) => self.cont.get(&o)?,
+        }
+        .get(at)
+    }
+
+    /// 清單裡目前記的樣子。`held` 那件的改動要到結束後才寫回，所以是執行前的樣子。
+    fn listed(&self, obj: usize) -> Option<ScriptTarget> {
+        let (owner, at) = self.slot_of(obj)?;
+        let &(shape, frame, _, quality) = self.entry_at(owner, at)?;
+        Some(ScriptTarget::Carried { owner, shape, frame, quality })
+    }
+
+    /// 第 `obj` 個物件若是身上或容器裡的東西，換成之後找得回來的目標。
+    fn carried(&self, obj: usize) -> Option<ScriptTarget> {
+        let (owner, at) = self.slot_of(obj)?;
+        let o = self.objs.get(obj)?;
+        let entry = self.entry_at(owner, at)?;
+        // `held` 那件的 quality 改在快照上，結束後才寫回清單；數量類與鑰匙的清單 quality 不動。
+        let stacks = o.shape == crate::state::KEY_SHAPE || self.facts.as_ref().is_some_and(|f| f.infos.get(o.shape).class == 3);
+        let quality = if self.held == Some(obj) && !stacks { o.quality } else { entry.3 };
+        Some(ScriptTarget::Carried { owner, shape: o.shape, frame: o.frame, quality })
     }
 
     /// 回覆 `click_on_item`：點到清單裡（身上或容器中）的第 `at` 件物品。沒有那一件就繼續等。
@@ -2766,6 +2849,7 @@ impl Vm {
         self.last_monster = None;
         self.held = None;
         self.held_by = None;
+        self.held_at = None;
     }
 
     /// 世界物件在 usecode 裡的參考值。
@@ -3885,6 +3969,12 @@ impl Vm {
             "get_dead_party" => Value::Array((0..self.objs.len()).map(Self::obj_ref).filter(|b| self.body_owner(b).is_some_and(|n| self.npcs[n].flags >> FLAG_IN_PARTY & 1 != 0)).collect()),
             "halt_scheduled" => {
                 if let Some(t) = self.script_target(&p(0)) {
+                    // 身上的東西：清單裡記的（多半是執行前的樣子）、現在的、取出事件時的都停一次，
+                    // 熄火把這種先換外形再喊停的才停得到。
+                    if let ScriptTarget::Obj(i) = t {
+                        self.events.extend(self.listed(i).map(Event::HaltScripts));
+                        self.events.extend(self.carried(i).map(Event::HaltScripts));
+                    }
                     self.events.push(Event::HaltScripts(t));
                 }
                 Value::Int(1)
@@ -4278,6 +4368,34 @@ mod tests {
         let i = vm.objs.len() - 1;
         assert_eq!((vm.objs[i].shape, vm.objs[i].pos), (623, (5, 6, 0)));
         assert_eq!(vm.transient.get(&i), Some(&(Ok(0), 1)));
+    }
+
+    #[test]
+    fn a_carried_item_keeps_its_identity() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        add_items(&mut vm.inv, 1, 607, 3, 0);
+        add_items(&mut vm.inv, 1, 607, 4, 0);
+        let first = vm.items_of(Ok(0), 607, 3, -359);
+        assert_eq!(vm.items_of(Ok(0), 607, 3, -359), first);
+        assert_ne!(vm.items_of(Ok(0), 607, 4, -359), first);
+        // 被呼叫的那件（`item`）和在清單裡查到的是同一件。
+        vm.load_objects(vec![WorldObj { shape: 607, frame: 4, quality: 0, pos: (0, 0, 0), removed: false, created: false, placed: false, temporary: false }]);
+        vm.transient.clear();
+        vm.held = Some(0);
+        vm.held_at = Some(1);
+        assert_eq!(vm.items_of(Ok(0), 607, 4, -359), vec![Vm::obj_ref(0)]);
+        assert_eq!(vm.carried(0), Some(ScriptTarget::Carried { owner: Ok(0), shape: 607, frame: 4, quality: 0 }));
+        // 排了計時器之後才改 quality 的（火把記剩多久）：照改過的認。
+        vm.events.push(Event::Script { target: ScriptTarget::Obj(0), ops: Vec::new(), delay: 20 });
+        vm.objs[0].quality = 42;
+        let later = ScriptTarget::Carried { owner: Ok(0), shape: 607, frame: 4, quality: 42 };
+        assert!(matches!(vm.drain_events().first(), Some(Event::Script { target, .. }) if *target == later));
+        vm.objs[0].quality = 0;
+        let other = vm.items_of(Ok(0), 607, 3, -359);
+        let other = other.first().and_then(|v| vm.obj_of(v));
+        assert_eq!(other.and_then(|i| vm.carried(i)), Some(ScriptTarget::Carried { owner: Ok(0), shape: 607, frame: 3, quality: 0 }));
     }
 
     #[test]

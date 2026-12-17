@@ -3,11 +3,12 @@
 
 use super::effects::LIGHTNING_TICKS;
 use super::walks::{Run, Walk};
-use super::{guards, GameView, LabelAt, Loaded, Root};
+use super::{fix_open, guards, ContRef, GameView, LabelAt, Loaded, Root};
 use gpui_kit::Context;
 use rexult_data::map::{FixedObject, ObjKind};
-use rexult_data::save::{SavedCall, SavedScript, SavedTarget, Tasks};
+use rexult_data::save::{SavedCall, SavedOwner, SavedScript, SavedTarget, Tasks};
 use rexult_data::script::{Cell, Script, ScriptWorld};
+use rexult_data::state::{units, Item};
 use rexult_data::vm::{Aim, Event, ScriptTarget, WorldObj};
 
 /// 同時最多幾個 script（避免重複觸發的無限迴圈越積越多）。
@@ -32,6 +33,39 @@ pub(crate) enum Target {
         shape: u16,
         frame: u8,
     },
+    /// 身上或容器裡的物品。
+    Carried(Carried),
+}
+
+/// 清單裡的一件物品：誰的、哪一種。到時在那份清單裡找第一件相符的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Carried {
+    root: Root,
+    shape: u16,
+    frame: u8,
+    quality: u8,
+}
+
+/// 等著對清單裡的物品呼叫的函式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ItemCall {
+    item: Carried,
+    function: u16,
+    event: i64,
+}
+
+impl Carried {
+    /// 在清單樹裡的位置。
+    fn path_in(&self, items: &[Item]) -> Option<Vec<usize>> {
+        let (flat, mut paths) = rexult_data::items::flatten(items);
+        let at = flat.iter().position(|i| (i.0, i.1, i.3) == (self.shape, self.frame, self.quality) && i.2 > 0)?;
+        Some(paths.swap_remove(at))
+    }
+}
+
+/// `path` 所在的那一層清單。
+fn layer<'a>(items: &'a mut Vec<Item>, path: &[usize]) -> Option<&'a mut Vec<Item>> {
+    path.iter().try_fold(items, |list, &i| list.get_mut(i).map(|it| &mut it.children))
 }
 
 impl Running {
@@ -79,7 +113,13 @@ const SOON: u64 = 40;
 
 impl Running {
     pub(crate) fn imminent(&self) -> bool {
-        self.wait <= SOON && !self.script.endless()
+        self.wait <= SOON && self.in_story()
+    }
+
+    /// 算不算「劇情進行中」（擋存檔、睡覺、淡出）。身上物品的計時器（燃燒的火把、中毒）
+    /// 會一直掛著，存檔也記得住，不算。
+    pub(crate) fn in_story(&self) -> bool {
+        !self.script.endless() && !matches!(self.target, Target::Carried(_))
     }
 }
 
@@ -88,9 +128,18 @@ type Key = (u16, u16, u8, u16);
 
 /// usecode 搬動或換了外形的物件 `(舊鍵, 新鍵)`：排著的 script 與呼叫跟著改，否則接下來就找不到
 /// 對象了（蛇島的城門一格一格抬起，每一格都是同一個 script 再呼叫一次）。
-pub(super) fn retarget(scripts: &mut [Running], calls: &mut [Call], moved: &[(Key, Key)]) {
+pub(super) fn retarget(scripts: &mut [Running], calls: &mut [Call], item_calls: &mut [ItemCall], moved: &[(Key, Key)]) {
     // 一次查一張表：A→B、B→C 同時發生時不能讓 A 一路跟到 C。
     let to = |key: Key| moved.iter().find(|m| m.0 == key).map(|m| m.1);
+    let carried = scripts.iter_mut().filter_map(|r| match &mut r.target {
+        Target::Carried(c) => Some(c),
+        _ => None,
+    });
+    for c in carried.chain(item_calls.iter_mut().map(|c| &mut c.item)) {
+        if let Root::World(key) = c.root {
+            c.root = Root::World(to(key).unwrap_or(key));
+        }
+    }
     for r in scripts {
         if let Target::Obj { x, y, z, shape } = r.target {
             if let Some((x, y, z, shape)) = to((x, y, z, shape)) {
@@ -119,6 +168,15 @@ impl Running {
             _ => None,
         }
     }
+}
+
+fn saved_item(c: Carried) -> SavedTarget {
+    let owner = match c.root {
+        Root::Inv => SavedOwner::Avatar,
+        Root::Npc(num) => SavedOwner::Npc(num as u32),
+        Root::World((x, y, z, shape)) => SavedOwner::Container { pos: (x, y, z), shape },
+    };
+    SavedTarget::Carried { owner, shape: c.shape, frame: c.frame, quality: c.quality }
 }
 
 /// 等沒有其他事在執行時再呼叫的 usecode 函式。
@@ -162,6 +220,9 @@ struct Effects {
     set_eggs: Vec<(Spot, u16, u8, u8, u8)>,
     /// 影像要重畫。
     changed: bool,
+    item_calls: Vec<ItemCall>,
+    /// 從清單裡拿掉的東西：清單、位置。開著的容器視窗要跟著調整。
+    taken: Vec<(ContRef, usize)>,
     /// 門變了：只要重算關著的門。
     doors: bool,
     /// 會擋路的一般物件變了：要重建整張碰撞表（很慢，約 0.4 秒）。
@@ -174,6 +235,7 @@ fn chunk_of(x: u16, y: u16) -> usize {
 
 struct World<'a> {
     l: &'a mut Loaded,
+    inv: &'a mut Vec<Item>,
     target: &'a mut Target,
     fx: &'a mut Effects,
     weather_now: i64,
@@ -209,6 +271,23 @@ impl World<'_> {
         *self.target = Target::Obj { x: new.tx, y: new.ty, z: new.tz, shape: new.shape };
     }
 
+    /// 持有者是第幾號 NPC。
+    fn holder(&self, root: Root) -> Option<usize> {
+        match root {
+            Root::Inv => Some(0),
+            Root::Npc(num) => self.l.map.npcs.iter().position(|n| n.num == num),
+            Root::World(_) => None,
+        }
+    }
+
+    fn list(&mut self, root: Root) -> Option<&mut Vec<Item>> {
+        match root {
+            Root::Inv => Some(&mut *self.inv),
+            Root::Npc(num) => self.l.map.npcs.iter_mut().find(|n| n.num == num).map(|n| &mut n.items),
+            Root::World(key) => self.l.map.contents.get_mut(&key),
+        }
+    }
+
     fn npc(&mut self) -> Option<&mut rexult_data::state::Npc> {
         let Target::Npc(n) = *self.target else { return None };
         self.l.map.npcs.get_mut(n)
@@ -219,6 +298,14 @@ impl World<'_> {
             Target::Npc(n) => self.l.map.npcs.get(n).map(|n| (n.cur.0, n.cur.1, n.tz, n.shape, n.frame)),
             Target::Obj { .. } => self.get().map(|o| (o.tx, o.ty, o.tz, o.shape, o.frame)),
             Target::Virtual { x, y, z, shape, frame } => Some((x, y, z, shape, frame)),
+            // 東西在誰身上，位置就算在那裡。
+            Target::Carried(c) => {
+                let (x, y, z) = match c.root {
+                    Root::World((x, y, z, _)) => (x, y, z),
+                    root => self.l.map.npcs.get(self.holder(root)?).map(|n| (n.cur.0, n.cur.1, n.tz))?,
+                };
+                Some((x, y, z, c.shape, c.frame))
+            }
         }
     }
 }
@@ -243,7 +330,15 @@ impl ScriptWorld for World<'_> {
         if !self.l.renderer.has_frame(shape, frame) {
             return;
         }
-        if let Some(n) = self.npc() {
+        if let Target::Carried(c) = *self.target {
+            let Some(items) = self.list(c.root) else { return };
+            let Some(mut path) = c.path_in(items) else { return };
+            let Some(last) = path.pop() else { return };
+            let Some(item) = layer(items, &path).and_then(|l| l.get_mut(last)) else { return };
+            item.frame = frame;
+            *self.target = Target::Carried(Carried { frame, ..c });
+            self.fx.changed = true;
+        } else if let Some(n) = self.npc() {
             if n.frame != frame {
                 n.frame = frame;
                 n.draw = None;
@@ -308,6 +403,10 @@ impl ScriptWorld for World<'_> {
         let text = text.trim_start_matches(['@', ' ']).trim_end_matches(['@', ' ']).replace('@', "\"");
         match *self.target {
             Target::Npc(n) => self.fx.labels.push((LabelAt::Npc(n), text)),
+            Target::Carried(c) if self.holder(c.root).is_some() => {
+                let n = self.holder(c.root).unwrap_or_default();
+                self.fx.labels.push((LabelAt::Npc(n), text));
+            }
             _ => {
                 if let Some((x, y, z, ..)) = self.position() {
                     let lift = 4 * z as i32;
@@ -321,6 +420,21 @@ impl ScriptWorld for World<'_> {
         match *self.target {
             Target::Npc(n) => return self.fx.gone_npcs.push(n),
             Target::Virtual { x, y, z, shape, frame } => return self.fx.gone_eggs.extend(self.l.map.egg_at((x, y, z), shape, frame)),
+            Target::Carried(c) => {
+                let Some(items) = self.list(c.root) else { return };
+                let Some(mut path) = c.path_in(items) else { return };
+                let Some(last) = path.pop() else { return };
+                let Some(list) = layer(items, &path) else { return };
+                let Some(item) = list.get_mut(last) else { return };
+                if units(item.shape, item.quantity) > 1 {
+                    item.quantity -= 1;
+                } else {
+                    list.remove(last);
+                    self.fx.taken.push((ContRef { root: c.root, path }, last));
+                }
+                self.fx.changed = true;
+                return;
+            }
             Target::Obj { .. } => {}
         }
         let Some((ci, i)) = self.object() else { return };
@@ -333,6 +447,10 @@ impl ScriptWorld for World<'_> {
 
     fn call(&mut self, function: u16, event: Option<i64>) {
         let Some((x, y, z, shape, frame)) = self.position() else { return };
+        if let Target::Carried(item) = *self.target {
+            self.fx.item_calls.push(ItemCall { item, function, event: event.unwrap_or(2) });
+            return;
+        }
         let npc = match *self.target {
             Target::Npc(n) => Some(n),
             _ => None,
@@ -370,6 +488,8 @@ impl ScriptWorld for World<'_> {
             Target::Npc(n) => self.fx.hits.push((n, hps, kind)),
             Target::Obj { x, y, z, shape } => self.fx.wounds.push(((x, y, z), shape, hps, kind)),
             Target::Virtual { x, y, z, shape, .. } => self.fx.wounds.push(((x, y, z), shape, hps, kind)),
+            // 清單裡的東西不受傷。
+            Target::Carried(_) => {}
         }
     }
 
@@ -394,9 +514,20 @@ impl ScriptWorld for World<'_> {
 }
 
 /// VM 的對象換成世界裡認得出來的位置。
-fn place(target: ScriptTarget, objs: &[WorldObj], sess: &[(usize, usize, ObjKind)]) -> Option<Target> {
+fn place(target: ScriptTarget, objs: &[WorldObj], sess: &[(usize, usize, ObjKind)], npcs: &[rexult_data::state::Npc]) -> Option<Target> {
     Some(match target {
         ScriptTarget::Npc(n) => Target::Npc(n),
+        ScriptTarget::Carried { owner, shape, frame, quality } => {
+            let root = match owner {
+                Ok(0) => Root::Inv,
+                Ok(n) => Root::Npc(npcs.get(n)?.num),
+                Err(k) => {
+                    let o = objs.get(k)?;
+                    Root::World((u16::try_from(o.pos.0).ok()?, u16::try_from(o.pos.1).ok()?, u8::try_from(o.pos.2).ok()?, o.shape))
+                }
+            };
+            Target::Carried(Carried { root, shape, frame, quality })
+        }
         ScriptTarget::Obj(k) => {
             let o = objs.get(k).filter(|o| !o.removed && (!o.created || o.placed))?;
             let (x, y, z) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16, o.pos.2.clamp(0, 255) as u8);
@@ -556,6 +687,10 @@ impl GameView {
                 self.hit_affliction(t, flag, cx);
             }
         }
+    }
+
+    fn place(&self, target: ScriptTarget, objs: &[WorldObj], sess: &[(usize, usize, ObjKind)]) -> Option<Target> {
+        place(target, objs, sess, &self.data.as_ref().ok()?.map.npcs)
     }
 
     /// usecode 執行完後，把排定的 script 收進來。`objs` 是這次快照的最後狀態（沒有快照就是空的）。
@@ -800,10 +935,11 @@ impl GameView {
                 }
                 Event::Sprite { mut sprite, on } => {
                     if let Some(on) = on {
-                        let Some(target) = place(on, objs, sess) else { continue };
+                        let Some(target) = self.place(on, objs, sess) else { continue };
                         match target {
                             Target::Npc(n) => sprite.follow = Some(n),
                             Target::Obj { x, y, z, .. } | Target::Virtual { x, y, z, .. } => sprite.at = (x as i32, y as i32, z as i32),
+                            Target::Carried(_) => continue,
                         }
                     }
                     self.add_effect(sprite);
@@ -832,7 +968,7 @@ impl GameView {
                     continue;
                 }
                 Event::PathRun { npc, to, run, always } => {
-                    let success = run.and_then(|(function, t, event)| Some(Run { function, target: place(t, objs, sess)?, event }));
+                    let success = run.and_then(|(function, t, event)| Some(Run { function, target: self.place(t, objs, sess)?, event }));
                     // Exult：走不到也要做的情況，失敗事件固定是 14。
                     let failure = success.filter(|_| always).map(|r| Run { event: PATH_FAIL_EVENT, ..r });
                     let goal = (to.0.clamp(0, 3071) as u16, to.1.clamp(0, 3071) as u16);
@@ -841,7 +977,8 @@ impl GameView {
                     continue;
                 }
                 Event::PathFail { run: (function, t, event) } => {
-                    if let (Some(w), Some(target)) = (self.walks.last_mut(), place(t, objs, sess)) {
+                    let target = self.place(t, objs, sess);
+                    if let (Some(w), Some(target)) = (self.walks.last_mut(), target) {
                         w.failure = Some(Run { function, target, event });
                     }
                     continue;
@@ -883,7 +1020,7 @@ impl GameView {
                 Event::HaltScripts(t) => (t, None),
                 _ => continue,
             };
-            let Some(target) = place(target, objs, sess) else { continue };
+            let Some(target) = self.place(target, objs, sess) else { continue };
             batch.push((target, start));
         }
         enqueue(&mut self.scripts, batch, chained);
@@ -915,6 +1052,17 @@ impl GameView {
             self.from_script = false;
             return;
         }
+        if !self.item_calls.is_empty() {
+            let c = self.item_calls.remove(0);
+            let path = c.item.path_in(self.list(&ContRef::top(c.item.root)));
+            // 東西已經不在原主那裡就算了。
+            if let Some(path) = path {
+                self.from_script = true;
+                self.call_on_item(c.item.root, path, Some(c.function), c.event, cx);
+                self.from_script = false;
+            }
+            return;
+        }
         if self.readied_tick(cx) || self.scripts.is_empty() {
             return;
         }
@@ -940,10 +1088,16 @@ impl GameView {
                     Target::Npc(n) => SavedTarget::Npc(renumber(n)?),
                     Target::Obj { x, y, z, shape } => SavedTarget::Obj { pos: (x, y, z), shape },
                     Target::Virtual { x, y, z, shape, frame } => SavedTarget::Virtual { pos: (x, y, z), shape, frame },
+                    Target::Carried(c) => saved_item(c),
                 };
                 let (ops, ip, no_halt, must_finish) = r.script.save();
                 Some(SavedScript { target, wait: r.wait.min(u32::MAX as u64) as u32, ip: ip as u32, no_halt, must_finish, ops: ops.to_vec() })
             })
+            // 還沒呼叫到的存成「下一拍呼叫」的 script。
+            .chain(self.item_calls.iter().map(|c| {
+                let ops = [0x80, i64::from(c.function), c.event].map(Cell::Int).to_vec();
+                SavedScript { target: saved_item(c.item), wait: 1, ip: 0, no_halt: true, must_finish: false, ops }
+            }))
             .collect();
         let calls = self
             .calls
@@ -963,11 +1117,20 @@ impl GameView {
     pub(crate) fn restore_tasks(&mut self, tasks: Option<&Tasks>) {
         self.scripts.clear();
         self.calls.clear();
+        self.item_calls.clear();
         for s in tasks.iter().flat_map(|t| &t.scripts) {
             let target = match s.target {
                 SavedTarget::Npc(n) => Target::Npc(n as usize),
                 SavedTarget::Obj { pos: (x, y, z), shape } => Target::Obj { x, y, z, shape },
                 SavedTarget::Virtual { pos: (x, y, z), shape, frame } => Target::Virtual { x, y, z, shape, frame },
+                SavedTarget::Carried { owner, shape, frame, quality } => {
+                    let root = match owner {
+                        SavedOwner::Avatar => Root::Inv,
+                        SavedOwner::Npc(num) => Root::Npc(num as usize),
+                        SavedOwner::Container { pos: (x, y, z), shape } => Root::World((x, y, z, shape)),
+                    };
+                    Target::Carried(Carried { root, shape, frame, quality })
+                }
             };
             let script = Script::restore(s.ops.clone(), s.ip as usize, s.no_halt, s.must_finish);
             self.scripts.push(Running { target, script, wait: u64::from(s.wait) });
@@ -1054,7 +1217,7 @@ impl GameView {
                 continue;
             }
             let Running { target, script, wait } = r;
-            let mut w = World { l, target, fx: &mut fx, weather_now };
+            let mut w = World { l, inv: &mut self.inventory, target, fx: &mut fx, weather_now };
             *wait = script.step(&mut w, false);
         }
         self.scripts.retain(|r| !r.script.done());
@@ -1093,6 +1256,10 @@ impl GameView {
             }
         }
         self.calls.append(&mut fx.calls);
+        self.item_calls.append(&mut fx.item_calls);
+        for (list, at) in fx.taken {
+            fix_open(&mut self.open, &list, at);
+        }
         if let Ok(l) = &mut self.data {
             for i in fx.gone_eggs {
                 l.map.remove_egg(i);
@@ -1150,7 +1317,7 @@ mod tests {
         let gate = Target::Obj { x: 791, y: 2745, z: 0, shape: 271 };
         let mut scripts = vec![Running { target: gate, script: Script::new(Vec::new()), wait: 0 }];
         let mut calls = vec![Call { function: 1543, at: (791, 2745, 0), shape: 271, frame: 0, event: 2, npc: None }];
-        retarget(&mut scripts, &mut calls, &[((791, 2745, 0, 271), (791, 2745, 1, 271)), ((791, 2745, 1, 271), (0, 0, 0, 1))]);
+        retarget(&mut scripts, &mut calls, &mut [], &[((791, 2745, 0, 271), (791, 2745, 1, 271)), ((791, 2745, 1, 271), (0, 0, 0, 1))]);
         assert_eq!(scripts.first().and_then(Running::object_at), Some((791, 2745, 1)));
         assert_eq!(calls.first().map(|c| c.at), Some((791, 2745, 1)));
     }
@@ -1187,5 +1354,9 @@ mod tests {
         let at = |wait| Running { target: Target::Npc(0), script: Script::new(Vec::new()), wait };
         assert!(at(SOON).imminent());
         assert!(!at(SOON + 1).imminent());
+        let mut timer = at(1);
+        assert!(timer.in_story());
+        timer.target = Target::Carried(Carried { root: Root::Inv, shape: 701, frame: 0, quality: 50 });
+        assert!(!timer.in_story() && !timer.imminent());
     }
 }
