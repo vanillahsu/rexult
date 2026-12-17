@@ -80,6 +80,8 @@ impl Item {
 
 #[derive(Debug, Clone)]
 pub struct Npc {
+    /// 天生是女的（`npc.dat` 的 type flags；usecode 改過的記在虛擬機的旗標裡）。
+    pub female: bool,
     pub num: usize,
     pub name: String,
     pub shape: u16,
@@ -183,7 +185,7 @@ impl Npc {
         self.roam = None;
     }
 
-    /// 聖者與隊友：生命歸零先昏迷。
+    /// 聖者與隊友：睡著、麻痺也算不省人事。
     fn can_faint(&self) -> bool {
         self.follow || self.num == 0
     }
@@ -196,8 +198,9 @@ impl Npc {
         dozing || (self.schedule_type == COMBAT && !self.follow)
     }
 
+    /// 生命歸零：昏迷（Exult 不分是不是隊友）。
     pub fn knocked_out(&self) -> bool {
-        !self.invulnerable && self.can_faint() && self.props[3] <= 0
+        !self.invulnerable && self.props[3] <= 0
     }
 
     /// 聖者與隊友昏迷、睡著（物件旗標 1）或麻痺（旗標 7）：不能行動。
@@ -218,15 +221,9 @@ impl Npc {
         }
     }
 
-    /// 傷重到會死：聖者與隊友要低於 −力量/3（Exult `is_dying`），其他人歸零就死。
+    /// 傷重到會死：生命低於 −力量/3（Exult `is_dying`）。
     pub fn is_dying(&self) -> bool {
-        if self.invulnerable {
-            false
-        } else if self.can_faint() {
-            self.props[3] < -(self.props[0] / 3)
-        } else {
-            self.props[3] <= 0
-        }
+        !self.invulnerable && self.props[3] < -(self.props[0] / 3)
     }
 }
 
@@ -819,6 +816,8 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
         let name_raw = &r[101..117];
         let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(16);
         npcs.push(Npc {
+            // 新遊戲的資料裡，有設這個位元的是男的（Exult `Actor::read` 的 `fix_first`）。
+            female: r[52] & 0x02 == 0,
             num,
             name: crate::decode_dos(&name_raw[..name_end]),
             shape: shape_word & 0x3ff,
@@ -1435,8 +1434,8 @@ impl WorldMap {
             if n.roam.is_some() && n.path_goal.is_some_and(|g| g != n.cur) && !matches!(n.action, Some(3 | 9 | 20 | 25 | 29)) && !n.follow && !tick.is_multiple_of(2) {
                 continue;
             }
-            if n.follow || n.monster {
-                // 昏迷的隊友和中招的怪物躺著（Exult `Actor::sleep_frame`）。隊友好了在這裡站起來；怪物
+            if n.follow || n.monster || n.knocked_out() {
+                // 昏迷的人和中招的怪物躺著（Exult `Actor::sleep_frame`）。隊友好了在這裡站起來；怪物
                 // 有些本來就躺著，由 `status_tick` 叫中過招的那些起來。
                 if n.immobile() {
                     n.path.clear();
@@ -2211,6 +2210,7 @@ impl WorldMap {
     pub fn spawn_monster(&mut self, name: String, shape: u16, frame: u8, (x, y, z): (u16, u16, u8), alignment: u8, info: &crate::monsters::MonsterInfo) -> usize {
         let num = self.npcs.len();
         self.npcs.push(Npc {
+            female: false,
             num,
             name,
             shape,

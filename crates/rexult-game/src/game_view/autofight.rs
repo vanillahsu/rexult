@@ -8,6 +8,8 @@ use rexult_data::combat::{avatar_target, swing_ticks};
 #[derive(Default)]
 pub(super) struct AutoFight {
     pub(super) target: Option<usize>,
+    /// 玩家點名要補刀的昏倒對象；自動挑對手平常不挑昏倒的。
+    pub(super) finish: Option<usize>,
     cooldown: u8,
 }
 
@@ -40,7 +42,9 @@ impl GameView {
         // 挑對手最多擲兩次（死戰：先決定要不要亂挑，再挑誰）。
         let mut dice = vec![self.rand(1 << 16), self.rand(1 << 16)];
         let Ok(l) = &self.data else { return };
-        self.auto.target = avatar_target(&l.map.npcs, self.auto.target, &mut |n| dice.pop().unwrap_or(0) % n.max(1));
+        let finishing = self.auto.finish.filter(|&i| self.auto.target == Some(i) && l.map.npcs.get(i).is_some_and(|n| !n.unused && n.knocked_out()));
+        self.auto.finish = finishing;
+        self.auto.target = finishing.or_else(|| avatar_target(&l.map.npcs, self.auto.target, &mut |n| dice.pop().unwrap_or(0) % n.max(1)));
         let Some(i) = self.auto.target else { return };
         let (Some(a), Some(t)) = (l.map.npcs.first(), l.map.npcs.get(i)) else { return };
         let (from, to, z, to_z, num) = (a.cur, t.cur, a.tz as i32, t.tz as i32, t.num);

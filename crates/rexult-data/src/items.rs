@@ -25,6 +25,23 @@ pub fn flatten(items: &[Item]) -> (Vec<Flat>, Vec<Vec<usize>>) {
     out
 }
 
+/// [`flatten`] 出來的清單裡，哪幾個是別人的。
+pub fn owned_entries(items: &[Item], paths: &[Vec<usize>]) -> Vec<usize> {
+    let owned = |path: &[usize]| {
+        let (&last, parents) = path.split_last()?;
+        let list = parents.iter().try_fold(items, |list, &i| list.get(i).map(|it| it.children.as_slice()))?;
+        list.get(last).map(|it| it.owned)
+    };
+    paths.iter().enumerate().filter(|(_, p)| owned(p) == Some(true)).map(|(at, _)| at).collect()
+}
+
+/// 連容器裡的一起，拿掉外形在 `shapes` 裡的東西；回傳拿掉了幾件。
+pub fn strip(items: &mut Vec<Item>, shapes: &std::collections::HashSet<u16>) -> usize {
+    let before = items.len();
+    items.retain(|it| !shapes.contains(&it.shape));
+    before - items.len() + items.iter_mut().map(|it| strip(&mut it.children, shapes)).sum::<usize>()
+}
+
 /// 把 VM 改過的攤平清單套回樹：`q == 0` 代表拿掉（容器連內容物一起）、超出原長度的是新增（放最上層）。
 pub fn reconcile(items: &mut Vec<Item>, flat: &[Flat], paths: &[Vec<usize>]) {
     // 由後往前：子物件先於父物件、後面的兄弟先於前面的，索引不會跑掉。

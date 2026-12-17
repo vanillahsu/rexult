@@ -11,7 +11,7 @@ use rexult_data::flex::Flex;
 use rexult_data::formation;
 use rexult_data::game::GameDir;
 use rexult_data::game::GameKind;
-use rexult_data::items::{self, apply_lists, can_put, contains_shape, flatten, is_hidden, lift_backpack, list_mut, node, split_unstackable, total_weight, Extra, Synced, BOOK_SHAPE};
+use rexult_data::items::{self, apply_lists, can_put, contains_shape, flatten, is_hidden, lift_backpack, list_mut, node, owned_entries, split_unstackable, total_weight, Extra, Synced, BOOK_SHAPE};
 use rexult_data::map::{pick_key, ContainerKey, ShapeInfos, WorldMap};
 use rexult_data::names::{FrameNames, NameSources, MISC_BASE};
 use rexult_data::palette::Palette;
@@ -306,6 +306,8 @@ pub(crate) struct Loaded {
     /// 各武器出手的音效。
     weapon_sfx: std::collections::HashMap<u16, u16>,
     weapon_usecode: std::collections::HashMap<u16, u16>,
+    /// 標成法術的物品外形。
+    spell_items: std::collections::HashSet<u16>,
     /// 武器出手時的動作種類（`WEAPONS.DAT`）。
     swing_styles: std::collections::HashMap<u16, u8>,
     ammo_family: std::collections::HashMap<u16, u16>,
@@ -818,7 +820,8 @@ impl GameView {
             let weapons = rexult_data::monsters::read_weapons(game).unwrap_or_default();
             let armor = rexult_data::monsters::read_armor(game).unwrap_or_default();
             let ready = rexult_data::monsters::read_ready(game).unwrap_or_default();
-            let shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
+            let mut shots = rexult_data::monsters::read_weapon_shots(game).unwrap_or_default();
+            rexult_data::monsters::mark_charged(&mut shots, &|s| infos.get(s).class);
             let looks = rexult_data::projectile::Looks::load(game).unwrap_or_default();
             let powers = rexult_data::monsters::read_powers(game).unwrap_or_default();
             let explosives = rexult_data::monsters::read_explosives(game).unwrap_or_default();
@@ -831,6 +834,7 @@ impl GameView {
             let weapon_usecode = rexult_data::monsters::read_weapon_usecode(game).unwrap_or_default();
             let swing_styles = rexult_data::monsters::read_swing_styles(game).unwrap_or_default();
             let equip = rexult_data::monsters::read_equip(game).unwrap_or_default();
+            let spell_items = rexult_data::monsters::read_spell_items(game).unwrap_or_default();
             let shared_infos = Arc::new(infos.clone());
             let shared_weapons = Arc::new(weapons.clone());
             let shared_armor = Arc::new(armor.clone());
@@ -858,6 +862,7 @@ impl GameView {
                 looks,
                 weapon_sfx,
                 weapon_usecode,
+                spell_items,
                 swing_styles,
                 ammo_family,
                 ammo_damage,
@@ -1018,7 +1023,7 @@ impl GameView {
             show_inventory: false,
             closed_doors: Default::default(),
             idle: 0,
-            rng: 0x9E37_79B9_7F4A_7C15,
+            rng: rexult_ui::talk_view::clock_seed(),
             session: None,
             save_path: {
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
@@ -1910,9 +1915,9 @@ impl GameView {
     /// 手上最強的武器能打多遠；遠程武器要有彈藥。
     fn weapon_reach(&self) -> Option<Reach> {
         let l = self.data.as_ref().ok()?;
-        let best = self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max();
+        let best = self.wielded_weapon();
         let mut reach = Reach { range: 2, ammo: None, thrown: None };
-        if let Some((_, ws)) = best {
+        if let Some(ws) = best {
             let bomb = l.explosives.contains_key(&ws);
             if let Some(sh) = l.shots.get(&ws).filter(|s| (1..=2).contains(&s.uses) && (s.range > 2 || bomb)) {
                 reach.thrown = self.inventory.iter().position(|i| i.shape == ws);
@@ -1926,6 +1931,10 @@ impl GameView {
                     }
                 }
             }
+            // 法杖之類不用彈藥的遠程武器，射程照表。
+            if let Some(sh) = l.shots.get(&ws).filter(|s| s.uses == 3 && s.ammo == -2) {
+                reach.range = (sh.range as i32).clamp(2, 16);
+            }
             if let Some(sh) = l.shots.get(&ws).filter(|s| s.uses == 3 && s.ammo > 0) {
                 let fam = sh.ammo as u16;
                 reach.ammo = self.inventory.iter().position(|i| l.ammo_family.get(&i.shape) == Some(&fam));
@@ -1935,6 +1944,31 @@ impl GameView {
             }
         }
         Some(reach)
+    }
+
+    /// 聖者手上傷害最高、還能用的武器（沒充能的法杖不算）。
+    fn wielded_weapon(&self) -> Option<u16> {
+        let l = self.data.as_ref().ok()?;
+        self.worn
+            .iter()
+            .filter(|w| self.inventory.iter().any(|i| i.shape == w.1 && combat::usable(l.shots.get(&w.1), i.quality)))
+            .filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1)))
+            .max()
+            .map(|w| w.1)
+    }
+
+    /// 出手一次扣掉 `weapon` 的充能，用完就從身上拿掉。
+    fn drain_weapon(&mut self, weapon: u16) {
+        let Ok(l) = &self.data else { return };
+        let shot = l.shots.get(&weapon);
+        let Some(k) = self.inventory.iter().position(|i| i.shape == weapon && combat::usable(shot, i.quality)) else { return };
+        if self.inventory.get_mut(k).is_some_and(|it| combat::spend_charge(shot, it)) {
+            self.inventory.remove(k);
+            if !self.inventory.iter().any(|i| i.shape == weapon) {
+                self.worn.retain(|w| w.1 != weapon);
+            }
+            fix_open(&mut self.open, &ContRef::top(Root::Inv), k);
+        }
     }
 
     /// 出手的聲音：先用武器的，沒有才用這種怪物自己的。
@@ -1973,12 +2007,7 @@ impl GameView {
         // 命中一顆、傷害三顆。
         let dice: [u32; 4] = [(); 4].map(|_| self.rand(1 << 16));
         let arm = self.weapon_reach();
-        let wielded = self
-            .data
-            .as_ref()
-            .ok()
-            .and_then(|l| self.worn.iter().filter(|w| self.inventory.iter().any(|i| i.shape == w.1)).filter_map(|w| l.weapons.get(&w.1).map(|&dm| (dm, w.1))).max())
-            .map(|w| w.1);
+        let wielded = self.wielded_weapon();
         // 弓弩：有箭就貼身也射（Exult）；沒箭了空手打。
         let bow = wielded.is_some_and(|w| self.data.as_ref().is_ok_and(|l| combat::needs_ammo(&l.shots, w)));
         let dry = bow && arm.as_ref().is_some_and(|r| r.ammo.is_none());
@@ -1989,7 +2018,8 @@ impl GameView {
         let ammo = arm.as_ref().and_then(|r| r.ammo).and_then(|k| self.inventory.get(k)).map(|i| i.shape);
         let power_dice: [u32; 6] = [(); 6].map(|_| self.rand(30));
         // 揮空也有出手聲，要在判定命中之前排進去。
-        let shooting = arm.as_ref().is_some_and(|r| r.thrown.is_some() || r.ammo.is_some());
+        let wand = wielded.is_some_and(|w| self.data.as_ref().is_ok_and(|l| l.shots.get(&w).is_some_and(|s| s.uses == 3 && s.ammo == -2)));
+        let shooting = wand || arm.as_ref().is_some_and(|r| r.thrown.is_some() || r.ammo.is_some());
         let swing_wait = sounds::swing_delay(self.strike_len(wielded, shooting), shooting);
         let Ok(l) = &mut self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
@@ -2004,7 +2034,7 @@ impl GameView {
         }
         let note = if dry { "（彈藥用完，空手打）" } else { "" };
         // 飛出去的一擊：隔得遠，或是用弓弩。
-        let loosed = d > 2 || bow;
+        let loosed = d > 2 || bow || wand;
         // 隔著牆或關著的門打不到；這裡就擋下，箭和投擲物不會消耗。
         let closed = &self.closed_doors;
         if d > 1 && !l.col.clear_line((apos.0 as i32, apos.1 as i32), (t.cur.0 as i32, t.cur.1 as i32), az as i32, &|x, y| closed.contains(&(x as u16, y as u16))) {
@@ -2012,7 +2042,7 @@ impl GameView {
             cx.notify();
             return;
         }
-        let (aim, shooting) = (t.cur, thrown.is_some() || spend.is_some());
+        let (aim, shooting) = (t.cur, wand || thrown.is_some() || spend.is_some());
         let style = wielded.and_then(|w| l.swing_styles.get(&w)).copied().unwrap_or(2);
         if let Some(me) = l.map.npcs.first_mut() {
             me.begin_strike(aim, rexult_data::monsters::swing_frames(style, shooting));
@@ -2061,10 +2091,8 @@ impl GameView {
                 fix_open(&mut self.open, &ContRef::top(Root::Inv), k);
             }
         }
-        // 爆炸性的武器和箭：不管準不準都在目標那裡炸開。彈藥和投擲物要真的射出去才算；
-        // 耗充能的武器（-2）充能還沒做，照一般命中算，才不會有用不完的爆炸。
+        // 爆炸性的武器和箭：不管準不準都在目標那裡炸開。彈藥和投擲物要真的射出去才算。
         let at = (t.cur.0, t.cur.1, t.tz);
-        let charged = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| s.uses == 3 && s.ammo == -2);
         let ammo_shot = ammo.filter(|_| loosed);
         // 會丟的爆炸物貼身時拿在手上打，不引爆。
         let throwable = wielded.and_then(|w| l.shots.get(&w)).is_some_and(|s| (1..=2).contains(&s.uses));
@@ -2073,7 +2101,10 @@ impl GameView {
         if let Some(num) = sound {
             self.sounds.push(if arrival.is_some() { 1 } else { swing_wait }, num, sounds::SWING);
         }
-        if let Some(weapon) = wielded.filter(|_| !charged && (!throwable || (thrown.is_some() && d > 2))) {
+        if let Some(w) = wielded {
+            self.drain_weapon(w);
+        }
+        if let Some(weapon) = wielded.filter(|_| !throwable || (thrown.is_some() && d > 2)) {
             if self.detonate(combat::Detonation { at, weapon, ammo: ammo_shot, strength: str_ }) {
                 self.provoke(num, cx);
                 self.dirty = true;
@@ -2135,12 +2166,15 @@ impl GameView {
         let index = t.num;
         let name = t.name.clone();
         self.status = format!("打中{name}，傷害 {dmg}（剩 {}）{note}", t.props[3].max(0)).into();
-        let left = t.props[3];
+        let dead = t.is_dying();
         if earned > 0 {
             if let Some(a) = l.map.npcs.first_mut() {
                 combat::gain_exp(a, earned);
                 self.status = format!("打倒{name}，得到 {earned} 經驗值").into();
             }
+        }
+        if powers & rexult_data::monsters::power::MAGEBANE != 0 && (dmg > 0 || harmless && !warded) {
+            self.magebane(index, cx);
         }
         if let Some(weapon) = wielded {
             self.weapon_hit(index, Some(0), weapon, cx);
@@ -2153,7 +2187,7 @@ impl GameView {
             self.queue_hit(num, wait);
         }
         // 打中了才會還手、呼救（Exult `fight_back`）；打死的話由旁觀者喊。
-        if left <= 0 {
+        if dead {
             self.provoke(num, cx);
             self.bury(num, cx);
         } else {
@@ -2254,9 +2288,7 @@ impl GameView {
             self.detonate(d);
         }
         for i in out.drained {
-            if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)) {
-                n.props[5] = 0;
-            }
+            self.magebane(i, cx);
         }
         for (i, flag) in out.afflictions {
             self.hit_affliction(i, flag, cx);
@@ -2291,7 +2323,7 @@ impl GameView {
         self.talk.update(cx, |t, _| t.set_day(day));
     }
 
-    /// 昏迷的隊友慢慢恢復（Exult：每 30 秒 1/6 機率回 1 點）。
+    /// 昏迷的人慢慢恢復（Exult `Npc_sleep_timer`：每 30 秒 1/6 機率回 1 點；不是隊伍又離得遠的直接補滿）。
     fn mend_party(&mut self) {
         if !self.ticks.is_multiple_of(120) {
             return;
@@ -2301,23 +2333,37 @@ impl GameView {
             Err(_) => return,
         };
         for i in downed {
-            if self.rand(6) != 0 {
+            let luck = self.rand(6);
+            let Ok(l) = &mut self.data else { return };
+            let home = l.map.npcs.first().map(|a| a.cur);
+            let r = &l.renderer;
+            let Some(n) = l.map.npcs.get_mut(i) else { continue };
+            let far = i != 0 && !n.follow && home.is_some_and(|at| rexult_data::map::dist(n.cur, at) > 40);
+            if !far && luck != 0 {
                 continue;
             }
-            if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)) {
-                n.props[3] += 1;
-                self.dirty = true;
+            n.props[3] = if far { n.props[0] } else { n.props[3] + 1 };
+            // 不是隊伍的在這裡爬起來（隊友由走路那邊處理）。
+            if i != 0 && !n.follow && n.props[3] > 0 {
+                n.stand(&|s, f| r.has_frame(s, f));
+                l.map.sync_npc_objects();
             }
+            self.dirty = true;
         }
     }
 
     /// 在畫面上畫出一個 gump：背景圖加一組絕對定位的子元素；`origin` 是 gump 錨點在畫面上的位置。
     fn gump_frame(&mut self, shape: u16, origin: (f32, f32), win: Win, cx: &mut Context<Self>) -> Option<(gpui::Stateful<gpui::Div>, f32, f32)> {
+        self.gump_frame_at(shape, 0, origin, win, cx)
+    }
+
+    /// 同 [`Self::gump_frame`]，背景用第 `frame` 個影格（沒有就用第一個）。
+    fn gump_frame_at(&mut self, shape: u16, frame: u8, origin: (f32, f32), win: Win, cx: &mut Context<Self>) -> Option<(gpui::Stateful<gpui::Div>, f32, f32)> {
         let k = self.scale as f32;
         let art = match shape {
             PANEL => None,
             PAPERDOLL => self.gump_art.get_pd(123, 0),
-            _ => self.gump_art.get(true, shape, 0),
+            _ => self.gump_art.get(true, shape, frame).or_else(|| self.gump_art.get(true, shape, 0)),
         };
         if art.is_none() && shape != PANEL {
             return self.gump_frame(PANEL, origin, win, cx);
@@ -2711,9 +2757,11 @@ impl GameView {
             let sh = if self.is_si { 42 } else { 47 };
             if let Some((_, _, h, _, _)) = self.gump_art.get(true, sh, 0) {
                 let origin = (8.0, self.view_h - h - 8.0);
-                if let Some((root, xl, ya)) = self.gump_frame(sh, origin, Win::Stats, cx) {
-                    // 開著隊友的物品視窗時看那位隊友。
-                    let who = self.npc_view.unwrap_or(0);
+                // 開著隊友的物品視窗時看那位隊友。
+                let who = self.npc_view.unwrap_or(0);
+                // 蛇島在寒冷的地方，狀態板的影格顯示受凍程度。
+                let chill = self.chill_frame(who, cx);
+                if let Some((root, xl, ya)) = self.gump_frame_at(sh, chill, origin, Win::Stats, cx) {
                     let (name, p, lvl) = {
                         let l = self.data.as_ref().ok();
                         let a = l.and_then(|l| l.map.npcs.iter().find(|n| n.num == who && !n.unused));
@@ -3199,7 +3247,8 @@ impl GameView {
                 cx.notify();
                 return;
             }
-            if clicks >= 2 && target.knocked_out() {
+            // 戰鬥中雙擊昏倒的敵人是補刀。
+            if clicks >= 2 && target.knocked_out() && (target.follow || !self.combat || self.combat_paused) {
                 self.status = format!("{name}昏迷中").into();
                 cx.notify();
                 return;
@@ -3208,6 +3257,7 @@ impl GameView {
                 self.path.clear();
                 // Exult `set_target`：之後自動追著這個對象打。
                 self.auto.target = Some(n);
+                self.auto.finish = target.knocked_out().then_some(n);
                 // 雙擊只是指定對象；出手一樣照敏捷的節奏，還沒到就由自動戰鬥接手。
                 self.swing_at(n, cx);
                 return;
@@ -3853,6 +3903,20 @@ impl GameView {
                 cont_paths.insert(k, paths);
             }
         }
+        let mut owned = std::collections::HashSet::new();
+        owned.extend(owned_entries(&self.inventory, &inv_paths).into_iter().map(|at| (Ok(0), at)));
+        for (n, paths) in &npcs {
+            if let Some(npc) = l.map.npcs.get(*n) {
+                owned.extend(owned_entries(&npc.items, paths).into_iter().map(|at| (Ok(*n), at)));
+            }
+        }
+        for (&k, paths) in &cont_paths {
+            let items = self.session.as_ref().and_then(|s| s.map.get(k)).and_then(|&(ci, j, _)| l.map.objects.get(ci)?.get(j)).and_then(|o| l.map.contents.get(&(o.tx, o.ty, o.tz, o.shape)));
+            if let Some(items) = items {
+                owned.extend(owned_entries(items, paths).into_iter().map(|at| (Err(k), at)));
+            }
+        }
+        let born_female: std::collections::HashSet<usize> = l.map.npcs.iter().enumerate().filter(|(_, n)| n.female).map(|(i, _)| i).collect();
         let book = self.avatar_book().and_then(|i| i.circles).unwrap_or_default();
         self.pushed = Some(Pushed { inv: inv_paths, npcs, conts: cont_paths, book });
         let worn = self.worn_by_all();
@@ -3869,6 +3933,7 @@ impl GameView {
         // 先登記怪物，下面的清單才放得進去。
         self.sync_monsters(cx);
         self.talk.update(cx, |t, _| {
+            t.set_item_owners(owned, born_female);
             if let Some(facts) = facts {
                 t.set_facts(facts);
                 t.seed_marks(&stones);
@@ -4073,6 +4138,15 @@ impl GameView {
 
     /// 執行後：把 VM 改過的屬性（生命、法力…）寫回；生命歸零的 NPC 倒下。
     fn pull_props(&mut self, cx: &mut Context<Self>) {
+        if let Some(female) = self.talk.update(cx, |t, _| t.take_sex_change()) {
+            self.female = female;
+            // 換身體中（變形）外形由劇情管。
+            if let Ok(l) = &mut self.data {
+                if let Some(a) = l.map.npcs.first_mut().filter(|a| matches!(a.shape, 721 | 989)) {
+                    a.shape = if female { 989 } else { 721 };
+                }
+            }
+        }
         let vp = self.talk.read(cx).props();
         let Ok(l) = &mut self.data else { return };
         let mut died = Vec::new();

@@ -3,7 +3,7 @@
 use crate::game::{GameDir, GameKind};
 use crate::state::Item;
 use crate::Result;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MonsterInfo {
@@ -116,7 +116,9 @@ pub fn monster_gear(equip: &[Vec<Gear>], index: u8, shots: &HashMap<u16, WeaponS
         if stacks(g.shape) {
             out.push(Item::new(g.shape, 0, (1 + roll(quantity)) as u16));
         } else if shot.is_some_and(|s| s.ammo == -2) {
-            out.push(Item::new(g.shape, 0, 1)); // 充能武器：一件就好
+            // 充能武器：一件就好，表裡的數量是充能數。
+            let charges = if shot.is_some_and(|s| s.holds_charges) { g.quantity } else { 0 };
+            out.push(Item { quality: charges, ..Item::new(g.shape, 0, 1) });
         } else {
             out.extend((0..quantity.min(10)).map(|_| Item::new(g.shape, 0, 1)));
         }
@@ -157,7 +159,7 @@ pub fn readied(items: &[Item], ready: &HashMap<u16, u8>) -> Vec<Item> {
 }
 
 pub fn ranged_attack(natural: Option<u16>, items: &[Item], shots: &HashMap<u16, WeaponShot>, damage: &HashMap<u16, u8>, families: &HashMap<u16, u16>) -> Option<RangedAttack> {
-    let carried = items.iter().filter(|i| !i.stowed).filter_map(|i| {
+    let carried = items.iter().filter(|i| !i.stowed && crate::combat::usable(shots.get(&i.shape), i.quality)).filter_map(|i| {
         // 投擲武器（長矛、飛刀）要射程夠遠才算；不消耗。
         let s = shots.get(&i.shape).filter(|s| s.uses == 3 || (s.uses == 2 && s.range > 3))?;
         let ammo = match u16::try_from(s.ammo) {
@@ -365,6 +367,13 @@ pub fn read_hit_flags(game: &GameDir) -> Result<HashMap<u16, u8>> {
     Ok(out)
 }
 
+/// `READY.DAT` 裡標成法術的 shape（法杖之類；剋法師的武器打中會讓它們消失）。
+pub fn read_spell_items(game: &GameDir) -> Result<HashSet<u16>> {
+    let data = std::fs::read(game.file("READY.DAT")?)?;
+    let Some((&count, rows)) = data.split_first() else { return Ok(HashSet::new()) };
+    Ok(rows.as_chunks::<9>().0.iter().take(count as usize).filter(|e| e[2] & 1 != 0).map(|e| u16::from_le_bytes([e[0], e[1]]) & 0x3ff).collect())
+}
+
 /// `ARMOR.DAT`：防具 shape → 免疫的傷害種類（位元位置同 [`read_damage_types`] 的值）。
 pub fn read_armor_immunity(game: &GameDir) -> Result<HashMap<u16, u8>> {
     let mut out = read_table(game, "ARMOR.DAT", 10, 4)?;
@@ -436,6 +445,17 @@ pub struct WeaponShot {
     pub speed: u8,
     /// 丟出去會自己飛回來（魔法回力鏢之類）。
     pub returns: bool,
+    /// 耗充能的武器（`ammo` −2）：充能用完就消失。
+    pub deplete: bool,
+    /// 這個外形的物件有 quality，充能記在那裡（[`mark_charged`]）。
+    pub holds_charges: bool,
+}
+
+/// 外形類別決定物件有沒有 quality（Exult `has_quality`）。
+pub fn mark_charged(shots: &mut HashMap<u16, WeaponShot>, class: &dyn Fn(u16) -> u8) {
+    for (&shape, s) in shots {
+        s.holds_charges = matches!(class(shape), 2 | 6 | 7 | 11 | 12 | 13);
+    }
 }
 
 pub fn read_weapon_shots(game: &GameDir) -> Result<HashMap<u16, WeaponShot>> {
@@ -455,7 +475,7 @@ pub fn read_weapon_shots(game: &GameDir) -> Result<HashMap<u16, WeaponShot>> {
             (0, _) => 1,
             _ => 4,
         };
-        out.insert(shape, WeaponShot { uses: (r >> 1) & 3, range: r >> 3, ammo: i16::from_le_bytes([e[2], e[3]]), speed, returns: e[9] & 1 != 0 });
+        out.insert(shape, WeaponShot { uses: (r >> 1) & 3, range: r >> 3, ammo: i16::from_le_bytes([e[2], e[3]]), speed, returns: e[9] & 1 != 0, deplete: e[7] & 8 != 0, holds_charges: false });
     }
     Ok(out)
 }

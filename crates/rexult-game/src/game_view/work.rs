@@ -94,7 +94,7 @@ impl GameView {
             .filter_map(|(i, n)| Some((i, n, n.action.filter(|&k| period(k).is_some())?)))
             .filter(|(_, n, _)| i32::from(EARSHOT) >= dist(n.cur, av.0) && n.tz / 5 == av.1 / 5)
             // 睡著、麻痺、死了，或天生不會叫的（動物）。
-            .filter(|(_, n, _)| n.flags & (1 << status::ASLEEP | 1 << status::PARALYZED) == 0 && !n.is_dying() && l.monsters.get(&n.shape).is_none_or(|m| !m.cant_yell))
+            .filter(|(_, n, _)| n.flags & (1 << status::ASLEEP | 1 << status::PARALYZED) == 0 && !n.knocked_out() && l.monsters.get(&n.shape).is_none_or(|m| !m.cant_yell))
             .filter(|&(_, n, kind)| match kind {
                 // 吃飯要坐定了才出聲；其他的差事本來就邊走邊做。
                 EAT | EAT_AT_INN => n.path.is_empty(),

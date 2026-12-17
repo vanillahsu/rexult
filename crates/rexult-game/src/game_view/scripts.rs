@@ -135,6 +135,7 @@ struct Effects {
     calls: Vec<Call>,
     music: Option<(i64, bool)>,
     sfx: Option<i64>,
+    speech: Option<i64>,
     weather: Option<i64>,
     /// script 要出手的 NPC。
     attacks: Vec<usize>,
@@ -344,6 +345,10 @@ impl ScriptWorld for World<'_> {
         self.fx.sfx = Some(num);
     }
 
+    fn speech(&mut self, track: i64) {
+        self.fx.speech = Some(track);
+    }
+
     fn attack(&mut self) {
         if let Target::Npc(n) = *self.target {
             self.fx.attacks.push(n);
@@ -502,7 +507,16 @@ impl GameView {
         let powers = l.powers.get(&weapon).copied().unwrap_or(0);
         let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
         let wits = l.map.npcs.get(attacker).map_or(0, |n| n.props[2]);
+        let skill = l.map.npcs.get(attacker).map_or(0, |n| rexult_data::combat::effective(n, 4));
+        let apos = l.map.npcs.get(attacker).map_or((from.0, from.1), |n| n.cur);
         let Some(victim) = l.map.npcs.get_mut(t) else { return };
+        // 擲命中（Exult `attack_target`）：射出去的加成和弓箭一樣，必中的不擲。
+        let uses = l.shots.get(&weapon).map_or(0, |w| w.uses);
+        let ranged = if flies { rexult_data::combat::ranged_bonus(uses, rexult_data::map::dist(apos, victim.cur)) } else { 0 };
+        let bonus = rexult_data::combat::hit_bonus(&l.hit_flags, [Some(weapon)]);
+        if !bonus.sure && !rexult_data::combat::roll_to_win(skill + bonus.add + ranged, rexult_data::combat::defence_of(victim), &mut roll) {
+            return;
+        }
         // 護甲、免疫、弱點和近身攻擊同一套（Exult 都走 `apply_damage`）。
         let gear = if t == 0 { worn } else { rexult_data::combat::gear_shapes(victim, &l.ready) };
         let armor = rexult_data::combat::armor_points(&l.monsters, &l.armor, victim.shape, &gear);
@@ -521,6 +535,9 @@ impl GameView {
             self.blocked(t, arrival.unwrap_or(1), !warded);
         }
         self.wounded(t, lost, kind);
+        if powers & rexult_data::monsters::power::MAGEBANE != 0 && !warded && (lost > 0 || harmless) {
+            self.magebane(t, cx);
+        }
         self.weapon_hit(t, Some(attacker), weapon, cx);
         if dying {
             self.bury(t, cx);
@@ -1043,6 +1060,9 @@ impl GameView {
         }
         if let Some(num) = fx.sfx {
             self.music.sfx(num);
+        }
+        if let Some(track) = fx.speech.and_then(|t| usize::try_from(t).ok()) {
+            self.music.speak(track);
         }
         if let Some((t, rep)) = fx.music {
             self.music.play(t, rep);

@@ -198,8 +198,12 @@ impl GameView {
         for (i, absorbed) in struck.blocked {
             self.blocked_now(i, absorbed);
         }
+        let drains = self.data.as_ref().is_ok_and(|l| l.powers.get(&struck.weapon).is_some_and(|&p| p & rexult_data::monsters::power::MAGEBANE != 0));
         for (i, lost, kind) in struck.hits {
             self.wounded(i, lost, kind);
+            if drains {
+                self.magebane(i, cx);
+            }
         }
         for (i, flag) in struck.afflicted {
             self.hit_affliction(i, flag, cx);

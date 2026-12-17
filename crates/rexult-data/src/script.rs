@@ -27,6 +27,8 @@ pub trait ScriptWorld {
     fn music(&mut self, track: i64, repeat: bool);
     fn weather(&mut self, kind: i64);
     fn sfx(&mut self, _num: i64) {}
+    /// 念一段語音。
+    fn speech(&mut self, _track: i64) {}
     /// `set_to_attack` 之後的出手。
     fn attack(&mut self) {}
     /// 對象受 `hps` 點傷害（`kind` 是傷害種類）。
@@ -270,7 +272,13 @@ impl Script {
                     w.sfx(self.int(at + 1));
                 }
                 // 語音、復活：還沒做（復活沒有參數）。
-                0x56 => i += 1,
+                0x56 => {
+                    i += 1;
+                    let track = self.int(i as usize);
+                    if track >= 0 {
+                        w.speech(track);
+                    }
+                }
                 0x81 => {}
                 0x59 => {
                     i += 1;

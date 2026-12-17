@@ -1,7 +1,7 @@
 //! 戰鬥中的 NPC 行為（照 Exult 的 `Combat_schedule`）：敵方追打聖者與友方，
 //! 善良陣營的怪物（例如聖者召喚來的）和戰鬥模式中的隊友反過來打敵方。
 //!
-//! 隊友生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
+//! 生命歸零是昏迷（[`Npc::knocked_out`]），再重傷才會死（[`Npc::is_dying`]）。
 
 use crate::monsters::{hit, power, Explosive, MonsterInfo};
 use crate::monsters::{ranged_attack, readied, WeaponShot};
@@ -410,12 +410,13 @@ fn friendly(n: &Npc) -> bool {
 pub fn avatar_target(npcs: &[Npc], current: Option<usize>, roll: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
     let a = npcs.first()?;
     let near = |n: &Npc| distance(n.cur, a.cur) <= RANGE && (n.tz as i32 - a.tz as i32).abs() <= 3;
-    let chosen = current.filter(|&i| i != 0 && npcs.get(i).is_some_and(|n| alive(n) && !n.follow && n.flags & INVISIBLE == 0 && near(n)));
+    let chosen = current.filter(|&i| i != 0 && npcs.get(i).is_some_and(|n| alive(n) && !n.knocked_out() && !n.follow && n.flags & INVISIBLE == 0 && near(n)));
     chosen.or_else(|| {
         if matches!(a.attack_mode, mode::MANUAL | mode::FLEE) {
             return None;
         }
-        let foes: Vec<(i32, usize)> = npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n) && n.flags & INVISIBLE == 0 && near(n)).map(|(i, n)| (distance(n.cur, a.cur), i)).collect();
+        let foes: Vec<(i32, usize)> =
+            npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n) && !n.knocked_out() && n.flags & INVISIBLE == 0 && near(n)).map(|(i, n)| (distance(n.cur, a.cur), i)).collect();
         choose(npcs, a, &foes, roll)
     })
 }
@@ -441,6 +442,20 @@ fn info_reach(field: &Field, n: &Npc, weapon: Option<u16>) -> i32 {
     unarmed.then(|| field.monsters.get(&n.shape)).flatten().map_or(1, |m| i32::from(m.reach).max(1))
 }
 
+/// 耗充能的武器還有沒有充能可用；其他武器一律可用。
+pub fn usable(shot: Option<&WeaponShot>, quality: u8) -> bool {
+    shot.is_none_or(|s| s.ammo != -2 || !s.holds_charges || quality > 0)
+}
+
+/// 出手一次扣掉充能（Exult `Combat_schedule::attack_target`）；回傳這一件是不是該消失了。
+pub fn spend_charge(shot: Option<&WeaponShot>, item: &mut Item) -> bool {
+    let Some(s) = shot.filter(|s| s.ammo == -2) else { return false };
+    if s.holds_charges {
+        item.quality = item.quality.saturating_sub(1);
+    }
+    s.deplete && (!s.holds_charges || item.quality == 0)
+}
+
 /// 要另外裝彈藥的遠程武器（弓、弩、火槍）。
 pub fn needs_ammo(shots: &HashMap<u16, WeaponShot>, weapon: u16) -> bool {
     shots.get(&weapon).is_some_and(|s| s.uses == 3 && s.ammo > 0)
@@ -450,6 +465,12 @@ pub fn needs_ammo(shots: &HashMap<u16, WeaponShot>, weapon: u16) -> bool {
 fn has_ammo(items: &[Item], weapon: u16, shots: &HashMap<u16, WeaponShot>, families: &HashMap<u16, u16>) -> bool {
     let Some(family) = shots.get(&weapon).and_then(|s| u16::try_from(s.ammo).ok()) else { return false };
     items.iter().any(|a| a.quantity > 0 && (a.shape == family || families.get(&a.shape) == Some(&family)))
+}
+
+/// `n` 身上正在用的那把 `weapon` 是第幾件（天生的爪牙沒有）。
+fn gear_index(n: &Npc, field: &Field, weapon: u16) -> Option<usize> {
+    let gear = if n.follow { std::borrow::Cow::Owned(readied(&n.items, field.ready)) } else { std::borrow::Cow::Borrowed(n.items.as_slice()) };
+    gear.iter().position(|it| it.shape == weapon && !it.stowed && usable(field.shots.get(&weapon), it.quality))
 }
 
 /// 每 250ms 一輪。`npcs[0]` 是聖者；`avatar_armor` 是聖者穿戴的防禦值；`roll(n)` 回傳 `0..n`。
@@ -478,13 +499,18 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let sees = field.monsters.get(&n.shape).is_some_and(|m| m.flags & SEES_INVISIBLE != 0);
         let visible = |t: &Npc| sees || t.flags & INVISIBLE == 0;
         // 挑對手：敵方打最近的聖者或友方生物；友方生物打看得見的敵方，隊友照各自的攻擊方式挑。
-        let foes: Vec<(i32, usize)> = npcs
+        let mut foes: Vec<(i32, usize)> = npcs
             .iter()
             .enumerate()
             .skip(1)
             .filter(|&(j, t)| j != i && (t.tz as i32 - z as i32).abs() <= 3 && visible(t) && if foe { friendly(t) } else { hostile(t) && distance(t.cur, apos) <= RANGE })
             .map(|(j, t)| (distance(pos, t.cur), j))
             .collect();
+        // 有醒著的就不打昏倒的（Exult `find_opponents`）。
+        let awake = |f: &(i32, usize)| npcs.get(f.1).is_some_and(|t| !t.knocked_out());
+        if foes.iter().any(awake) {
+            foes.retain(awake);
+        }
         // 盯上的打到底（Exult 的 target）：還活著、醒著、在附近就不換。
         let kept = npcs.get(i).and_then(|me| me.picked).and_then(|p| foes.iter().find(|f| f.1 == p && f.0 <= RANGE && npcs.get(p).is_some_and(|t| !t.knocked_out())).copied());
         let nearest = kept.or_else(|| match npcs.get(i).filter(|n| n.follow) {
@@ -579,7 +605,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let loaded = |w: u16| !needs_ammo(field.shots, w) || has_ammo(&gear, w, field.shots, field.ammo_family);
         let weapon_shape = gear
             .iter()
-            .filter(|it| !it.stowed && loaded(it.shape))
+            .filter(|it| !it.stowed && loaded(it.shape) && usable(field.shots.get(&it.shape), it.quality))
             .filter_map(|it| field.weapons.get(&it.shape).map(|&w| (w, it.shape)))
             .max()
             .map(|w| w.1)
@@ -644,6 +670,15 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             }
         }
         let (weapon, ammo) = used;
+        // 出手了（不論中不中）就扣充能；用完的拿掉，下一輪自然改用別的。
+        if let Some(w) = weapon {
+            let at = gear_index(n, field, w);
+            if let Some(k) = at {
+                if n.items.get_mut(k).is_some_and(|it| spend_charge(field.shots.get(&w), it)) {
+                    n.items.remove(k);
+                }
+            }
+        }
         if let Some(weapon) = weapon.filter(|&w| field.explosive.contains_key(&w) || ammo.is_some_and(|a| field.explosive.contains_key(&a))) {
             out.blasts.push(Detonation { at: (tpos.0, tpos.1, tz), weapon, ammo, strength });
             continue;
@@ -701,16 +736,18 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 }
                 continue;
             }
+            // 打倒（不管當場死了沒）的那一下給經驗值，之後再補刀沒有（Exult `reduce_health`）。
+            let floored = before > 0 && v.props[3] <= 0;
+            let earned = if floored { kill_exp(v, &field.arsenal()) } else { 0 };
             if v.is_dying() {
                 v.flags |= DEAD;
                 v.unused = true;
                 out.fallen.push(t);
-                let earned = kill_exp(v, &field.arsenal());
-                if let Some(a) = npcs.get_mut(i) {
-                    gain_exp(a, earned);
-                }
-            } else if v.follow && before > 0 && v.props[3] <= 0 {
+            } else if floored {
                 out.downed.push(t);
+            }
+            if let Some(a) = npcs.get_mut(i) {
+                gain_exp(a, earned);
             }
         }
     }
@@ -721,6 +758,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
 mod tests {
     use super::*;
     use crate::map::WorldMap;
+    use crate::monsters::{monster_gear, Gear};
 
     /// 一個身上什麼都沒有的人。
     fn blank() -> Npc {
@@ -786,6 +824,39 @@ mod tests {
     }
 
     #[test]
+    fn monsters_faint_before_they_die() {
+        let mut n = blank();
+        n.monster = true;
+        n.props[0] = 12;
+        n.props[3] = 0;
+        assert!(n.knocked_out() && n.immobile() && !n.is_dying());
+        n.props[3] = -4;
+        assert!(!n.is_dying());
+        n.props[3] = -5;
+        assert!(n.is_dying());
+    }
+
+    #[test]
+    fn charged_weapons_run_out() {
+        let wand = WeaponShot { ammo: -2, holds_charges: true, ..Default::default() };
+        let mut item = Item { quality: 2, ..Item::new(553, 0, 1) };
+        assert!(usable(Some(&wand), item.quality));
+        assert!(!spend_charge(Some(&wand), &mut item));
+        assert!(!spend_charge(Some(&wand), &mut item), "不會消失的留著");
+        assert!(!usable(Some(&wand), item.quality));
+        let once = WeaponShot { deplete: true, ..wand };
+        item.quality = 1;
+        assert!(spend_charge(Some(&once), &mut item));
+        // 沒有 quality 又會消失的：用一次就沒了；一般武器不受影響。
+        let single = WeaponShot { holds_charges: false, ..once };
+        assert!(usable(Some(&single), 0) && spend_charge(Some(&single), &mut item));
+        assert!(usable(None, 0) && !spend_charge(None, &mut item));
+        let gear = [vec![Gear { shape: 553, probability: 100, quantity: 7 }]];
+        let got = monster_gear(&gear, 1, &HashMap::from([(553, wand)]), &|_| false, &mut |_| 0);
+        assert_eq!(got.iter().map(|i| (i.shape, i.quality)).collect::<Vec<_>>(), [(553, 7)]);
+    }
+
+    #[test]
     fn roll_to_win_follows_exult() {
         let roll = |r: u32, a, d| roll_to_win(a, d, &mut |_| r);
         assert!(!roll(0, 100, 0), "最小的骰一定輸");
@@ -826,7 +897,7 @@ mod tests {
 
     #[test]
     fn only_launchers_need_ammo() {
-        let shot = |uses, ammo| WeaponShot { uses, range: 12, ammo, speed: 4, returns: false };
+        let shot = |uses, ammo| WeaponShot { uses, range: 12, ammo, speed: 4, returns: false, deplete: false, holds_charges: false };
         let shots = HashMap::from([(597, shot(3, 722)), (552, shot(2, -3))]);
         assert!(needs_ammo(&shots, 597));
         assert!(!needs_ammo(&shots, 552), "投擲物本身就是彈藥");
@@ -1154,7 +1225,7 @@ mod mode_tests {
             }
             let (col, none) = (Collision::open(), Default::default());
             let (armor, family, powers) = Default::default();
-            let shots = HashMap::from([(597, WeaponShot { uses: 3, range: 12, ammo: 722, speed: 4, returns: false })]);
+            let shots = HashMap::from([(597, WeaponShot { uses: 3, range: 12, ammo: 722, speed: 4, returns: false, deplete: false, holds_charges: false })]);
             let weapons = HashMap::from([(597, 9), (599, 5)]);
             let field = Field {
                 col: &col,

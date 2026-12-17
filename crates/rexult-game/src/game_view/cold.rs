@@ -84,7 +84,28 @@ fn change(temperature: i64, cold: Option<i64>) -> (i64, Option<(usize, usize)>) 
     }
 }
 
+/// 體溫分五級（Exult `Actor::get_temperature_zone`），就是狀態板的影格。
+fn zone(temperature: i64) -> u8 {
+    match temperature {
+        ..15 => 1,
+        15..25 => 2,
+        25..40 => 3,
+        40..50 => 4,
+        _ => 5,
+    }
+}
+
 impl GameView {
+    /// 狀態板要用哪個影格：聖者身上沒有「這裡很冷」旗標就是平常的。
+    pub(super) fn chill_frame(&self, who: usize, cx: &gpui::App) -> u8 {
+        let talk = self.talk.read(cx);
+        if self.is_si && talk.npc_flag(0, FREEZE) {
+            zone(talk.temperature(who))
+        } else {
+            0
+        }
+    }
+
     /// 冷到不能自然回血。
     pub(super) fn freezing(&self, num: usize, shape: u16, cx: &Context<Self>) -> bool {
         self.is_si && !cold_immune(shape) && self.talk.read(cx).temperature(num) >= NO_MENDING
@@ -146,6 +167,12 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn temperature_zones_follow_exult() {
+        let zones = [0, 14, 15, 24, 25, 39, 40, 49, 50, 63].map(super::zone);
+        assert_eq!(zones, [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+    }
+
     // 不能 `use super::*`：gpui 的 `test` 巨集會蓋掉內建的。
     use super::{change, slot, warmth, CHILL, WARMING_IN_COLD, WARMING_UP};
 

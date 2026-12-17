@@ -2,6 +2,7 @@
 //! 這裡管隊伍與怪物的持續時間與傷害；居民只在劇情或法術給了會描邊的狀態時才管。
 
 use super::*;
+use rexult_data::items::strip;
 
 pub(super) use combat::{ASLEEP, PARALYZED, POISONED};
 
@@ -10,6 +11,11 @@ const INVISIBLE: u32 = 0;
 const PROTECTION: u32 = 9;
 
 /// 到期就解除的旗標和持續的 tick 數（最短, 幅度）：隱形與防護 60～80 秒，其餘 60～120 秒（Exult）。
+/// Exult `Obj_flags::no_spell_casting`。
+const NO_SPELL_CASTING: u32 = 31;
+/// 法力被打掉時喊的話（Exult `first_magebane_struck`）。
+const MAGEBANE_STRUCK: (usize, usize) = (0x9b, 0x9d);
+
 const SPELLS: [(u32, u32, u32); 5] = [(INVISIBLE, 240, 80), (PROTECTION, 240, 80), (combat::MIGHT, 240, 240), (combat::CURSED, 240, 240), (combat::CHARMED, 240, 240)];
 
 /// 居民要跟著虛擬機同步的狀態。日程上的睡覺不用旗標，不受影響。
@@ -321,6 +327,40 @@ impl GameView {
         };
         self.status = format!("{name}{what}").into();
         cx.notify();
+    }
+
+    /// 剋法師的武器打中 `i`（Exult `magebane`）：法力歸零、身上的法杖之類消失，
+    /// 掉了東西的人從此不能施法。有保護的不受影響。
+    pub(super) fn magebane(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Ok(l) = &mut self.data else { return };
+        let Some(n) = l.map.npcs.get_mut(i).filter(|n| !n.unused) else { return };
+        let (num, monster) = (n.num, i >= l.base_npcs);
+        if self.talk.read(cx).npc_flag(num, PROTECTION) {
+            return;
+        }
+        n.props[5] = 0;
+        let lost = if i == 0 {
+            let lost = strip(&mut self.inventory, &l.spell_items);
+            self.worn.retain(|w| !l.spell_items.contains(&w.1));
+            lost
+        } else {
+            strip(&mut n.items, &l.spell_items)
+        };
+        self.dirty = true;
+        if lost == 0 {
+            return;
+        }
+        if i == 0 {
+            self.close_all();
+        }
+        if monster {
+            self.sync_monsters(cx);
+        }
+        self.talk.update(cx, |t, _| t.set_npc_flag(num, NO_SPELL_CASTING));
+        if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)) {
+            n.flags |= 1 << NO_SPELL_CASTING;
+        }
+        self.shout(i, MAGEBANE_STRUCK);
     }
 
     /// 力場、沼澤或武器讓 NPC `i` 中毒、睡著或麻痺；回傳有沒有生效（生效的力場會消失）。

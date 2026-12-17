@@ -847,6 +847,8 @@ const FLAG_IN_DUNGEON: i64 = 23;
 const FLAG_IS_SOLID: i64 = 24;
 /// `get_npc_prop` 的性別。
 const PROP_SEX: i64 = 10;
+/// NPC 旗標裡記「性別和天生的相反」的位元（跟著旗標存檔）。
+const FLAG_SEX_CHANGED: u32 = 63;
 const SPEECH_TEXT: u32 = 0x614;
 const FLAG_OKAY_TO_LAND: i64 = 21;
 pub const FLAG_IN_PARTY: u32 = 6;
@@ -910,6 +912,10 @@ pub struct Vm {
     /// 聖者手上那本法術書裡的法術（每圈 8 個 bit）；由呼叫端在執行前後同步。
     pub book: [u8; 9],
     pub female: bool,
+    /// 天生是女的 NPC（聖者看 [`Self::female`]）。
+    pub born_female: std::collections::HashSet<usize>,
+    /// 身上與容器裡屬於別人的物品：（清單的主人, 攤平清單的第幾個）。
+    pub carried_owned: std::collections::HashSet<(Result<usize, usize>, usize)>,
     /// 玩家是否在戰鬥模式（遊戲端填入）。
     pub in_combat: bool,
     /// 數量類（class 3）的 shape：它們的 quality 位元組是數量。
@@ -989,6 +995,8 @@ impl Vm {
             inv: Vec::new(),
             book: [0; 9],
             female: false,
+            born_female: Default::default(),
+            carried_owned: Default::default(),
             in_combat: false,
             stacks: Default::default(),
             hp_shapes: Default::default(),
@@ -1542,6 +1550,23 @@ impl Vm {
     }
 
     /// 不是存起來的旗標，問的當下才算的那幾個（Exult `get_item_flag` 的特例）。
+    fn is_female(&self, npc: usize) -> bool {
+        match npc {
+            0 => self.female,
+            n => self.born_female.contains(&n) != self.npcs.get(n).is_some_and(|v| v.flags >> FLAG_SEX_CHANGED & 1 != 0),
+        }
+    }
+
+    fn set_female(&mut self, npc: usize, female: bool) {
+        if npc == 0 {
+            self.female = female;
+        } else if self.is_female(npc) != female {
+            if let Some(n) = self.npcs.get_mut(npc) {
+                n.flags ^= 1 << FLAG_SEX_CHANGED;
+            }
+        }
+    }
+
     fn derived_flag(&self, item: &Value, flag: i64) -> Option<bool> {
         let npc = self.npc_of(item);
         let obj = if npc.is_none() { self.obj_of(item) } else { None };
@@ -1551,10 +1576,13 @@ impl Vm {
             // 舷梯用來問擋在前面的東西能不能穿過。
             FLAG_IS_SOLID => Some(shape().zip(self.facts.as_ref()).is_some_and(|(s, f)| f.infos.get(s).solid)),
             FLAG_IN_DUNGEON => Some(npc == Some(0) && self.scene.in_dungeon),
-            // 地上的東西沒有主人就可以拿；身上、容器裡的當作可以拿。
+            // 沒有主人的東西才可以拿（食物吃下去前 usecode 會問）。
             FLAG_OKAY_TO_TAKE => obj.map(|i| {
                 let (o, (x, y, z)) = (&self.objs[i], self.objs[i].pos);
-                self.transient.contains_key(&i) || !self.scene.owned.contains(&(x as u16, y as u16, z as u8, o.shape))
+                match self.transient.get(&i) {
+                    Some(at) => !self.carried_owned.contains(at),
+                    None => !self.scene.owned.contains(&(x as u16, y as u16, z as u8, o.shape)),
+                }
             }),
             _ => None,
         }
@@ -2941,7 +2969,7 @@ impl Vm {
             }
             "get_npc_prop" => match self.npc_of(&p(0)) {
                 // 10 是性別（1 是女性），不在屬性表裡。
-                Some(0) if p(1).int() == PROP_SEX => Value::Int(self.female as i64),
+                Some(n) if p(1).int() == PROP_SEX => Value::Int(i64::from(self.is_female(n))),
                 Some(n) => Value::Int(self.npcs[n].props.get(p(1).int() as usize).copied().unwrap_or(0)),
                 // 物件只有生命值（蛇島結局的蛇像靠這個）。
                 None => Value::Int(match self.obj_of(&p(0)) {
@@ -2959,6 +2987,11 @@ impl Vm {
                     }
                 }
                 if let Some(n) = self.npc_of(&p(0)) {
+                    // 性別是直接設定，不是加減（Exult）。
+                    if p(1).int() == PROP_SEX {
+                        self.set_female(n, p(2).int() != 0);
+                        return Value::Int(1);
+                    }
                     let i = p(1).int() as usize;
                     let mut delta = p(2).int();
                     if i == 8 {
@@ -3538,8 +3571,12 @@ impl Vm {
                     let o = &self.objs[i];
                     let (shape, frame, quality, gone) = (o.shape as i64, o.frame as i64, o.quality as i64, o.removed);
                     let owner = self.npc_of(&p(0)).map(Ok).or_else(|| self.obj_of(&p(0)).map(Err));
-                    if let (Some(list), false) = (owner.and_then(|w| self.list_mut_of(w)), gone) {
-                        add_items(list, 1, shape, frame, quality);
+                    if owner.is_some() && !gone {
+                        // 身上拿起來的要從原主那裡扣掉（蛇島坐牢時把東西收進箱子）。
+                        let count = self.lift_out(i).unwrap_or(1);
+                        if let Some(list) = owner.and_then(|w| self.list_mut_of(w)) {
+                            add_items(list, count, shape, frame, quality);
+                        }
                     }
                     self.objs[i].removed = true;
                 }
@@ -4236,6 +4273,48 @@ mod tests {
         vm.stack.push(Value::Int(-358));
         vm.call_intrinsic(id("update_last_created"), 1);
         assert!(!vm.objs[0].removed);
+    }
+
+    #[test]
+    fn sex_is_set_not_added_and_others_things_are_not_takeable() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        vm.npcs.push(NpcInfo::default());
+        // 天生是女的：查到女的，設兩次男的結果還是男的。
+        vm.born_female.insert(1);
+        assert!(vm.is_female(1));
+        vm.set_female(1, false);
+        vm.set_female(1, false);
+        assert!(!vm.is_female(1));
+        vm.set_female(1, true);
+        assert!(vm.is_female(1) && vm.npcs[1].flags >> FLAG_SEX_CHANGED & 1 == 0);
+        vm.set_female(0, true);
+        assert!(vm.is_female(0) && vm.female);
+        add_items(&mut vm.inv, 1, 700, 0, 0);
+        add_items(&mut vm.inv, 1, 701, 0, 0);
+        vm.carried_owned.insert((Ok(0), 1));
+        let mine = vm.items_of(Ok(0), 700, -359, -359);
+        let theirs = vm.items_of(Ok(0), 701, -359, -359);
+        assert_eq!(vm.derived_flag(&mine[0], 11), Some(true));
+        assert_eq!(vm.derived_flag(&theirs[0], 11), Some(false));
+    }
+
+    #[test]
+    fn giving_a_carried_item_away_takes_it_from_the_owner() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        vm.npcs.push(NpcInfo::default());
+        add_items(&mut vm.inv, 1, 700, 0, 0);
+        let held = vm.items_of(Ok(0), 700, -359, -359);
+        let id = |name| (0..512).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some(name)).unwrap_or(0);
+        vm.stack.push(held[0].clone());
+        vm.call_intrinsic(id("set_last_created"), 1);
+        vm.stack.push(Value::Int(-1));
+        vm.call_intrinsic(id("give_last_created"), 1);
+        assert_eq!(vm.inv[0].2, 0, "身上沒有了");
+        assert_eq!(vm.npcs[1].items.iter().map(|i| (i.0, i.2)).collect::<Vec<_>>(), [(700, 1)]);
     }
 
     #[test]

@@ -37,6 +37,11 @@ enum State {
     Finished(String),
 }
 
+/// 亂數種子：現在時刻。
+pub fn clock_seed() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64 | 1)
+}
+
 /// 遊戲內對話結束，請外層關閉對話框。
 pub struct CloseTalk;
 impl EventEmitter<CloseTalk> for TalkView {}
@@ -113,7 +118,11 @@ fn pretty(s: &str) -> String {
 
 impl TalkView {
     pub fn new(game: &GameDir, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        let vm = Vm::for_game(game, None).map_err(|e| e.to_string());
+        let mut vm = Vm::for_game(game, None).map_err(|e| e.to_string());
+        // 骰子要每次開遊戲都不一樣，否則衛兵之類的結果永遠照同一個順序。
+        if let Ok(vm) = &mut vm {
+            vm.set_seed(clock_seed());
+        }
         let npcs = match &vm {
             Ok(vm) => (1..vm.npcs.len()).filter(|&n| vm.has_function(0x400 + n as u32)).map(|n| (n, vm.npcs[n].name.clone())).collect(),
             Err(_) => Vec::new(),
@@ -381,6 +390,23 @@ impl TalkView {
 
     pub fn npc_met(&self, num: usize) -> bool {
         self.vm.as_ref().is_ok_and(|vm| vm.npcs.get(num).is_some_and(|n| n.flags >> rexult_data::vm::FLAG_MET & 1 != 0))
+    }
+
+    /// 身上與容器裡屬於別人的物品、天生是女的 NPC（執行 usecode 前呼叫）。
+    pub fn set_item_owners(&mut self, owned: std::collections::HashSet<(Result<usize, usize>, usize)>, born_female: std::collections::HashSet<usize>) {
+        if let Ok(vm) = &mut self.vm {
+            vm.carried_owned = owned;
+            vm.born_female = born_female;
+        }
+    }
+
+    /// usecode 改過聖者的性別（蛇島和 Petra 互換身體）就回傳新的。
+    pub fn take_sex_change(&mut self) -> Option<bool> {
+        let female = self.vm.as_ref().ok()?.female;
+        (female != self.female).then(|| {
+            self.female = female;
+            female
+        })
     }
 
     pub fn props(&self) -> Vec<[i64; 10]> {
@@ -810,6 +836,7 @@ impl TalkView {
             };
             match Vm::for_game(&self.game, patch) {
                 Ok(mut vm) => {
+                    vm.set_seed(clock_seed());
                     vm.hour = self.hour;
                     vm.day = self.day;
                     vm.female = self.female;
