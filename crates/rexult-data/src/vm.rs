@@ -310,6 +310,12 @@ pub enum Event {
     Beaten {
         npc: usize,
     },
+    /// usecode 扣了血：讓遊戲喊痛、流血、閃紅。
+    Wounded {
+        npc: usize,
+        lost: i64,
+        kind: u8,
+    },
     /// usecode 打中了卻沒扣到血：`absorbed` 是護甲吃掉的，否則是防具免疫。
     Blocked {
         npc: usize,
@@ -1321,6 +1327,9 @@ impl Vm {
             self.events.push(Event::Blocked { npc, absorbed: true });
         }
         self.lose_health(npc, lost);
+        if lost > 0 {
+            self.events.push(Event::Wounded { npc, lost, kind: u8::try_from(kind).unwrap_or(0) });
+        }
     }
 
     /// 和 [`crate::state::Npc::lose_health`] 一樣的比武規則，usecode 直接扣血時用。
@@ -3633,7 +3642,11 @@ impl Vm {
             }
             "reduce_health" => {
                 if let Some(n) = self.npc_of(&p(0)) {
-                    self.lose_health(n, p(1).int());
+                    let lost = p(1).int();
+                    self.lose_health(n, lost);
+                    if lost > 0 {
+                        self.events.push(Event::Wounded { npc: n, lost, kind: u8::try_from(p(2).int()).unwrap_or(0) });
+                    }
                 } else if let Some(i) = self.obj_of(&p(0)) {
                     let has_hp = self.hp_shapes.contains(&self.objs[i].shape);
                     let (shape, frame) = (self.objs[i].shape, self.objs[i].frame);
@@ -4044,6 +4057,7 @@ mod tests {
             vec![
                 Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 },
                 Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 },
+                Event::Wounded { npc: 1, lost: 200 - hp, kind: 0 },
                 Event::Bolt { from: (0, 0, 3), to: (0, 0), weapon: 547, missile: None },
             ]
         );
@@ -4081,6 +4095,16 @@ mod tests {
         assert_eq!(vm.find_near((10, 10, 0), 523, 5, true, false), vec![Value::Ptr(1)]);
         vm.damage(1, 0, 3, 0);
         assert!(vm.npcs[1].props[3] < 8);
+        assert!(vm.events.iter().any(|e| matches!(e, Event::Wounded { npc: 1, lost: 1.., kind: 0 })));
+        // `reduce_health` 一樣要回報，遊戲才喊得出痛。
+        vm.events.clear();
+        let id = (0..0x200).find(|&i| GameKind::BlackGate.intrinsic_name(i) == Some("reduce_health")).unwrap_or_default();
+        // 引數由後往前推。
+        for v in [Value::Int(0), Value::Int(1), Value::Ptr(1)] {
+            vm.stack.push(v);
+        }
+        vm.call_intrinsic(id, 3);
+        assert!(vm.events.iter().any(|e| matches!(e, Event::Wounded { npc: 1, lost: 1, .. })));
         // 傷害是 0 的回報給遊戲播格擋聲。
         vm.damage(1, 0, 0, 0);
         assert!(vm.events.iter().any(|e| matches!(e, Event::Blocked { npc: 1, absorbed: true })));
@@ -4100,11 +4124,12 @@ mod tests {
         // 往東飛，打到第一個 NPC 就停。
         vm.fire_projectile(&Value::Ptr(0), 2, 5, (597, 722));
         assert!(vm.npcs[1].props[3] < 200);
-        assert_eq!(vm.drain_events(), vec![Event::Bolt { from: (10, 10, 3), to: (15, 10), weapon: 597, missile: Some(722) }]);
+        let lost = 200 - vm.npcs[1].props[3];
+        assert_eq!(vm.drain_events(), vec![Event::Wounded { npc: 1, lost, kind: 0 }, Event::Bolt { from: (10, 10, 3), to: (15, 10), weapon: 597, missile: Some(722) }]);
         // 沒指定外形的直射照樣傷人，只是看不到。
         let before = vm.npcs[1].props[3];
         vm.fire_projectile(&Value::Ptr(0), 2, 5, (597, -1));
-        assert!(vm.npcs[1].props[3] < before && vm.drain_events().is_empty());
+        assert!(vm.npcs[1].props[3] < before && matches!(vm.drain_events()[..], [Event::Wounded { npc: 1, .. }]));
         // 沒有六分儀：地圖不標位置。
         vm.show_map(0);
         vm.show_map(9);

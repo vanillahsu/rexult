@@ -511,6 +511,12 @@ impl GameView {
         let mut batch: Batch = Vec::new();
         for e in events {
             let (target, start) = match e {
+                Event::Wounded { npc, lost, kind } => {
+                    if let Some(i) = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == npc)) {
+                        self.wounded(i, lost, kind);
+                    }
+                    continue;
+                }
                 Event::Blocked { npc, absorbed } => {
                     if let Some(i) = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == npc)) {
                         self.blocked_now(i, absorbed);
