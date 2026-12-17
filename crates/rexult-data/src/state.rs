@@ -2210,7 +2210,6 @@ impl WorldMap {
     /// 在 `(x, y, z)` 放一隻怪物（新增一個 NPC）；回傳它的編號。
     pub fn spawn_monster(&mut self, name: String, shape: u16, frame: u8, (x, y, z): (u16, u16, u8), alignment: u8, info: &crate::monsters::MonsterInfo) -> usize {
         let num = self.npcs.len();
-        let hp = (info.strength as i64).max(1);
         self.npcs.push(Npc {
             num,
             name,
@@ -2224,7 +2223,7 @@ impl WorldMap {
             unused: false,
             schedule: Vec::new(),
             flags: 0,
-            props: [hp, info.dexterity as i64, info.intelligence as i64, hp, info.combat as i64, 0, info.armor as i64, 0, 0, 0],
+            props: info.props(),
             schedule_type: 0,
             alignment,
             ident: 0,

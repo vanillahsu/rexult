@@ -776,7 +776,7 @@ pub struct WorldFacts {
     /// 依 shape 的重量（十分之一石）。
     pub weights: Arc<Vec<u8>>,
     /// MONSTERS.DAT 裡有資料的 shape：建出來的是 NPC。
-    pub monsters: Arc<std::collections::HashSet<u16>>,
+    pub monsters: Arc<HashMap<u16, crate::monsters::MonsterInfo>>,
 }
 
 /// 只有遊戲端知道的畫面狀態，執行前給。
@@ -1488,10 +1488,12 @@ impl Vm {
     fn create_object(&mut self, shape: i64, at: Option<(i64, i64, i64)>, frame: Option<i64>, equip: bool) -> Value {
         let shape = shape.clamp(0, 0x3ff) as u16;
         let frame = frame.map_or(0, |f| f.clamp(0, 255) as u8);
-        let monster = self.facts.as_ref().is_some_and(|f| f.monsters.contains(&shape) || matches!(f.infos.get(shape).class, 12 | 13));
+        let monster = self.facts.as_ref().is_some_and(|f| f.monsters.contains_key(&shape) || matches!(f.infos.get(shape).class, 12 | 13));
         if monster {
             let npc = self.npcs.len();
-            self.npcs.push(NpcInfo { shape: shape.into(), schedule: 15, pos: at.unwrap_or_default(), ..Default::default() });
+            // 數值先照怪物表給，usecode 接著讀、改的才是真的那一份。
+            let props = self.facts.as_ref().and_then(|f| f.monsters.get(&shape)).copied().unwrap_or_default().props();
+            self.npcs.push(NpcInfo { shape: shape.into(), schedule: 15, pos: at.unwrap_or_default(), props, ..Default::default() });
             (self.last_created, self.last_monster) = (None, Some(npc));
             self.events.push(Event::Spawn { npc, shape, frame, at, equip });
             return Value::Ptr(npc as i32);
@@ -3950,7 +3952,7 @@ mod tests {
             armor: Arc::default(),
             immunity: Arc::default(),
             weights: Arc::default(),
-            monsters: Arc::new([495].into()),
+            monsters: Arc::new([(495, crate::monsters::MonsterInfo { strength: 7, ..Default::default() })].into()),
         });
         vm.create_object(318, Some((10, 20, 0)), Some(3), true);
         assert!(vm.objs.first().is_some_and(|o| o.placed && o.pos == (10, 20, 0) && o.frame == 3));
@@ -3959,6 +3961,7 @@ mod tests {
         assert_eq!(vm.npc_of(&cat), Some(1));
         assert!(vm.npcs.get(1).is_some_and(|n| n.shape == 495 && n.schedule == 15 && n.pos == (2967, 32, 0)));
         assert!(matches!(vm.events.last(), Some(Event::Spawn { npc: 1, shape: 495, at: Some((2967, 32, 0)), .. })));
+        assert_eq!(vm.npcs[1].props[..5], [7, 0, 0, 7, 0]);
         assert_eq!(vm.objs.len(), 1);
     }
 

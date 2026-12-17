@@ -37,6 +37,14 @@ pub struct MonsterInfo {
     pub base_xp: u8,
 }
 
+impl MonsterInfo {
+    /// 剛生出來時的屬性：力量、敏捷、智力、生命、戰鬥、法力、防禦…（同 `Npc::props` 的順序）。
+    pub fn props(&self) -> [i64; 10] {
+        let hp = i64::from(self.strength).max(1);
+        [hp, self.dexterity.into(), self.intelligence.into(), hp, self.combat.into(), 0, self.armor.into(), 0, 0, 0]
+    }
+}
+
 /// 怪物的特殊能力。原版寫死在程式裡，Exult 放在 `shape_info.txt` 的 `actor_flags`。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Abilities {

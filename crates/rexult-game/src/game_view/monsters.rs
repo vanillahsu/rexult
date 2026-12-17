@@ -98,6 +98,7 @@ impl GameView {
             return;
         }
         spawn_with_gear(l, &mut self.rng, shape, frame, spot, 0, &info);
+        self.conjured.push(num);
         let r = &l.renderer;
         // 還沒放上世界的先待在場外，`update_last_created` 會移過去。
         if let Some(n) = l.map.npcs.get_mut(num) {

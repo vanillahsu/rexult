@@ -589,6 +589,8 @@ pub struct GameView {
     /// 背包：（shape, frame）。
     inventory: Vec<Item>,
     pushed: Option<Pushed>,
+    /// usecode 這次真的生出來、還沒收下身上物品的怪物。
+    conjured: Vec<usize>,
     /// 視窗裡的袋子圖示：拖東西到上面就放進去。
     bag_rects: Vec<(Win, ContRef, f32, f32, f32, f32)>,
     /// 各視窗被拖動的位移。
@@ -939,6 +941,7 @@ impl GameView {
             name_override: Default::default(),
             inventory: inv0,
             pushed: None,
+            conjured: Vec::new(),
             bag_rects: Vec::new(),
             win_off: Default::default(),
             swept_at: None,
@@ -3017,7 +3020,6 @@ impl GameView {
         self.after_target(cx);
     }
 
-    /// 等目標時點到視窗：人物視窗就是指那個人（Exult 點紙娃娃等於點他本人）。
     fn target_window(&mut self, win: Win, cx: &mut Context<Self>) {
         let who = match win {
             Win::Actor => Some(0),
@@ -3761,7 +3763,7 @@ impl GameView {
             armor: l.shared_armor.clone(),
             immunity: l.immunity.clone(),
             weights: l.shared_weights.clone(),
-            monsters: Arc::new(l.monsters.keys().copied().collect()),
+            monsters: Arc::new(l.monsters.clone()),
         });
         self.talk.update(cx, |t, _| {
             if let Some(facts) = facts {
@@ -3820,9 +3822,15 @@ impl GameView {
         }
         let mut cont_paths = pushed.conts;
         for (k, flat) in conts {
-            let Some(&(ci, j, _)) = self.session.as_ref().and_then(|s| s.map.get(k)) else { continue };
-            let Some(o) = l.map.objects.get(ci).and_then(|v| v.get(j)) else { continue };
-            let key = (o.tx, o.ty, o.tz, o.shape);
+            let key = match self.session.as_ref().and_then(|s| s.map.get(k)) {
+                Some(&(ci, j, _)) => l.map.objects.get(ci).and_then(|v| v.get(j)).map(|o| (o.tx, o.ty, o.tz, o.shape)),
+                // 這次才生出來的容器（還不在世界清單裡）：用它要放的位置認。
+                None => objs.get(k).filter(|o| o.created && o.placed && !o.removed).map(|o| {
+                    let (x, y) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16);
+                    (x, y, o.pos.2.clamp(0, 255) as u8, o.shape)
+                }),
+            };
+            let Some(key) = key else { continue };
             homes.push(Home::Cont(key));
             lists.push(Synced { items: l.map.contents.remove(&key).unwrap_or_default(), flat, paths: cont_paths.remove(&k).unwrap_or_default() });
         }
@@ -3974,14 +3982,18 @@ impl GameView {
         }
     }
 
-    /// usecode 給剛生出來的怪物的東西（勇者試煉的狼身上的鑰匙）：接在牠自帶的裝備後面。
-    fn equip_spawned(&mut self, spawned: &[usize], cx: &mut Context<Self>) {
-        for &num in spawned {
+    /// usecode 給剛生出來的怪物的東西（勇者試煉的狼身上的鑰匙）接在牠自帶的裝備後面，改過的數值也補上。
+    fn equip_spawned(&mut self, cx: &mut Context<Self>) {
+        let props = self.talk.read(cx).props();
+        for num in std::mem::take(&mut self.conjured) {
             let mut given = [Synced { items: Vec::new(), flat: self.talk.read(cx).npc_items(num), paths: Vec::new() }];
             apply_lists(&mut given, &mut Vec::new());
             let Ok(l) = &mut self.data else { return };
             if let (Some(n), [list]) = (l.map.npcs.get_mut(num), given) {
                 n.items.extend(list.items);
+                if let Some(&p) = props.get(num) {
+                    n.props = p;
+                }
             }
         }
     }
@@ -4020,21 +4032,13 @@ impl GameView {
                 _ => true,
             });
         }
-        // 這次生出來的怪物；牠們身上的東西要等生出來以後才放得進去。
-        let spawned: Vec<usize> = scripts
-            .iter()
-            .filter_map(|e| match e {
-                rexult_data::vm::Event::Spawn { npc, .. } => Some(*npc),
-                _ => None,
-            })
-            .collect();
         let objs = if self.session.is_some() { self.talk.update(cx, |t, _| t.take_world()) } else { Vec::new() };
         let mut extras = self.pull_items(&objs, cx);
         use rexult_data::map::FixedObject;
         let Some(sess) = self.session.take() else {
             // 純對話：沒有物件快照，只有 NPC 的 script。
             self.queue_scripts(scripts, &[], &[], false);
-            self.equip_spawned(&spawned, cx);
+            self.equip_spawned(cx);
             return;
         };
         if let Some((root, path, k)) = sess.inv {
@@ -4184,7 +4188,7 @@ impl GameView {
         }
         // 物件變更套用完才收 script：對象用世界裡的位置認。
         self.queue_scripts(scripts, &objs, &sess.map, sess.chained);
-        self.equip_spawned(&spawned, cx);
+        self.equip_spawned(cx);
         self.dirty = true;
         cx.notify();
     }
