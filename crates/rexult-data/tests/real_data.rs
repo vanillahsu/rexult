@@ -2947,3 +2947,14 @@ fn the_hurt_palette_is_red() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+/// 衛兵抓人時的三個牢房都要認得出來，快照才找得到牢外的沒收箱。
+#[test]
+fn arrest_usecode_names_the_jails() {
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let vm = rexult_data::vm::Vm::for_game(&g, None).unwrap();
+    let far = vm.teleport_targets(0x625);
+    for jail in [(992, 1568), (1063, 2520), (2353, 1850)] {
+        assert!(far.contains(&jail), "{far:?}");
+    }
+}

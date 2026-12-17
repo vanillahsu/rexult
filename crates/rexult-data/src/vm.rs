@@ -1058,6 +1058,44 @@ impl Vm {
         self.funcs.contains_key(&id)
     }
 
+    /// 函式 `fun`（含它呼叫的）寫死的傳送目的地。搬完隊伍後劇情常接著找附近的東西
+    /// （沒收箱、機關），快照要先把那一帶也帶進來；寧可多帶，不必精確。
+    pub fn teleport_targets(&self, fun: u32) -> Vec<(i32, i32)> {
+        let movers: Vec<usize> = (0..512).filter(|&i| self.game.intrinsic_name(i) == Some("move_object")).collect();
+        let (mut todo, mut seen, mut out) = (vec![fun], std::collections::HashSet::new(), Vec::new());
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(f) = self.funcs.get(&id) else { continue };
+            todo.extend((0..f.num_externs).filter_map(|k| rd16(&f.body, f.externs_off + 2 * k)).map(u32::from));
+            let (mut ip, mut moves, mut pushed, mut arrays) = (f.code_off, false, Vec::new(), Vec::new());
+            while let Some(&op) = f.body.get(ip) {
+                let Some(len) = crate::usecode::operand_len(op) else { break };
+                match (op, rd16(&f.body, ip + 1)) {
+                    (0x1f, Some(v)) => pushed.push(v as i16 as i32),
+                    (op, arg) => {
+                        // `[x, y, z]`：依序推入 z、y、x 再組成陣列。
+                        if let (0x1e, Some(3), [.., z, y, x]) = (op, arg, pushed.as_slice()) {
+                            if (64..3072).contains(x) && (64..3072).contains(y) && (0..16).contains(z) {
+                                arrays.push((*x, *y));
+                            }
+                        }
+                        moves |= matches!(op, 0x38 | 0x39) && arg.is_some_and(|a| movers.contains(&(a as usize)));
+                        pushed.clear();
+                    }
+                }
+                ip += 1 + len;
+            }
+            if moves {
+                out.extend(arrays);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     pub fn function_count(&self) -> usize {
         self.funcs.len()
     }
@@ -3574,13 +3612,20 @@ impl Vm {
                     if let (Some(owner), false) = (owner, gone) {
                         // 身上拿起來的要從原主那裡扣掉（蛇島坐牢時把東西收進箱子）；
                         // 地上的一堆，數量記在 quality 低 7 位元。
+                        let carried = self.transient.contains_key(&i);
                         let (count, quality) = match self.lift_out(i) {
                             Some(count) => (count, quality),
-                            None if self.stacks.contains(&shape) => ((quality & 0x7f).max(1), 0),
+                            None if !carried && self.stacks.contains(&shape) => ((quality & 0x7f).max(1), 0),
                             None => (1, quality),
                         };
+                        // 地上的單件另起一筆，不和同款併成數量：併了就分不出哪個袋子裝著什麼。
+                        let single = !carried && !self.stacks.contains(&shape) && shape != crate::state::KEY_SHAPE;
                         if let Some(list) = self.list_mut_of(owner) {
-                            add_items(list, count, shape.into(), frame, quality);
+                            if single {
+                                list.push((shape, frame.clamp(0, 255) as u8, 1, quality.clamp(0, 255) as u8));
+                            } else {
+                                add_items(list, count, shape.into(), frame, quality);
+                            }
                         }
                         self.objs[i].removed = true;
                         self.last_created = None;

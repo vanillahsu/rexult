@@ -63,22 +63,38 @@ pub fn reconcile(items: &mut Vec<Item>, flat: &[Flat], paths: &[Vec<usize>]) {
 
 /// 法術書內容與 quality 掛在物品節點上，而 VM 只看得到 `(shape, frame, 數量)`。usecode 把東西
 /// 從一份清單移到另一份時，先收下被拿掉的那件身上的資料（套回清單前呼叫）……
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Extra {
     pub shape: u16,
     pub quality: u8,
     pub circles: Option<[u8; 9]>,
+    /// 整個容器被移走時，裡面的東西。
+    pub children: Vec<Item>,
+    /// 被移走的是世界上的容器：它的內容是第幾份清單。
+    pub from: Option<usize>,
 }
 
 impl Extra {
     pub fn is_empty(&self) -> bool {
-        self.quality == 0 && self.circles.is_none()
+        self.quality == 0 && self.circles.is_none() && self.children.is_empty()
     }
 }
 
+/// `list` 底下沒有被逐件搬走的東西（逐件搬走的會自己出現在別份清單裡，不能重複帶）。
+fn staying(list: &[Item], path: &[usize], flat: &[Flat], paths: &[Vec<usize>]) -> Vec<Item> {
+    let gone = |p: &[usize]| paths.iter().zip(flat).any(|(q, f)| q == p && f.2 == 0);
+    list.iter()
+        .enumerate()
+        .filter_map(|(i, it)| {
+            let at = [path, &[i]].concat();
+            (!gone(&at)).then(|| Item { children: staying(&it.children, &at, flat, paths), ..it.clone() })
+        })
+        .collect()
+}
+
 pub fn removed_extras(tree: &[Item], flat: &[Flat], paths: &[Vec<usize>], pool: &mut Vec<Extra>) {
-    let gone = paths.iter().zip(flat).filter(|(_, f)| f.2 == 0).filter_map(|(p, _)| node(tree, p));
-    pool.extend(gone.map(|i| Extra { shape: i.shape, quality: i.quality, circles: i.circles }).filter(|e| !e.is_empty()));
+    let gone = paths.iter().zip(flat).filter(|(_, f)| f.2 == 0).filter_map(|(p, _)| Some((p, node(tree, p)?)));
+    pool.extend(gone.map(|(p, i)| Extra { shape: i.shape, quality: i.quality, circles: i.circles, children: staying(&i.children, p, flat, paths), from: None }).filter(|e| !e.is_empty()));
 }
 
 /// ……再交給這次新出現的同款物品（套回清單後呼叫）。
@@ -92,6 +108,9 @@ pub fn adopt_extras(tree: &mut [Item], flat: &[Flat], paths: &[Vec<usize>], pool
                 it.quality = e.quality;
             }
             it.circles = e.circles;
+            if it.children.is_empty() {
+                it.children = e.children;
+            }
         }
     }
 }
@@ -148,6 +167,15 @@ pub fn apply_lists(lists: &mut [Synced], pool: &mut Vec<Extra>) {
     }
     for l in lists.iter_mut() {
         reconcile(&mut l.items, &l.flat, &l.paths);
+    }
+    // 移走的世界容器：有人接手才把內容拿過去，沒有就原地不動。
+    for e in pool.iter_mut() {
+        let taken = lists.iter().any(|l| l.flat.iter().skip(l.paths.len()).any(|f| f.0 == e.shape && f.2 > 0));
+        if let Some(list) = e.from.filter(|_| taken).and_then(|i| lists.get_mut(i)) {
+            e.children = std::mem::take(&mut list.items);
+        }
+    }
+    for l in lists.iter_mut() {
         adopt_extras(&mut l.items, &l.flat, &l.paths, pool);
     }
 }
@@ -285,6 +313,32 @@ mod tests {
         apply_lists(&mut lists, &mut pool);
         assert!(lists[1].items.is_empty() && pool.is_empty());
         assert_eq!((lists[0].items[0].circles, lists[0].items[0].quality), (Some([3; 9]), 7));
+    }
+
+    #[test]
+    fn containers_keep_their_contents_when_usecode_moves_them() {
+        let held = vec![Item::new(644, 0, 30), Item::new(641, 0, 1)];
+        // 地上的袋子給了人：內容在另一份清單（從世界上的袋子來的）。
+        let (hflat, hpaths) = flatten(&held);
+        let mut lists = [Synced { items: Vec::new(), flat: vec![(802, 0, 1, 0)], paths: Vec::new() }, Synced { items: held.clone(), flat: hflat, paths: hpaths }];
+        let mut pool = vec![Extra { shape: 802, from: Some(1), ..Default::default() }];
+        apply_lists(&mut lists, &mut pool);
+        assert_eq!(lists[0].items[0].children, held);
+        assert!(lists[1].items.is_empty());
+        // 沒有人接手（只是被拿掉）：內容留在原處。
+        let (hflat, hpaths) = flatten(&held);
+        let mut lists = [Synced { items: held.clone(), flat: hflat, paths: hpaths }];
+        apply_lists(&mut lists, &mut vec![Extra { shape: 802, from: Some(0), ..Default::default() }]);
+        assert_eq!(lists[0].items, held);
+        // 身上的袋子整個交出去；裡面有一件另外搬走了，不能變成兩件。
+        let pack = vec![bag(802, held.clone())];
+        let (mut pflat, ppaths) = flatten(&pack);
+        (pflat[0].2, pflat[2].2) = (0, 0);
+        let mut lists = [Synced { items: pack, flat: pflat, paths: ppaths }, Synced { items: Vec::new(), flat: vec![(802, 0, 1, 0), (641, 0, 1, 0)], paths: Vec::new() }];
+        apply_lists(&mut lists, &mut Vec::new());
+        assert!(lists[0].items.is_empty());
+        let got: Vec<_> = lists[1].items.iter().map(|i| (i.shape, i.children.iter().map(|c| c.shape).collect::<Vec<_>>())).collect();
+        assert_eq!(got, [(802, vec![644]), (641, vec![])]);
     }
 
     fn bag(shape: u16, children: Vec<Item>) -> Item {

@@ -97,32 +97,37 @@ const SNAPSHOT: i32 = 100;
 /// usecode 看得到的周圍物件：世界位置與交給 VM 的快照（兩者索引相同）。
 type SnapshotMap = Vec<(usize, usize, rexult_data::map::ObjKind)>;
 
-fn snapshot(world: &WorldMap, (ix, iy): (i32, i32)) -> (SnapshotMap, Vec<rexult_data::vm::WorldObj>) {
+/// 劇情會把人傳送過去的地方，周圍多遠也帶進快照（原版劇情搬完人最遠找 80 格）。
+const BEYOND: i32 = 80;
+
+/// `(ix, iy)` 周圍，加上 `far` 各點附近的物件與蛋。
+fn snapshot(world: &WorldMap, (ix, iy): (i32, i32), far: &[(i32, i32)]) -> (SnapshotMap, Vec<rexult_data::vm::WorldObj>) {
+    let areas: Vec<(i32, i32, i32)> = std::iter::once((ix, iy, SNAPSHOT)).chain(far.iter().map(|&(x, y)| (x, y, BEYOND))).collect();
+    let seen = |x: u16, y: u16| areas.iter().any(|&(cx, cy, r)| rexult_data::map::delta(cx, x.into()).abs() <= r && rexult_data::map::delta(cy, y.into()).abs() <= r);
     let (mut map, mut base) = (Vec::new(), Vec::new());
-    {
-        for chunk in rexult_data::map::chunks_near(ix, iy, SNAPSHOT) {
-            let Some(list) = world.objects.get(chunk) else { continue };
-            for (j, o) in list.iter().enumerate() {
-                if o.kind == rexult_data::map::ObjKind::Npc || rexult_data::map::delta(ix, o.tx.into()).abs() > SNAPSHOT || rexult_data::map::delta(iy, o.ty.into()).abs() > SNAPSHOT {
-                    continue;
-                }
-                map.push((chunk, j, o.kind));
-                base.push(rexult_data::vm::WorldObj {
-                    shape: o.shape,
-                    frame: o.frame,
-                    quality: o.quality,
-                    pos: (o.tx as i64, o.ty as i64, o.tz as i64),
-                    removed: false,
-                    created: false,
-                    placed: false,
-                    temporary: o.temporary,
-                });
+    let mut done = std::collections::HashSet::new();
+    for chunk in areas.iter().flat_map(|&(x, y, r)| rexult_data::map::chunks_near(x, y, r)).filter(|&c| done.insert(c)) {
+        let Some(list) = world.objects.get(chunk) else { continue };
+        for (j, o) in list.iter().enumerate() {
+            if o.kind == rexult_data::map::ObjKind::Npc || !seen(o.tx, o.ty) {
+                continue;
             }
+            map.push((chunk, j, o.kind));
+            base.push(rexult_data::vm::WorldObj {
+                shape: o.shape,
+                frame: o.frame,
+                quality: o.quality,
+                pos: (o.tx as i64, o.ty as i64, o.tz as i64),
+                removed: false,
+                created: false,
+                placed: false,
+                temporary: o.temporary,
+            });
         }
     }
     // 蛋不是世界物件，但 usecode 找得到、能啟動；用 Npc 當作「不套回」的記號。
     for g in &world.eggs {
-        if g.gone() || rexult_data::map::delta(ix, g.tx.into()).abs() > SNAPSHOT || rexult_data::map::delta(iy, g.ty.into()).abs() > SNAPSHOT {
+        if g.gone() || !seen(g.tx, g.ty) {
             continue;
         }
         map.push((0, 0, rexult_data::map::ObjKind::Npc));
@@ -3830,7 +3835,8 @@ impl GameView {
             return;
         }
         let Ok(l) = &self.data else { return };
-        let (map_objs, mut base) = snapshot(&l.map, (x as i32, y as i32));
+        let far = self.talk.read(cx).teleport_targets(fun as u32);
+        let (map_objs, mut base) = snapshot(&l.map, (x as i32, y as i32), &far);
         let mut map = map_objs;
         let object = match who {
             Caller::Object(ci, i) => map.iter().position(|&(c, j, _)| (c, j) == (ci, i)),
@@ -3950,6 +3956,8 @@ impl GameView {
     /// 回傳被拿掉、還沒有新主人的法術書內容。
     fn pull_items(&mut self, objs: &[rexult_data::vm::WorldObj], cx: &mut Context<Self>) -> Vec<Extra> {
         let mut pool = Vec::new();
+        // 被拿掉的世界容器：（`pool` 的第幾個, 它的內容在哪）。
+        let mut emptied = Vec::new();
         let Some(pushed) = self.pushed.take() else { return pool };
         // usecode 可能拿走了開著的袋子或它前面的東西：記下是哪種容器，套回後對不上就關掉。
         let shapes: Vec<(u32, u16)> = self.open.iter().filter(|o| !o.r.path.is_empty()).filter_map(|o| self.container_shape(&o.r).map(|s| (o.id, s))).collect();
@@ -3966,8 +3974,13 @@ impl GameView {
             }
             let Some(old) = l.map.objects.get(ci).and_then(|v| v.get(j)) else { continue };
             let circles = if old.shape == BOOK_SHAPE { l.map.books.remove(&(old.tx, old.ty, old.tz, old.shape)) } else { None };
-            let extra = Extra { shape: old.shape, quality: stored_quality(l.infos.get(old.shape).class, old.shape, old.quality), circles };
-            if !extra.is_empty() {
+            let extra = Extra { shape: old.shape, quality: stored_quality(l.infos.get(old.shape).class, old.shape, old.quality), circles, ..Default::default() };
+            let key = (old.tx, old.ty, old.tz, old.shape);
+            let holds = l.map.contents.get(&key).is_some_and(|v| !v.is_empty());
+            if holds {
+                emptied.push((pool.len(), key));
+            }
+            if holds || !extra.is_empty() {
                 pool.push(extra);
             }
         }
@@ -4024,6 +4037,11 @@ impl GameView {
             }
             if let Some(circles) = item.circles {
                 l.map.books.insert(to, circles);
+            }
+        }
+        for (i, key) in emptied {
+            if let Some(e) = pool.get_mut(i) {
+                e.from = homes.iter().position(|h| matches!(h, Home::Cont(k) if *k == key));
             }
         }
         apply_lists(&mut lists, &mut pool);
@@ -5781,7 +5799,8 @@ impl GameView {
         // 對話的 usecode 也看得到周圍物件（治療師要找地上的屍體）。
         let Ok(l) = &self.data else { return };
         let Some(a) = l.map.npcs.first() else { return };
-        let (map, base) = snapshot(&l.map, (a.cur.0 as i32, a.cur.1 as i32));
+        let far = self.talk.read(cx).teleport_targets(0x400 + num as u32);
+        let (map, base) = snapshot(&l.map, (a.cur.0 as i32, a.cur.1 as i32), &far);
         let npc_pos: Vec<(usize, (i64, i64, i64))> = l.map.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| (n.num, (n.cur.0 as i64, n.cur.1 as i64, n.tz as i64))).collect();
         self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);

@@ -298,6 +298,11 @@ impl TalkView {
         self.has_function(shape as u32)
     }
 
+    /// 見 [`Vm::teleport_targets`]。
+    pub fn teleport_targets(&self, fun: u32) -> Vec<(i32, i32)> {
+        self.vm.as_ref().map_or_else(|_| Vec::new(), |vm| vm.teleport_targets(fun))
+    }
+
     pub fn has_function(&self, id: u32) -> bool {
         self.vm.as_ref().is_ok_and(|v| v.has_function(id))
     }
