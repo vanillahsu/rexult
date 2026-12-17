@@ -753,6 +753,15 @@ impl TalkView {
         self.surroundings = Some((objs, npc_pos, conts));
     }
 
+    /// 見 [`rexult_data::vm::Reach`]。
+    pub fn set_reach(&mut self, reach: rexult_data::vm::Reach) {
+        if self.ensure_vm() {
+            if let Ok(vm) = &mut self.vm {
+                vm.set_reach(reach);
+            }
+        }
+    }
+
     /// usecode 全域旗標。
     pub fn global_flag(&self, n: usize) -> bool {
         self.vm.as_ref().is_ok_and(|vm| vm.flag(n))

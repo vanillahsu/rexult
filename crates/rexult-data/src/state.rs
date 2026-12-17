@@ -2277,7 +2277,16 @@ impl WorldMap {
 
     /// 主角從 `from` 走到 `to`（含高度）之後檢查附近的蛋；回傳要處理的事件。
     /// `roll` 提供 1..=100 的亂數（機率判斷）。
-    pub fn check_eggs(&mut self, to: (i32, i32, i32), from: (i32, i32), hour: i64, mut roll: impl FnMut() -> u8) -> Vec<EggEvent> {
+    pub fn check_eggs(&mut self, to: (i32, i32, i32), from: (i32, i32), hour: i64, roll: impl FnMut() -> u8) -> Vec<EggEvent> {
+        self.check_eggs_except(&[], to, from, hour, roll)
+    }
+
+    /// 被傳送到 `to`：不論多遠都啟動那裡的蛋，但不再傳送一次、也不放音樂（Exult `try_all_eggs`）。
+    pub fn check_eggs_arriving(&mut self, to: (i32, i32, i32), from: (i32, i32), hour: i64, roll: impl FnMut() -> u8) -> Vec<EggEvent> {
+        self.check_eggs_except(&[crate::egg::TYPE_JUKEBOX, crate::egg::TYPE_TELEPORT], to, from, hour, roll)
+    }
+
+    fn check_eggs_except(&mut self, skip: &[u8], to: (i32, i32, i32), from: (i32, i32), hour: i64, mut roll: impl FnMut() -> u8) -> Vec<EggEvent> {
         let mut events = Vec::new();
         for i in 0..self.eggs.len() {
             let g = &self.eggs[i];
@@ -2290,7 +2299,7 @@ impl WorldMap {
             if !inside && g.criteria != 3 {
                 continue;
             }
-            if !g.is_active(to, from, hour) {
+            if skip.contains(&g.kind) || !g.is_active(to, from, hour) {
                 continue;
             }
             if g.prob < 100 && roll() > g.prob {
@@ -2444,6 +2453,18 @@ mod egg_tests {
         assert_eq!(fire(100), 0);
         assert_eq!((fire(101), fire(101)), (1, 0));
         assert_eq!((fire(102), fire(102)), (1, 1));
+    }
+
+    #[test]
+    fn arriving_skips_teleport_and_jukebox_eggs() {
+        // 蛋型 2 是音樂、7 是傳送、3 是音效；條件 0：靠近就觸發。
+        let fresh = || WorldMap { eggs: [2, 7, 3].map(|kind| egg(100, kind, 0, 0, 0)).to_vec(), ..Default::default() };
+        let hatched = |map: &WorldMap| map.eggs.iter().map(|g| g.hatched).collect::<Vec<_>>();
+        let (mut walked, mut arrived) = (fresh(), fresh());
+        walked.check_eggs((100, 100, 0), (99, 100), 12, || 0);
+        arrived.check_eggs_arriving((100, 100, 0), (99, 100), 12, || 0);
+        assert_eq!(hatched(&walked), [true, true, true]);
+        assert_eq!(hatched(&arrived), [false, false, true]);
     }
 
     #[test]

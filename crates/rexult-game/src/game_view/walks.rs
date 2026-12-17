@@ -2,6 +2,7 @@
 
 use super::scripts::{Call, Target};
 use super::*;
+use rexult_data::walk::Collision;
 
 /// 走到（或走不到）之後要呼叫的函式與它的對象。
 #[derive(Clone, Copy)]
@@ -26,6 +27,8 @@ pub(crate) struct Walk {
 const GIVE_UP: u32 = 600;
 /// 目的地站不上去時，往外找替代格子的範圍（Exult 的 `find_spot`）。
 const SPOT: i32 = 3;
+/// 聖者的目的格尋路失敗幾次就當作走不到（緊鄰一圈加指定格）。
+const WALK_MISSES: usize = 9;
 /// NPC 被打斷後最多重新尋路幾次（Exult 被擋住同樣會重試）。
 const RETRIES: u8 = 3;
 
@@ -66,7 +69,52 @@ fn beside_first(to: (u16, u16), item: Option<(u16, u16)>, open: impl Fn((u16, u1
     all
 }
 
+/// 聖者依序可以站的目的格。指定格被佔住時見 [`beside_first`]。
+fn avatar_goals(col: &Collision, z: i32, to: (u16, u16), item: Option<(u16, u16)>) -> Vec<(u16, u16)> {
+    let open = |g: (u16, u16)| !col.blocked(g.0.into(), g.1.into(), z);
+    if open(to) {
+        spots(to, false).collect()
+    } else {
+        beside_first(to, item, open)
+    }
+}
+
+/// 第一個到得了的目的格。`path` 回傳走不走得到；走不到的尋路很貴，失敗幾次就放棄。
+fn first_goal(goals: Vec<(u16, u16)>, from: (u16, u16), to: (u16, u16), mut path: impl FnMut((u16, u16)) -> bool) -> Option<(u16, u16)> {
+    let mut misses = 0;
+    for g in goals {
+        if g == from {
+            if stays(from, to) {
+                return Some(g);
+            }
+        } else if path(g) {
+            return Some(g);
+        } else {
+            misses += 1;
+            if misses >= WALK_MISSES {
+                break;
+            }
+        }
+    }
+    None
+}
+
 impl GameView {
+    /// 給 usecode 用的「聖者走不走得到」，和實際起步用同一套規則。
+    pub(super) fn reach_check(&self) -> Option<rexult_data::vm::Reach> {
+        let l = self.data.as_ref().ok()?;
+        let a = l.map.npcs.first()?;
+        let col = l.col.clone();
+        let avoid = l.map.door_path_blocks(&l.infos, (a.cur.0, a.cur.1, a.tz), 64);
+        let z = a.tz as i32;
+        let tile = |p: (i64, i64, i64)| (rexult_data::map::wrap(p.0 as i32), rexult_data::map::wrap(p.1 as i32));
+        Some(Box::new(move |from, to, item| {
+            let (from, to) = (tile(from), tile(to));
+            let goals = avatar_goals(&col, z, to, item.map(tile));
+            first_goal(goals, from, to, |g| col.find_path_avoiding(from, g, z, z, 120_000, &avoid).is_some()).is_some()
+        }))
+    }
+
     /// 劇情正在帶著聖者走（這時「定住」不擋它）。
     pub(super) fn led(&self) -> bool {
         self.walks.iter().any(|w| w.npc == 0)
@@ -79,13 +127,12 @@ impl GameView {
             self.path.clear();
             let z = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
             let col = self.data.as_ref().ok().map(|l| l.col.clone())?;
-            let open = |g: (u16, u16)| !col.blocked(g.0.into(), g.1.into(), z);
             let item = match self.walks[i].success.map(|r| r.target) {
                 Some(Target::Obj { x, y, .. }) => Some((x, y)),
                 _ => None,
             };
-            let goals = if open(to) { spots(to, false).collect() } else { beside_first(to, item, open) };
-            return goals.into_iter().find(|&g| (g == from && stays(from, to)) || (g != from && self.walk_to(g)));
+            let goals = avatar_goals(&col, z, to, item);
+            return first_goal(goals, from, to, |g| self.walk_to(g));
         }
         let Ok(l) = &mut self.data else { return None };
         let col = l.col.clone();
@@ -183,7 +230,19 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{beside_first, outcome, spots, GIVE_UP};
+    use super::{beside_first, first_goal, outcome, spots, GIVE_UP, WALK_MISSES};
+
+    #[test]
+    fn unreachable_goals_are_given_up_quickly() {
+        let mut tried = 0;
+        let found = first_goal(spots((10, 10), true).collect(), (0, 0), (10, 10), |_| {
+            tried += 1;
+            false
+        });
+        assert_eq!((found, tried), (None, WALK_MISSES));
+        // 已經站在目的地旁就算到了，不必尋路。
+        assert_eq!(first_goal(vec![(10, 11)], (10, 11), (10, 10), |_| false), Some((10, 11)));
+    }
 
     #[test]
     fn a_blocked_spot_is_replaced_by_one_next_to_the_item() {

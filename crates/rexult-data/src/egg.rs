@@ -3,6 +3,7 @@
 
 use crate::map::ShapeInfos;
 
+pub const TYPE_JUKEBOX: u8 = 2;
 pub const TYPE_TELEPORT: u8 = 7;
 pub const TYPE_PATH: u8 = 9;
 /// 啟動條件「外部」：只由按鈕蛋或劇情啟動。

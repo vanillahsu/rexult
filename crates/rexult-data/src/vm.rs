@@ -861,7 +861,14 @@ struct Book {
     text: String,
 }
 
+/// `path_run_usecode` 要當場知道走不走得到：`(起點, 目的地, 物件位置)`。
+pub type Reach = Box<dyn Fn((i64, i64, i64), (i64, i64, i64), Option<(i64, i64, i64)>) -> bool>;
+
 pub struct Vm {
+    /// 主角走不走得到（起點、目的地、要操作的物件）；由遊戲端提供。
+    reach: Option<Reach>,
+    /// 上一次要求走位就沒有路：接著的 `set_path_failure` 不能掛到別人的走位上。
+    path_blocked: bool,
     game: GameKind,
     funcs: HashMap<u32, Rc<Func>>,
     stack: Vec<Value>,
@@ -963,6 +970,8 @@ impl Vm {
         let mut funcs = HashMap::new();
         Self::parse_functions(usecode, &mut funcs);
         Vm {
+            reach: None,
+            path_blocked: false,
             game,
             funcs,
             stack: Vec::new(),
@@ -1094,6 +1103,10 @@ impl Vm {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    pub fn set_reach(&mut self, reach: Reach) {
+        self.reach = Some(reach);
     }
 
     pub fn function_count(&self) -> usize {
@@ -2828,10 +2841,17 @@ impl Vm {
         if self.game == GameKind::SerpentIsle && func == 0x60a && cheb(at, to) <= 1 {
             return Value::Int(1);
         }
+        // Exult：主角沒有路過去就回傳失敗，劇情才會改試別的位置。
+        // `always` 的走位走不到也要照樣呼叫函式（事件換成失敗），所以事件還是要送出。
+        let blocked = npc == 0 && self.reach.as_ref().is_some_and(|r| !r(at, to, self.pos_of(item)));
+        self.path_blocked = blocked && !always;
+        if self.path_blocked {
+            return Value::Int(0);
+        }
         let run = self.script_target(item).map(|t| (func.clamp(0, 0xffff) as u16, t, event));
         self.events.push(Event::PathRun { npc, to, run, always });
-        // 走不走得到要到遊戲端尋路才知道：先回成功，走不到時呼叫失敗函式。
-        Value::Int(1)
+        // 走到一半才走不下去的，由遊戲端呼叫失敗函式。
+        Value::Int((!blocked).into())
     }
 
     fn script_target(&self, v: &Value) -> Option<ScriptTarget> {
@@ -3174,7 +3194,7 @@ impl Vm {
                 Value::Undef
             }
             "set_path_failure" => {
-                if let Some(target) = self.script_target(&p(1)) {
+                if let Some(target) = self.script_target(&p(1)).filter(|_| !self.path_blocked) {
                     self.events.push(Event::PathFail { run: (p(0).int().clamp(0, 0xffff) as u16, target, p(2).int()) });
                 }
                 Value::Undef
@@ -4042,6 +4062,23 @@ mod tests {
             vm.push(v);
             assert_eq!(vm.popi(), want);
         }
+    }
+
+    #[test]
+    fn unreachable_walks_fail_at_once() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo::default());
+        let to = (10, 20, 0);
+        assert_eq!(vm.path_run(0, to, 0x500, &Value::Int(0), 1, false), Value::Int(1));
+        vm.events.clear();
+        vm.set_reach(Box::new(|_, _, _| false));
+        assert_eq!(vm.path_run(0, to, 0x500, &Value::Int(0), 1, false), Value::Int(0));
+        assert!(vm.events.is_empty() && vm.path_blocked);
+        assert_eq!(vm.path_run(0, to, 0x500, &Value::Int(0), 1, true), Value::Int(0));
+        assert!(matches!(vm.events[..], [Event::PathRun { always: true, .. }]), "照樣要跑失敗函式");
+        // NPC 的走位不受影響。
+        assert_eq!(vm.path_run(1, to, 0x500, &Value::Int(0), 1, false), Value::Int(1));
     }
 
     #[test]

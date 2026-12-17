@@ -1494,6 +1494,20 @@ impl GameView {
         self.apply_egg_events(events, cx);
     }
 
+    /// 主角被傳送到 `to`（從 `from`）之後啟動那裡的蛋。
+    pub(crate) fn arrive_eggs(&mut self, to: (i32, i32, i32), from: (i32, i32), cx: &mut Context<Self>) {
+        let hour = (self.clock / 60) as i64;
+        let rng = &mut self.rng;
+        let Ok(l) = &mut self.data else { return };
+        let events = l.map.check_eggs_arriving(to, from, hour, || {
+            *rng ^= *rng << 13;
+            *rng ^= *rng >> 7;
+            *rng ^= *rng << 17;
+            (*rng % 100) as u8 + 1
+        });
+        self.apply_egg_events(events, cx);
+    }
+
     /// 東西放到或拿離地面：啟動壓在下面的機關。
     fn eggs_under(&mut self, (x, y, z): (u16, u16, u8), cx: &mut Context<Self>) {
         let hour = (self.clock / 60) as i64;
@@ -3511,6 +3525,9 @@ impl GameView {
         self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
+        if let Some(reach) = self.reach_check() {
+            self.talk.update(cx, |t, _| t.set_reach(reach));
+        }
         self.talk.update(cx, |t, _| t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts));
         if self.talk.read(cx).active() {
             self.talking = true; // 物件說了話（告示、書…）：顯示對話框，結束時再套用變更
@@ -3871,6 +3888,9 @@ impl GameView {
         self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
+        if let Some(reach) = self.reach_check() {
+            self.talk.update(cx, |t, _| t.set_reach(reach));
+        }
         self.talk.update(cx, |t, _| t.start_object(egg_idx, fun as u32, event, base, &npc_pos, hour, conts));
         if self.talk.read(cx).active() {
             self.talking = true;
@@ -5805,6 +5825,9 @@ impl GameView {
         self.session = Some(ObjSession { inv: None, inv_item: None, map, base: base.clone(), chained: self.from_script });
         let conts = self.push_items(cx);
         self.push_props(cx);
+        if let Some(reach) = self.reach_check() {
+            self.talk.update(cx, |t, _| t.set_reach(reach));
+        }
         self.talk.update(cx, |t, _| {
             t.set_surroundings(base, npc_pos, conts);
             t.start_in_game(num, hour, approached);
