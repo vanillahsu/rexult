@@ -2275,6 +2275,10 @@ impl GameView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                    if t.talking && t.talk.read(cx).targeting() {
+                        t.target_window(win, cx);
+                        return;
+                    }
                     // 雙擊可能剛開了新視窗，不能再把舊的拉到上面。
                     if ev.click_count < 2 {
                         t.raise(win);
@@ -2444,10 +2448,16 @@ impl GameView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                        // 等目標時不拿東西，交給視窗處理。
+                        if t.talking && t.talk.read(cx).targeting() {
+                            return;
+                        }
                         if ev.click_count >= 2 {
                             t.labels.clear();
                             t.drag = None;
                             on_left(t, n, cx);
+                            // 這一下可能剛開始等目標，別讓視窗把它當成點選。
+                            cx.stop_propagation();
                         } else {
                             t.status = name.clone().into();
                             t.add_label(label_at, name.clone());
@@ -2980,9 +2990,13 @@ impl GameView {
     fn resolve_target(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         self.status = "".into();
         let (wx, wy) = self.world_px(pos);
+        // 人物和一般點擊用同一套判定：貼在地上的地板、血跡不會擋住人。
+        if let Some(n) = self.person_at(wx, wy) {
+            self.talk.update(cx, |t, _| t.provide_npc_target(n));
+            self.after_target(cx);
+            return;
+        }
         let Ok(l) = &self.data else { return };
-        // 人物和物件一樣只看不透明像素。
-        let npc = l.map.npc_hit(wx, wy, self.lift_cutoff, &|o| l.renderer.object_hit(o, wx, wy));
         // 和一般點擊同一套優先順序：高的、可移動的、有 usecode 的優先。
         let mut hit: Option<(usize, (u8, bool, bool, u16, u16))> = None;
         let has_uc = |s: u16| self.talk.read(cx).has_usecode(s);
@@ -2998,18 +3012,26 @@ impl GameView {
                 }
             }
         }
-        // 人物和物件重疊時取畫在前面的。
-        let front = |o: (u8, u16, u16)| (o.0, o.1 as u32 + o.2 as u32);
-        if let Some((n, at)) = npc {
-            if hit.is_none_or(|(_, key)| front(at) >= front((key.0, key.3, key.4))) {
-                self.talk.update(cx, |t, _| t.provide_npc_target(n));
-                self.after_target(cx);
-                return;
-            }
-        }
         let ground = (!hit.is_some()).then_some((i64::from(rexult_data::map::wrap(wx.div_euclid(8))), i64::from(rexult_data::map::wrap(wy.div_euclid(8))), 0));
         self.talk.update(cx, |t, _| t.provide_target(hit.map(|h| h.0), ground));
         self.after_target(cx);
+    }
+
+    /// 等目標時點到視窗：人物視窗就是指那個人（Exult 點紙娃娃等於點他本人）。
+    fn target_window(&mut self, win: Win, cx: &mut Context<Self>) {
+        let who = match win {
+            Win::Actor => Some(0),
+            Win::Npc => self.npc_view,
+            _ => None,
+        };
+        if let Some(num) = who {
+            self.status = "".into();
+            self.talk.update(cx, |t, _| t.provide_npc_target(num));
+            self.after_target(cx);
+        } else {
+            self.status = "請點人像或地圖上的目標（Esc 取消）".into();
+            cx.notify();
+        }
     }
 
     fn after_target(&mut self, cx: &mut Context<Self>) {
@@ -3610,6 +3632,8 @@ impl GameView {
             cx.notify();
             return;
         }
+        // 施法時闔上法術書（Exult），不然等目標時它會擋在前面。
+        self.show_spells = false;
         for &f in &need {
             if let Some((parent, n)) = spells::take_one(&mut self.inventory, f) {
                 fix_open(&mut self.open, &ContRef { root: Root::Inv, path: parent }, n);
@@ -5836,7 +5860,8 @@ impl Render for GameView {
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
         let talking = self.talking;
-        let gumps_ui = if talking { Vec::new() } else { self.build_gumps(cx) };
+        // 對話時收起視窗；等目標時留著，才點得到人像（Exult 也是）。
+        let gumps_ui = if talking && !self.talk.read(cx).targeting() { Vec::new() } else { self.build_gumps(cx) };
         let clock = format!("{:02}:{:02}", self.clock / 60, self.clock % 60);
 
         v_flex()
