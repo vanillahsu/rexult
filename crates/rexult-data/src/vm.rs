@@ -594,6 +594,11 @@ pub enum Event {
 pub enum Aim {
     Npc(usize),
     Tile(u16, u16),
+    /// 世界上的一件物品（打中後可能要跑武器的 usecode）。
+    Object {
+        at: (u16, u16, u8),
+        shape: u16,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1375,10 +1380,11 @@ impl Vm {
         }
         let aim = match (self.npc_of(to), to) {
             (Some(t), _) => Aim::Npc(t),
-            (None, v) if self.obj_of(v).is_some() => match self.pos_of(v) {
-                Some(at) => Aim::Tile(at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16),
-                None => return false,
-            },
+            (None, v) if self.obj_of(v).is_some() => {
+                let Some(o) = self.obj_of(v).and_then(|i| self.objs.get(i)) else { return false };
+                let (x, y, z) = o.pos;
+                Aim::Object { at: (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16, z.clamp(0, 15) as u8), shape: o.shape }
+            }
             (None, Value::Array(a)) if a.len() >= 3 => Aim::Tile(a[1].int().clamp(0, 3071) as u16, a[2].int().clamp(0, 3071) as u16),
             _ => return false,
         };
@@ -3387,10 +3393,16 @@ impl Vm {
                 }
                 _ => Value::Int(0),
             },
-            "update_last_created" => match (self.last_created, self.pos_of(&p(0))) {
+            // 用掉就忘掉（Exult 從堆疊取出）：之後的 -358 不能刪到上一次放好的東西。
+            "update_last_created" => match (self.last_created.take(), self.pos_of(&p(0))) {
                 (Some(i), Some(pos)) => {
                     self.objs[i].pos = pos;
                     self.objs[i].placed = true;
+                    Value::Int(1)
+                }
+                // 給的不是位置（劇情用 -358）：`set_last_created` 拿起來的那件就這樣消失（Exult）。
+                (Some(i), None) => {
+                    self.objs[i].removed = true;
                     Value::Int(1)
                 }
                 _ => Value::Int(0),
@@ -3634,6 +3646,7 @@ impl Vm {
                 self.events.push(Event::Sfx(p(0).int()));
                 Value::Int(1)
             }
+            // Exult 用這兩個要引擎重算光源和調色盤；我們每次重畫都照當下的物品外形與時鐘算，不用做事。
             "set_time_palette" | "set_light" => Value::Int(1),
             "run_endgame" => {
                 self.events.push(Event::Endgame(p(0).int() != 0));
@@ -4070,6 +4083,32 @@ mod tests {
     }
 
     #[test]
+    fn a_spell_can_delete_a_thing_or_aim_at_it() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        let field = WorldObj { shape: 895, frame: 0, quality: 0, pos: (40, 50, 1), removed: false, created: false, placed: false, temporary: false };
+        vm.load_objects(vec![field]);
+        let thing = Value::Ptr(OBJ_BASE);
+        let id = |name| (0..512).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some(name)).unwrap_or(0);
+        vm.stack.push(thing);
+        vm.call_intrinsic(id("set_last_created"), 1);
+        vm.stack.push(Value::Int(-358));
+        vm.call_intrinsic(id("update_last_created"), 1);
+        assert!(vm.objs[0].removed);
+
+        // 放好之後的 -358（蛇島 0x998 放不下時）不能把它刪掉。
+        vm.objs[0].removed = false;
+        vm.stack.push(Value::Ptr(OBJ_BASE));
+        vm.call_intrinsic(id("set_last_created"), 1);
+        vm.stack.push(Value::Array(vec![Value::Int(41), Value::Int(50), Value::Int(1)]));
+        vm.call_intrinsic(id("update_last_created"), 1);
+        vm.stack.push(Value::Int(-358));
+        vm.call_intrinsic(id("update_last_created"), 1);
+        assert!(!vm.objs[0].removed);
+    }
+
+    #[test]
     fn scripted_combat_hurts_and_aims() {
         let uc = one_function(0x500, b"", 0, 0, &[0x32]);
         let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
@@ -4089,6 +4128,8 @@ mod tests {
         assert!(vm.set_to_attack(&avatar, &other, 547));
         let tile = Value::Array(vec![Value::Int(0), Value::Int(40), Value::Int(50), Value::Int(0)]);
         assert!(vm.set_to_attack(&avatar, &tile, 547));
+        vm.load_objects(vec![WorldObj { shape: 431, frame: 0, quality: 0, pos: (60, 70, 5), removed: false, created: false, placed: false, temporary: false }]);
+        assert!(vm.set_to_attack(&avatar, &Value::Ptr(OBJ_BASE), 547));
         assert!(vm.attack_object(&avatar, &other, 547));
         // 力量 30 → 1..10，加武器 1..10。
         let hp = vm.npcs[1].props[3];
@@ -4098,6 +4139,7 @@ mod tests {
             vec![
                 Event::SetToAttack { npc: 0, aim: Aim::Npc(1), weapon: 547 },
                 Event::SetToAttack { npc: 0, aim: Aim::Tile(40, 50), weapon: 547 },
+                Event::SetToAttack { npc: 0, aim: Aim::Object { at: (60, 70, 5), shape: 431 }, weapon: 547 },
                 Event::Wounded { npc: 1, lost: 200 - hp, kind: 0 },
                 Event::Bolt { from: (0, 0, 3), to: (0, 0), weapon: 547, missile: None },
             ]

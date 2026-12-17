@@ -458,18 +458,20 @@ impl GameView {
         let to = match aim {
             Aim::Npc(t) => l.map.npcs.get(t).map(|n| n.cur),
             Aim::Tile(x, y) => Some((x, y)),
+            Aim::Object { at, .. } => Some((at.0, at.1)),
         };
         let Some(to) = to else { return };
         // 爆炸性的法術和武器：打到哪裡炸到哪裡。
         let z = match aim {
             Aim::Npc(t) => l.map.npcs.get(t).map_or(0, |n| n.tz),
             Aim::Tile(..) => l.map.npcs.get(attacker).map_or(0, |n| n.tz),
+            Aim::Object { at, .. } => at.2,
         };
         // 追蹤型法術從施法者身上飄出去追人（Exult 同樣不另外射一發）。
         let caster = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(attacker)).map(|n| (n.cur.0, n.cur.1, n.tz));
         let prey = match aim {
             Aim::Npc(t) => Some(t),
-            Aim::Tile(..) => None,
+            Aim::Tile(..) | Aim::Object { .. } => None,
         };
         if let Some(at) = caster {
             // 打向空地的停在目標位置。
@@ -484,7 +486,11 @@ impl GameView {
         if self.detonate(rexult_data::combat::Detonation { at: (to.0, to.1, z), weapon, ammo: None, strength }) {
             return;
         }
-        let Aim::Npc(t) = aim else { return };
+        let t = match aim {
+            Aim::Npc(t) => t,
+            Aim::Tile(..) => return,
+            Aim::Object { at, shape } => return self.object_struck(at, shape, weapon),
+        };
         let Ok(l) = &mut self.data else { return };
         let points = l.weapons.get(&weapon).copied().unwrap_or(1) as i64;
         let lost = rexult_data::combat::usecode_damage(strength, points, 0, 0, &mut |n| {
@@ -958,6 +964,15 @@ impl GameView {
         if !self.calls.iter().any(|c| c.function == function && c.event == WEAPON_HIT && c.npc == Some(victim)) {
             self.calls.push(call);
         }
+    }
+
+    /// 劇情用 `weapon` 打中了地圖上的東西：武器有 usecode 就對它跑（隔空取物靠這個，Exult 事件 4）。
+    fn object_struck(&mut self, at: (u16, u16, u8), shape: u16, weapon: u16) {
+        let Ok(l) = &self.data else { return };
+        let Some(&function) = l.weapon_usecode.get(&weapon) else { return };
+        let here = |o: &&rexult_data::map::FixedObject| o.kind != ObjKind::Npc && (o.tx, o.ty, o.tz, o.shape) == (at.0, at.1, at.2, shape);
+        let Some(o) = l.map.objects.iter().flatten().find(here) else { return };
+        self.calls.push(Call { function, at, shape, frame: o.frame, event: WEAPON_HIT, npc: None });
     }
 
     /// script 的 `hit`：扣血，撐不住的倒下或死亡（Exult `reduce_health`）。

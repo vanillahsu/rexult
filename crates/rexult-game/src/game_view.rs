@@ -39,6 +39,32 @@ fn follow_reshaped(worn: &mut [(u8, u16)], old: &[Item], new: &[Item]) {
     }
 }
 
+/// 跟著高度 `tz` 的人時，畫面中央對準的格子（Exult `scroll_if_needed`：兩層算半格高，即一格）。
+fn follow_tile((x, y): (u16, u16), tz: i32) -> (i32, i32) {
+    let back = |v: u16| rexult_data::map::wrap(i32::from(v) - tz / 2);
+    (i32::from(back(x)), i32::from(back(y)))
+}
+
+/// 照 [`follow_tile`] 捲動後，高度 `tz` 的人比站在地面時偏左上幾個像素（每層畫高 4 像素）。
+fn screen_lift(tz: i32) -> i32 {
+    4 * tz - 8 * (tz / 2)
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::{follow_tile, screen_lift};
+
+    #[test]
+    fn the_view_follows_someone_upstairs() {
+        assert_eq!(follow_tile((928, 1216), 0), (928, 1216));
+        assert_eq!(follow_tile((928, 1216), 5), (926, 1214));
+        assert_eq!(follow_tile((0, 1), 5).0, 3070, "地圖邊界繞回來");
+        for tz in 0..16 {
+            assert_eq!(screen_lift(tz), 4 * (tz % 2), "{tz}");
+        }
+    }
+}
+
 /// 幾個計時點（250ms）算一個遊戲分鐘：照 Exult 是 5 秒，一天約 2 小時。
 const TICKS_PER_MINUTE: u32 = 20;
 /// 與 NPC 對話的最遠距離（tile）。
@@ -1745,10 +1771,19 @@ impl GameView {
         let lit = |shape: u16, frame: u8, x: u16, y: u16| {
             strength(brightness(kind, shape, frame), rexult_data::map::delta(ax.into(), x.into()).unsigned_abs() as u16, rexult_data::map::delta(ay.into(), y.into()).unsigned_abs() as u16)
         };
-        // 聖者只算拿著、穿著的；掛在腰帶上的不算（Exult `refigure_gear`）。
+        // 隊伍裡的人只算拿著、穿著的；掛在腰帶上的不算（Exult `refigure_gear`）。
         let mine: u32 =
             self.worn.iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT).filter_map(|w| self.inventory.iter().find(|i| i.shape == w.1)).map(|i| lit(i.shape, i.frame, ax, ay)).sum();
-        let party: u32 = l.map.npcs.iter().skip(1).filter(|n| n.follow && !n.unused).flat_map(|n| n.items.iter().map(|i| lit(i.shape, i.frame, n.cur.0, n.cur.1))).sum();
+        let party: u32 = l
+            .map
+            .npcs
+            .iter()
+            .skip(1)
+            .filter(|n| n.follow && !n.unused)
+            .flat_map(|n| {
+                self.npc_worn(&n.items).into_iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT).filter_map(|(_, at)| n.items.get(at)).map(|i| lit(i.shape, i.frame, n.cur.0, n.cur.1))
+            })
+            .sum();
         let (cx, cy) = (ax as usize / 16, ay as usize / 16);
         let ground: u32 = rexult_data::map::chunks_near(cx as i32 * 16 + 8, cy as i32 * 16 + 8, 32)
             .flat_map(|c| l.map.objects.get(c).into_iter().flatten())
@@ -5333,8 +5368,9 @@ impl GameView {
         let tz = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
         let cell = 8 * self.scale;
         let (w, h) = ((self.view_w / cell as f32) as i32, (self.view_h / cell as f32) as i32);
-        let ax = ((w / 2 + 1) * 8 - 1 - 4 * tz) as f32;
-        let ay = ((h / 2 + 1) * 8 - 1 - 4 * tz) as f32;
+        let lift = screen_lift(tz);
+        let ax = ((w / 2 + 1) * 8 - 1 - lift) as f32;
+        let ay = ((h / 2 + 1) * 8 - 1 - lift) as f32;
         (f32::from(pos.x - b.origin.x) / self.scale as f32 - ax, f32::from(pos.y - b.origin.y) / self.scale as f32 - ay)
     }
 
@@ -5714,7 +5750,9 @@ impl GameView {
         let above = watched.map_or(avatar, |n| n.cur);
         let az = watched.or_else(|| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
-        let cam = (i32::from(ax), i32::from(ay));
+        // 跟著人時，樓層每高兩層畫面往左上捲一格，人才留在中央；鏡頭指著固定位置時不調。
+        let raised = if watched.is_some() || self.camera.is_none() { az } else { 0 };
+        let cam = follow_tile((ax, ay), raised);
         let (dcx, dcy) = (rexult_data::map::delta(self.last_cam.0, cam.0), rexult_data::map::delta(self.last_cam.1, cam.1));
         // 還沒追上的位移以固定速度（一格 8 像素花一步的時間）縮小，新的一步再加上去；
         // 這樣步伐不整齊或連按時也是平順地滑，不會每步重來。
@@ -5734,8 +5772,8 @@ impl GameView {
         let slide = Some((self.glide.0.round() as i32, self.glide.1.round() as i32)).filter(|s| *s != (0, 0));
         let pad = slide.map_or(0, |s| (s.0.abs().max(s.1.abs()) + 7) / 8);
         let view = View {
-            tx: ax as i32 - w / 2 - pad,
-            ty: ay as i32 - h / 2 - pad,
+            tx: cam.0 - w / 2 - pad,
+            ty: cam.1 - h / 2 - pad,
             w: w + 2 * pad,
             h: h + 2 * pad,
             // 頭上有屋頂或樓板時，隱藏它與更高的東西（Exult 的 skip_above_actor），才看得到室內。
