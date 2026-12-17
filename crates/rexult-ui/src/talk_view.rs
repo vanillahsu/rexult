@@ -414,6 +414,11 @@ impl TalkView {
         }
     }
 
+    /// 虛擬機裡某個 NPC 身上的東西（這次執行才生出來的怪物，拿到的只記在這裡）。
+    pub fn npc_items(&self, num: usize) -> Vec<rexult_data::vm::ItemEntry> {
+        self.vm.as_ref().ok().and_then(|vm| vm.npcs.get(num)).map(|n| n.items.clone()).unwrap_or_default()
+    }
+
     /// 執行後的背包；位置與 `set_inventory` 給的相同，數量 0 表示被拿掉。
     pub fn inventory(&self) -> Option<Vec<rexult_data::vm::ItemEntry>> {
         self.vm.as_ref().ok().map(|vm| vm.inv.clone())

@@ -3974,6 +3974,18 @@ impl GameView {
         }
     }
 
+    /// usecode 給剛生出來的怪物的東西（勇者試煉的狼身上的鑰匙）：接在牠自帶的裝備後面。
+    fn equip_spawned(&mut self, spawned: &[usize], cx: &mut Context<Self>) {
+        for &num in spawned {
+            let mut given = [Synced { items: Vec::new(), flat: self.talk.read(cx).npc_items(num), paths: Vec::new() }];
+            apply_lists(&mut given, &mut Vec::new());
+            let Ok(l) = &mut self.data else { return };
+            if let (Some(n), [list]) = (l.map.npcs.get_mut(num), given) {
+                n.items.extend(list.items);
+            }
+        }
+    }
+
     fn finish_object(&mut self, cx: &mut Context<Self>) {
         self.apply_usecode(cx);
         self.settle_deaths(cx);
@@ -4008,12 +4020,21 @@ impl GameView {
                 _ => true,
             });
         }
+        // 這次生出來的怪物；牠們身上的東西要等生出來以後才放得進去。
+        let spawned: Vec<usize> = scripts
+            .iter()
+            .filter_map(|e| match e {
+                rexult_data::vm::Event::Spawn { npc, .. } => Some(*npc),
+                _ => None,
+            })
+            .collect();
         let objs = if self.session.is_some() { self.talk.update(cx, |t, _| t.take_world()) } else { Vec::new() };
         let mut extras = self.pull_items(&objs, cx);
         use rexult_data::map::FixedObject;
         let Some(sess) = self.session.take() else {
             // 純對話：沒有物件快照，只有 NPC 的 script。
             self.queue_scripts(scripts, &[], &[], false);
+            self.equip_spawned(&spawned, cx);
             return;
         };
         if let Some((root, path, k)) = sess.inv {
@@ -4163,6 +4184,7 @@ impl GameView {
         }
         // 物件變更套用完才收 script：對象用世界裡的位置認。
         self.queue_scripts(scripts, &objs, &sess.map, sess.chained);
+        self.equip_spawned(&spawned, cx);
         self.dirty = true;
         cx.notify();
     }
