@@ -27,12 +27,14 @@ pub(super) fn spawn_with_gear(l: &mut Loaded, rng: &mut u64, shape: u16, frame: 
     let infos = &l.infos;
     if let Some(n) = l.map.npcs.get_mut(num) {
         n.stand(&|s, f| r.has_frame(s, f));
-        n.items = monster_gear(&l.equip, info.equip, &l.shots, &|s| infos.get(s).class == 3, &mut |max| {
+        let mut roll = |max: u32| {
             *rng ^= *rng << 13;
             *rng ^= *rng >> 7;
             *rng ^= *rng << 17;
-            (*rng % max.max(1) as u64) as u32
-        });
+            (*rng % u64::from(max.max(1))) as u32
+        };
+        n.props = info.rolled_props(&mut roll);
+        n.items = monster_gear(&l.equip, info.equip, &l.shots, &|s| infos.get(s).class == 3, &mut roll);
     }
     num
 }

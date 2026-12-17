@@ -2085,7 +2085,7 @@ impl GameView {
         let Some(t) = l.map.npcs.iter_mut().find(|n| n.num == num && !n.unused) else { return };
         let weapon = wielded.and_then(|w| l.weapons.get(&w)).copied().unwrap_or(1) as i64 + if d > 1 || bow { ammo.and_then(|a| l.ammo_damage.get(&a)).map_or(0, |&w| i64::from(w)) } else { 0 };
         let guard = combat::gear_shapes(t, &l.ready);
-        let prot = if t.monster { t.props[6] } else { armor_of(&l.armor, guard.iter().copied()) };
+        let prot = combat::armor_points(&l.monsters, &l.armor, t.shape, &guard);
         let bonus = if d > 1 || bow { wielded.and_then(|w| l.shots.get(&w)).map_or(0, |s| combat::ranged_bonus(s.uses, d)) } else { 0 };
         let mut rolls = dice.into_iter();
         let Some(dealt) = combat::strike(combat::hit_bonus(&l.hit_flags, [wielded, ammo.filter(|_| d > 1 || bow)]), skill + bonus, combat::defence_of(t), str_, weapon, prot, &mut |n| {
@@ -2100,7 +2100,7 @@ impl GameView {
         let mut spare = power_dice[5];
         let dealt = combat::through_guard(dealt, t, str_, &mut |n| std::mem::take(&mut spare) % n.max(1));
         let kind = [ammo.filter(|_| d > 1 || bow), wielded].into_iter().flatten().find_map(|s| l.damage_types.get(&s)).copied().unwrap_or(0);
-        let info = t.monster.then(|| l.monsters.get(&t.shape)).flatten();
+        let info = l.monsters.get(&t.shape);
         let warded = combat::warded(&l.immunity, guard.iter().copied(), kind);
         // 怪物天生免疫的沒有回饋；穿的防具免疫、護甲吃掉的才有。
         let block = if harmless {
@@ -2118,7 +2118,16 @@ impl GameView {
             // 怪物的編號就是索引。
             self.seared.insert(t.num);
         }
-        let arms = combat::Arsenal { monsters: &l.monsters, weapons: &l.weapons, armor: &l.armor, powers: &l.powers, explosive: &l.explosives, shots: &l.shots };
+        let arms = combat::Arsenal {
+            monsters: &l.monsters,
+            weapons: &l.weapons,
+            armor: &l.armor,
+            immunity: &l.immunity,
+            powers: &l.powers,
+            hit_flags: &l.hit_flags,
+            explosive: &l.explosives,
+            shots: &l.shots,
+        };
         let earned = if alive && t.props[3] <= 0 { combat::kill_exp(t, &arms) } else { 0 };
         let mut dice = power_dice.into_iter();
         // 護甲全擋掉的那一下，武器的附帶能力也不生效。
@@ -2243,6 +2252,11 @@ impl GameView {
         }
         for d in out.blasts {
             self.detonate(d);
+        }
+        for i in out.drained {
+            if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)) {
+                n.props[5] = 0;
+            }
         }
         for (i, flag) in out.afflictions {
             self.hit_affliction(i, flag, cx);

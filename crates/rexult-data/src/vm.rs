@@ -1389,6 +1389,8 @@ impl Vm {
 
     fn damage(&mut self, npc: usize, strength: i64, weapon: i64, kind: i64) {
         let armor = self.facts.as_ref().map_or(0, |f| self.worn.get(&npc).map_or(0, |w| w.iter().filter_map(|&(_, s, _)| f.armor.get(&s)).map(|&a| a as i64).sum()));
+        let monster = self.facts.as_ref().and_then(|f| self.npcs.get(npc).and_then(|n| f.monsters.get(&u16::try_from(n.shape).ok()?))).copied();
+        let armor = armor + monster.map_or(0, |m| i64::from(m.armor));
         let immune = self.facts.as_ref().is_some_and(|f| self.worn.get(&npc).is_some_and(|w| crate::combat::warded(&f.immunity, w.iter().map(|&(_, s, _)| s), u8::try_from(kind).unwrap_or(0))));
         if immune {
             self.events.push(Event::Blocked { npc, absorbed: false });
@@ -1405,6 +1407,7 @@ impl Vm {
         if lost <= 0 {
             self.events.push(Event::Blocked { npc, absorbed: true });
         }
+        let lost = crate::combat::resisted(monster.as_ref(), lost, u8::try_from(kind).unwrap_or(0));
         self.lose_health(npc, lost);
         if lost > 0 {
             self.events.push(Event::Wounded { npc, lost, kind: u8::try_from(kind).unwrap_or(0) });
@@ -1613,7 +1616,15 @@ impl Vm {
         if monster {
             let npc = self.npcs.len();
             // 數值先照怪物表給，usecode 接著讀、改的才是真的那一份。
-            let props = self.facts.as_ref().and_then(|f| f.monsters.get(&shape)).copied().unwrap_or_default().props();
+            let info = self.facts.as_ref().and_then(|f| f.monsters.get(&shape)).copied().unwrap_or_default();
+            let mut seed = self.rng;
+            let props = info.rolled_props(&mut |n| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % u64::from(n.max(1))) as u32
+            });
+            self.rng = seed;
             self.npcs.push(NpcInfo { shape: shape.into(), schedule: 15, pos: at.unwrap_or_default(), props, ..Default::default() });
             (self.last_created, self.last_monster) = (None, Some(npc));
             self.events.push(Event::Spawn { npc, shape, frame, at, equip });
@@ -3791,7 +3802,9 @@ impl Vm {
             }
             "reduce_health" => {
                 if let Some(n) = self.npc_of(&p(0)) {
-                    let lost = p(1).int();
+                    // 怪物資料的免疫、弱點、打不死照算（Exult `reduce_health`）。
+                    let info = self.facts.as_ref().and_then(|f| self.npcs.get(n).and_then(|v| f.monsters.get(&u16::try_from(v.shape).ok()?)));
+                    let lost = crate::combat::resisted(info, p(1).int(), u8::try_from(p(2).int()).unwrap_or(0));
                     self.lose_health(n, lost);
                     if lost > 0 {
                         self.events.push(Event::Wounded { npc: n, lost, kind: u8::try_from(p(2).int()).unwrap_or(0) });
@@ -4126,7 +4139,10 @@ mod tests {
         assert_eq!(vm.npc_of(&cat), Some(1));
         assert!(vm.npcs.get(1).is_some_and(|n| n.shape == 495 && n.schedule == 15 && n.pos == (2967, 32, 0)));
         assert!(matches!(vm.events.last(), Some(Event::Spawn { npc: 1, shape: 495, at: Some((2967, 32, 0)), .. })));
-        assert_eq!(vm.npcs[1].props[..5], [7, 0, 0, 7, 0]);
+        // 數值上下浮動，生命等於力量；沒寫的最少是 1。
+        let p = vm.npcs[1].props;
+        assert!((1..=13).contains(&p[0]) && p[3] == p[0]);
+        assert_eq!((p[1], p[2], p[4]), (1, 1, 1));
         assert_eq!(vm.objs.len(), 1);
     }
 

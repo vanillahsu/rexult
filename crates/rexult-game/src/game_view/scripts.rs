@@ -491,6 +491,7 @@ impl GameView {
             Aim::Tile(..) => return,
             Aim::Object { at, shape } => return self.object_struck(at, shape, weapon),
         };
+        let worn = self.worn_shapes();
         let Ok(l) = &mut self.data else { return };
         let points = l.weapons.get(&weapon).copied().unwrap_or(1) as i64;
         let mut roll = |n: u32| {
@@ -500,16 +501,26 @@ impl GameView {
         // 不傷人的武器只帶能力（定身、催眠…），能不能生效看施法者的智力。
         let powers = l.powers.get(&weapon).copied().unwrap_or(0);
         let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
-        let lost = if harmless { 0 } else { rexult_data::combat::usecode_damage(strength, points, 0, 0, &mut roll) };
         let wits = l.map.npcs.get(attacker).map_or(0, |n| n.props[2]);
         let Some(victim) = l.map.npcs.get_mut(t) else { return };
-        let flags = if lost > 0 || harmless { rexult_data::combat::on_hit(powers, wits, victim, &mut roll) } else { Vec::new() };
+        // 護甲、免疫、弱點和近身攻擊同一套（Exult 都走 `apply_damage`）。
+        let gear = if t == 0 { worn } else { rexult_data::combat::gear_shapes(victim, &l.ready) };
+        let armor = rexult_data::combat::armor_points(&l.monsters, &l.armor, victim.shape, &gear);
+        let kind = l.damage_types.get(&weapon).copied().unwrap_or(0);
+        let warded = rexult_data::combat::warded(&l.immunity, gear.iter().copied(), kind);
+        let mut lost = 0;
+        if !harmless && !warded {
+            let dealt = rexult_data::combat::usecode_damage(strength, points, i64::from(kind), armor, &mut roll);
+            let dealt = rexult_data::combat::through_guard(dealt, victim, strength, &mut roll);
+            lost = rexult_data::combat::resisted(l.monsters.get(&victim.shape), dealt, kind);
+        }
+        let flags = if !warded && (lost > 0 || harmless) { rexult_data::combat::on_hit(powers, wits, victim, &mut roll) } else { Vec::new() };
         victim.lose_health(lost);
         let dying = t != 0 && victim.is_dying();
         if lost == 0 && !harmless {
-            self.blocked(t, arrival.unwrap_or(1), true);
+            self.blocked(t, arrival.unwrap_or(1), !warded);
         }
-        self.wounded(t, lost, 0);
+        self.wounded(t, lost, kind);
         self.weapon_hit(t, Some(attacker), weapon, cx);
         if dying {
             self.bury(t, cx);

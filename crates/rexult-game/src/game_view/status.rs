@@ -315,6 +315,8 @@ impl GameView {
         let what = match flag {
             POISONED => "中毒了",
             PARALYZED => "麻痺了",
+            combat::CURSED => "被詛咒了",
+            combat::CHARMED => "被魅惑了",
             _ => "睡著了",
         };
         self.status = format!("{name}{what}").into();

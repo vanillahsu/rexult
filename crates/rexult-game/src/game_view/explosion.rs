@@ -152,8 +152,7 @@ impl GameView {
             out.reached.push(i);
             let armor = match i {
                 0 => combat::armor_of(&l.armor, worn.iter().copied()),
-                _ if n.monster => n.props[6],
-                _ => combat::armor_of(&l.armor, combat::gear_shapes(n, &l.ready).into_iter()),
+                _ => combat::armor_points(&l.monsters, &l.armor, n.shape, &combat::gear_shapes(n, &l.ready)),
             };
             let kind = u8::try_from(damage_type).unwrap_or(0);
             let warded = match i {
@@ -172,7 +171,7 @@ impl GameView {
                 out.blocked.push((i, true));
             }
             out.afflicted.extend(combat::on_hit(powers, 16, n, &mut roll).into_iter().map(|f| (i, f)));
-            let info = n.monster.then(|| l.monsters.get(&n.shape)).flatten();
+            let info = l.monsters.get(&n.shape);
             if lost > 0 && combat::weak_to(info, kind) {
                 self.seared.insert(i);
             }

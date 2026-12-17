@@ -1,7 +1,8 @@
 //! 飛彈蛋（陷阱）發射的一發（Exult `Missile_launcher`）。
 
-use crate::combat::usecode_damage;
+use crate::combat::{resisted, usecode_damage};
 use crate::egg::Egg;
+use crate::monsters::MonsterInfo;
 use crate::state::Npc;
 use crate::walk::Collision;
 use std::collections::HashSet;
@@ -124,14 +125,17 @@ pub enum Impact {
 }
 
 /// 打中了扣血。陷阱的命中率很高（Exult 攻擊值 60）：只有 1/30 會失手。
-pub fn strike(npc: &mut Npc, points: i64, armor: i64, warded: bool, roll: &mut dyn FnMut(u32) -> u32) -> Impact {
+/// `weapon` 是（傷害值, 傷害種類）；`info` 是目標外形的怪物資料。
+pub fn strike(npc: &mut Npc, weapon: (i64, u8), armor: i64, warded: bool, info: Option<&MonsterInfo>, roll: &mut dyn FnMut(u32) -> u32) -> Impact {
+    let (points, kind) = weapon;
     if points <= 0 || roll(30) == 0 {
         return Impact::Missed;
     }
     if warded {
         return Impact::Warded;
     }
-    let lost = usecode_damage(0, points, 0, armor, roll);
+    // 先扣護甲，免疫、弱點算在扣完的傷害上（Exult `apply_damage` → `reduce_health`）。
+    let lost = resisted(info, usecode_damage(0, points, i64::from(kind), armor, roll), kind);
     npc.lose_health(lost);
     Impact::Dealt(lost)
 }
@@ -228,8 +232,14 @@ mod tests {
         let n = &mut map.npcs[0];
         n.props[3] = 10;
         let mut max = |m: u32| m - 1;
-        assert_eq!(strike(n, 4, 0, true, &mut max), Impact::Warded);
-        assert_eq!((strike(n, 4, 0, true, &mut |_| 0), n.props[3]), (Impact::Missed, 10));
-        assert_eq!((strike(n, 4, 0, false, &mut max), n.props[3]), (Impact::Dealt(4), 6));
+        assert_eq!(strike(n, (4, 0), 0, true, None, &mut max), Impact::Warded);
+        assert_eq!((strike(n, (4, 0), 0, true, None, &mut |_| 0), n.props[3]), (Impact::Missed, 10));
+        assert_eq!((strike(n, (4, 0), 0, false, None, &mut max), n.props[3]), (Impact::Dealt(4), 6));
+        // 弱點加倍算在扣完護甲之後。
+        let weak = MonsterInfo { vulnerable: 1 << 2, ..Default::default() };
+        n.props[3] = 20;
+        assert_eq!((strike(n, (6, 2), 2, false, Some(&weak), &mut max), n.props[3]), (Impact::Dealt(8), 12));
+        // 閃電無視護甲。
+        assert_eq!(strike(n, (4, 3), 9, false, None, &mut max), Impact::Dealt(4));
     }
 }

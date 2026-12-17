@@ -38,10 +38,26 @@ pub struct MonsterInfo {
 }
 
 impl MonsterInfo {
-    /// 剛生出來時的屬性：力量、敏捷、智力、生命、戰鬥、法力、防禦…（同 `Npc::props` 的順序）。
+    /// 剛生出來時的屬性（同 `Npc::props` 的順序）。護甲不是屬性，打的時候直接查表（[`crate::combat::armor_points`]）。
     pub fn props(&self) -> [i64; 10] {
         let hp = i64::from(self.strength).max(1);
-        [hp, self.dexterity.into(), self.intelligence.into(), hp, self.combat.into(), 0, self.armor.into(), 0, 0, 0]
+        [hp, self.dexterity.into(), self.intelligence.into(), hp, self.combat.into(), 0, 0, 0, 0, 0]
+    }
+
+    /// 同上，力量、敏捷、智力、戰鬥上下浮動（Exult `Randomize_initial_stat`）。
+    pub fn rolled_props(&self, roll: &mut dyn FnMut(u32) -> u32) -> [i64; 10] {
+        let mut p = self.props();
+        for k in [0, 1, 2, 4] {
+            let Some(v) = p.get_mut(k) else { continue };
+            let base = u32::try_from(*v).unwrap_or(0);
+            *v = i64::from(match base {
+                0 => 1,
+                1..=7 => roll(base) + roll(base) + 1,
+                _ => base + roll(5) + roll(5) - 4,
+            });
+        }
+        p[3] = p[0];
+        p
     }
 }
 
@@ -178,10 +194,12 @@ pub fn read_monsters(game: &GameDir) -> Result<HashMap<u16, MonsterInfo>> {
                 flags: b[7],
                 equip: b[12],
                 sfx: effect_number(game.kind, i16::from(b[15] as i8)),
-                // power_safe（第 4 byte 的 bit 2）擋睡眠與麻痺，不擋毒。
+                // power_safe（第 4 byte 的 bit 2）擋睡眠、麻痺、詛咒、魅惑，不擋毒。
                 immune_flags: u32::from(b[0] & 1 != 0 || b[4] & 4 != 0) << crate::combat::ASLEEP
                     | u32::from(b[1] & 2 != 0 || b[4] & 4 != 0) << crate::combat::PARALYZED
-                    | u32::from(b[2] & 1 != 0) << crate::combat::POISONED,
+                    | u32::from(b[2] & 1 != 0) << crate::combat::POISONED
+                    | u32::from(b[0] & 2 != 0 || b[4] & 4 != 0) << crate::combat::CHARMED
+                    | u32::from(b[1] & 1 != 0 || b[4] & 4 != 0) << crate::combat::CURSED,
                 reach: b[6] & 15,
                 immune: b[9],
                 vulnerable: b[8],
@@ -293,8 +311,11 @@ pub fn read_weapon_sfx(game: &GameDir) -> Result<HashMap<u16, u16>> {
 /// 武器與彈藥的能力位元（Exult `Weapon_data::Powers`）。
 pub mod power {
     pub const SLEEP: u8 = 1;
+    pub const CHARM: u8 = 2;
+    pub const CURSE: u8 = 4;
     pub const POISON: u8 = 8;
     pub const PARALYZE: u8 = 16;
+    pub const MAGEBANE: u8 = 32;
     pub const NO_DAMAGE: u8 = 128;
 }
 
@@ -319,6 +340,8 @@ pub fn read_powers(game: &GameDir) -> Result<HashMap<u16, u8>> {
 pub mod hit {
     pub const LUCKY: u8 = 1;
     pub const SURE: u8 = 2;
+    /// 擋不住的武器（只影響打倒持有者的經驗值）。
+    pub const NO_BLOCKING: u8 = 4;
 }
 
 /// `WEAPONS.DAT` 與 `AMMO.DAT`：shape → 幸運（命中加成）與必中（Exult `Weapon_info`／`Ammo_info`）。
@@ -333,7 +356,7 @@ pub fn read_hit_flags(game: &GameDir) -> Result<HashMap<u16, u8>> {
             if last == 0xff {
                 continue;
             }
-            let bits = if flags & 1 != 0 { hit::LUCKY } else { 0 } | if sure & mask != 0 { hit::SURE } else { 0 };
+            let bits = if flags & 1 != 0 { hit::LUCKY } else { 0 } | if sure & mask != 0 { hit::SURE } else { 0 } | if size == 21 && flags & 4 != 0 { hit::NO_BLOCKING } else { 0 };
             if bits != 0 {
                 out.insert(u16::from_le_bytes([lo, hi]) & 0x3ff, bits);
             }

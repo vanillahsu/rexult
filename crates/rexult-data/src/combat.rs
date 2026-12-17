@@ -51,7 +51,16 @@ pub struct Field<'a> {
 
 impl<'a> Field<'a> {
     pub fn arsenal(&self) -> Arsenal<'a> {
-        Arsenal { monsters: self.monsters, weapons: self.weapons, armor: self.armor, powers: self.powers, explosive: self.explosive, shots: self.shots }
+        Arsenal {
+            monsters: self.monsters,
+            weapons: self.weapons,
+            armor: self.armor,
+            immunity: self.immunity,
+            powers: self.powers,
+            hit_flags: self.hit_flags,
+            explosive: self.explosive,
+            shots: self.shots,
+        }
     }
 }
 
@@ -61,7 +70,9 @@ pub struct Arsenal<'a> {
     pub monsters: &'a HashMap<u16, MonsterInfo>,
     pub weapons: &'a HashMap<u16, u8>,
     pub armor: &'a HashMap<u16, u8>,
+    pub immunity: &'a HashMap<u16, u8>,
     pub powers: &'a HashMap<u16, u8>,
+    pub hit_flags: &'a HashMap<u16, u8>,
     pub explosive: &'a HashMap<u16, Explosive>,
     pub shots: &'a HashMap<u16, WeaponShot>,
 }
@@ -102,15 +113,18 @@ pub fn kill_exp(victim: &Npc, arms: &Arsenal) -> i64 {
     }
     let p = &victim.props;
     let mut exp = p[0] + p[4] + (p[1] + 1) / 3 + p[2] / 5;
-    let info = victim.monster.then(|| arms.monsters.get(&victim.shape)).flatten();
-    let (immune, vulnerable) = info.map_or((0, 0), |m| (m.immune, m.vulnerable));
+    let info = arms.monsters.get(&victim.shape);
+    let (mut immune, vulnerable) = info.map_or((0, 0), |m| (m.immune, m.vulnerable));
     exp += info.map_or(0, |m| i64::from(m.base_xp));
     for item in &victim.items {
         let s = item.shape;
         exp += arms.armor.get(&s).map_or(0, |&a| i64::from(a));
+        immune |= arms.immunity.get(&s).copied().unwrap_or(0);
         let Some(&damage) = arms.weapons.get(&s) else { continue };
         exp += i64::from(damage) + 2 * i64::from(arms.powers.get(&s).map_or(0, |p| p.count_ones()));
         exp += i64::from(arms.explosive.contains_key(&s));
+        let traits = arms.hit_flags.get(&s).copied().unwrap_or(0);
+        exp += if traits & hit::SURE != 0 { 10 } else { 0 } + i64::from(traits & hit::NO_BLOCKING != 0);
         exp += arms.shots.get(&s).map_or(0, |w| match w.uses {
             0 => i64::from(w.range > 3) + i64::from(w.range > 5),
             1 => p[4] / 5,
@@ -190,6 +204,8 @@ pub struct Outcome {
     pub afflictions: Vec<(usize, u32)>,
     /// 爆炸性的攻擊：傷害由爆炸處理。
     pub blasts: Vec<Detonation>,
+    /// 被剋法師的武器打中、法力歸零的人（Exult `magebane`）。
+    pub drained: Vec<usize>,
 }
 
 /// 一次爆炸性的攻擊。
@@ -268,7 +284,7 @@ pub fn defence_of(n: &Npc) -> i64 {
 
 /// 睡著或麻痺的人，護甲擋掉了也還是會受傷（Exult `Actor::apply_damage`）。
 pub fn through_guard(dealt: i64, victim: &Npc, strength: i64, roll: &mut dyn FnMut(u32) -> u32) -> i64 {
-    let helpless = victim.flags & (1 << ASLEEP | 1 << PARALYZED) != 0;
+    let helpless = victim.flags & (1 << ASLEEP | 1 << PARALYZED) != 0 || victim.knocked_out();
     if dealt > 0 || !helpless || strength / 3 < 1 {
         return dealt;
     }
@@ -288,13 +304,14 @@ pub fn hit_bonus(flags: &HashMap<u16, u8>, used: impl IntoIterator<Item = Option
     used.into_iter().flatten().filter_map(|s| flags.get(&s)).fold(HitBonus::default(), |b, &f| HitBonus { add: b.add + if f & hit::LUCKY != 0 { 3 } else { 0 }, sure: b.sure || f & hit::SURE != 0 })
 }
 
-/// 身上算數的東西：隊友只算穿著的，其他人全算。
+/// 身上算數的東西：只有穿著的（Exult 只看各欄位上的）。
 pub fn gear_shapes(n: &Npc, ready: &HashMap<u16, u8>) -> Vec<u16> {
-    if n.follow {
-        readied(&n.items, ready).iter().filter(|i| !i.stowed).map(|i| i.shape).collect()
-    } else {
-        n.items.iter().map(|i| i.shape).collect()
-    }
+    readied(&n.items, ready).iter().filter(|i| !i.stowed).map(|i| i.shape).collect()
+}
+
+/// 護甲值（Exult `Actor::apply_damage`）：這個外形在 `MONSTERS.DAT` 的護甲（不分是不是怪物）加上穿著的防具。
+pub fn armor_points(monsters: &HashMap<u16, MonsterInfo>, armor: &HashMap<u16, u8>, shape: u16, gear: &[u16]) -> i64 {
+    monsters.get(&shape).map_or(0, |m| i64::from(m.armor)) + armor_of(armor, gear.iter().copied())
 }
 
 /// 這種傷害是不是打中弱點（史萊姆打中弱點不分裂）。
@@ -330,7 +347,8 @@ fn alive(n: &Npc) -> bool {
 pub fn on_hit(powers: u8, attacker_int: i64, victim: &Npc, roll: &mut dyn FnMut(u32) -> u32) -> Vec<u32> {
     // 一般武器的攻方智力固定算 16。
     let attack = if powers & power::NO_DAMAGE != 0 { attacker_int } else { 16 };
-    [(power::POISON, POISONED, effective(victim, 0)), (power::SLEEP, ASLEEP, effective(victim, 2)), (power::PARALYZE, PARALYZED, effective(victim, 0))]
+    let (body, mind) = (effective(victim, 0), effective(victim, 2));
+    [(power::POISON, POISONED, body), (power::CURSE, CURSED, mind), (power::CHARM, CHARMED, mind), (power::SLEEP, ASLEEP, mind), (power::PARALYZE, PARALYZED, body)]
         .into_iter()
         .filter(|&(bit, _, defence)| powers & bit != 0 && roll_to_win(attack, defence, roll))
         .map(|(_, flag, _)| flag)
@@ -457,7 +475,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             continue;
         }
         // 隱形的對象看不見，除非怪物天生看得到。
-        let sees = n.monster && field.monsters.get(&n.shape).is_some_and(|m| m.flags & SEES_INVISIBLE != 0);
+        let sees = field.monsters.get(&n.shape).is_some_and(|m| m.flags & SEES_INVISIBLE != 0);
         let visible = |t: &Npc| sees || t.flags & INVISIBLE == 0;
         // 挑對手：敵方打最近的聖者或友方生物；友方生物打看得見的敵方，隊友照各自的攻擊方式挑。
         let foes: Vec<(i32, usize)> = npcs
@@ -506,7 +524,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         n.action = None;
         n.picked = Some(t);
         // 重傷的逃跑（Exult `approach_foe`）：選了逃跑、或只剩不到 3 點（死戰與打不死的除外）。
-        let cant_die = n.monster && field.monsters.get(&n.shape).is_some_and(|m| m.cant_die);
+        let cant_die = field.monsters.get(&n.shape).is_some_and(|m| m.cant_die);
         let flees = !cant_die && (n.attack_mode == mode::FLEE || n.attack_mode != mode::BERSERK && n.props[3] < 3);
         if flees && n.follow {
             out.busy.push(i);
@@ -546,9 +564,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let (tpos, tz) = (victim.cur, victim.tz);
         let prot = match t {
             0 => avatar_armor,
-            _ if victim.monster => victim.props[6],
-            // 隊友只算穿著的；其他人身上的都算。
-            _ => armor_of(field.armor, gear_shapes(victim, field.ready).into_iter()),
+            _ => armor_points(field.monsters, field.armor, victim.shape, &gear_shapes(victim, field.ready)),
         };
         let defence = defence_of(victim);
         let d = distance(pos, tpos);
@@ -664,11 +680,14 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         if damage == 0 {
             continue;
         }
+        if powers & power::MAGEBANE != 0 {
+            out.drained.push(t);
+        }
         if t == 0 {
             out.hurt += damage;
             out.wounds.push((t, damage, kind));
         } else if let Some(v) = npcs.get_mut(t) {
-            let info = v.monster.then(|| field.monsters.get(&v.shape)).flatten();
+            let info = field.monsters.get(&v.shape);
             if weak_to(info, kind) {
                 out.seared.push(t);
             }
@@ -701,6 +720,70 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::WorldMap;
+
+    /// 一個身上什麼都沒有的人。
+    fn blank() -> Npc {
+        let mut map = WorldMap::default();
+        map.spawn_monster(String::new(), 1, 0, (1, 1, 0), 2, &Default::default());
+        let mut n = map.npcs.remove(0);
+        n.props = [0; 10];
+        n
+    }
+
+    #[test]
+    fn armor_is_monster_data_plus_what_is_worn() {
+        let monsters = HashMap::from([(946, MonsterInfo { armor: 6, ..Default::default() })]);
+        let armor = HashMap::from([(569, 3), (570, 4)]);
+        assert_eq!(armor_points(&monsters, &armor, 946, &[569]), 9);
+        assert_eq!(armor_points(&monsters, &armor, 721, &[569]), 3);
+        // 背包裡的防具不算。
+        let guard = Npc { items: vec![Item::new(569, 0, 1), Item { stowed: true, ..Item::new(570, 0, 1) }], ..blank() };
+        let ready = HashMap::from([(569, 1), (570, 5)]);
+        assert_eq!(gear_shapes(&guard, &ready), [569]);
+    }
+
+    #[test]
+    fn cursing_and_charming_roll_against_intelligence() {
+        let mut victim = blank();
+        victim.props[0] = 30;
+        let all = power::CURSE | power::CHARM;
+        assert_eq!(on_hit(all, 16, &victim, &mut |_| 20), [CURSED, CHARMED]);
+        victim.props[2] = 30;
+        assert!(on_hit(all, 16, &victim, &mut |_| 20).is_empty());
+    }
+
+    #[test]
+    fn the_unconscious_are_hurt_through_armor() {
+        let mut victim = blank();
+        victim.follow = true;
+        victim.props[0] = 12;
+        assert_eq!(through_guard(0, &victim, 18, &mut |_| 2), 3, "昏倒的擋不住");
+        victim.props[3] = 5;
+        assert_eq!(through_guard(0, &victim, 18, &mut |_| 2), 0);
+    }
+
+    #[test]
+    fn weapon_traits_raise_the_experience() {
+        let weapons = HashMap::from([(599, 8)]);
+        let flags = HashMap::from([(599, hit::SURE | hit::NO_BLOCKING)]);
+        let wards = HashMap::from([(599, 0b110)]);
+        let (monsters, armor, powers, explosive, shots) = Default::default();
+        let victim = Npc { items: vec![Item::new(599, 0, 1)], ..blank() };
+        let arms = |hit_flags, immunity| Arsenal { monsters: &monsters, weapons: &weapons, armor: &armor, immunity, powers: &powers, hit_flags, explosive: &explosive, shots: &shots };
+        let none = HashMap::new();
+        assert_eq!(kill_exp(&victim, &arms(&none, &none)), 4);
+        assert_eq!(kill_exp(&victim, &arms(&flags, &wards)), (8 + 10 + 1 + 2) / 2);
+    }
+
+    #[test]
+    fn new_monsters_vary_a_little() {
+        let info = MonsterInfo { strength: 20, dexterity: 5, combat: 20, armor: 6, ..Default::default() };
+        let low = info.rolled_props(&mut |_| 0);
+        assert_eq!((low[0], low[1], low[2], low[3], low[4], low[6]), (16, 1, 1, 16, 16, 0));
+        let high = info.rolled_props(&mut |n| n - 1);
+        assert_eq!((high[0], high[1], high[4]), (24, 9, 24));
+    }
 
     #[test]
     fn roll_to_win_follows_exult() {

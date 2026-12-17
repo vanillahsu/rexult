@@ -79,15 +79,14 @@ impl GameView {
             let Some(n) = l.map.npcs.get_mut(i) else { return false };
             let armor = match i {
                 0 => combat::armor_of(&l.armor, worn.iter().copied()),
-                _ if n.monster => n.props[6],
-                _ => combat::armor_of(&l.armor, combat::gear_shapes(n, &l.ready).into_iter()),
+                _ => combat::armor_points(&l.monsters, &l.armor, n.shape, &combat::gear_shapes(n, &l.ready)),
             };
             let kind = l.damage_types.get(&m.weapon).copied().unwrap_or(0);
             let warded = match i {
                 0 => combat::warded(&l.immunity, worn.iter().copied(), kind),
                 _ => combat::warded(&l.immunity, combat::gear_shapes(n, &l.ready).into_iter(), kind),
             };
-            let lost = match trap::strike(n, points, armor, warded, &mut roll) {
+            let lost = match trap::strike(n, (points, kind), armor, warded, l.monsters.get(&n.shape), &mut roll) {
                 trap::Impact::Dealt(lost) => lost,
                 trap::Impact::Warded => {
                     immune.push(i);
@@ -153,11 +152,12 @@ impl GameView {
                 continue;
             }
             let lost = field::damage(kind, n.props[2], &mut roll);
+            let lost = combat::resisted(l.monsters.get(&n.shape), lost, u8::from(kind == field::Field::Fire));
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             n.lose_health(lost);
             // Exult `egg.cc`：火傷不流血，鐵蒺藜是一般傷害。
             wounds.push((i, lost, u8::from(kind == field::Field::Fire)));
-            if kind == field::Field::Fire && lost > 0 && combat::weak_to(n.monster.then(|| l.monsters.get(&n.shape)).flatten(), 1) {
+            if kind == field::Field::Fire && lost > 0 && combat::weak_to(l.monsters.get(&n.shape), 1) {
                 self.seared.insert(i);
             }
             // 火燒得醒睡著的人（Exult）。
