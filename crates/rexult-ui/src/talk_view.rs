@@ -727,6 +727,17 @@ impl TalkView {
         self.vm.as_ref().is_ok_and(|vm| vm.flag(n))
     }
 
+    /// 蛇島的體溫（0 是暖和，最高 63）。
+    pub fn temperature(&self, npc: usize) -> i64 {
+        self.vm.as_ref().ok().and_then(|vm| vm.npcs.get(npc)).map_or(0, |n| n.temperature)
+    }
+
+    pub fn set_temperature(&mut self, npc: usize, value: i64) {
+        if let Some(n) = self.vm.as_mut().ok().and_then(|vm| vm.npcs.get_mut(npc)) {
+            n.temperature = value;
+        }
+    }
+
     pub fn npc_flag(&self, npc: usize, flag: u32) -> bool {
         self.vm.as_ref().is_ok_and(|vm| vm.npcs.get(npc).is_some_and(|n| n.flags >> flag & 1 != 0))
     }

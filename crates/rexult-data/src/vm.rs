@@ -807,6 +807,10 @@ pub struct Scene {
     pub busy_at: Vec<(i64, i64, i64)>,
     /// 船（行進與否會被 usecode 改）。
     pub barges: Vec<crate::barge::Barge>,
+    /// 聖者在地城裡。
+    pub in_dungeon: bool,
+    /// 地上屬於別人的物品（[`crate::map::WorldMap::owned`]）。
+    pub owned: std::collections::HashSet<crate::map::ContainerKey>,
 }
 
 /// 一隻怪物目前的狀態（遊戲端同步過來）。
@@ -837,6 +841,12 @@ const BARGE_SHAPE: u16 = 961;
 /// 念出語音字幕的 usecode 函式（Exult `SpeechUsecode`）。
 /// 物件旗標：暫時物件（Exult `Obj_flags::is_temporary`）。
 const FLAG_TEMPORARY: i64 = 18;
+const FLAG_OKAY_TO_TAKE: i64 = 11;
+const FLAG_CANT_DIE: i64 = 14;
+const FLAG_IN_DUNGEON: i64 = 23;
+const FLAG_IS_SOLID: i64 = 24;
+/// `get_npc_prop` 的性別。
+const PROP_SEX: i64 = 10;
 const SPEECH_TEXT: u32 = 0x614;
 const FLAG_OKAY_TO_LAND: i64 = 21;
 pub const FLAG_IN_PARTY: u32 = 6;
@@ -1526,6 +1536,25 @@ impl Vm {
         let (x0, y0, x1, y1) = b.footprint();
         let lift = b.pos.2 as i32;
         Some((y0..=y1).all(|y| (x0..=x1).all(|x| !facts.col.is_water(x, y) && !facts.col.object_within(x, y, 0, lift))))
+    }
+
+    /// 不是存起來的旗標，問的當下才算的那幾個（Exult `get_item_flag` 的特例）。
+    fn derived_flag(&self, item: &Value, flag: i64) -> Option<bool> {
+        let npc = self.npc_of(item);
+        let obj = if npc.is_none() { self.obj_of(item) } else { None };
+        let shape = || npc.and_then(|n| self.npcs.get(n)).map(|n| n.shape as u16).or_else(|| obj.map(|i| self.objs[i].shape));
+        match flag {
+            FLAG_CANT_DIE => Some(shape().and_then(|s| self.facts.as_ref()?.monsters.get(&s)).is_some_and(|m| m.cant_die)),
+            // 舷梯用來問擋在前面的東西能不能穿過。
+            FLAG_IS_SOLID => Some(shape().zip(self.facts.as_ref()).is_some_and(|(s, f)| f.infos.get(s).solid)),
+            FLAG_IN_DUNGEON => Some(npc == Some(0) && self.scene.in_dungeon),
+            // 地上的東西沒有主人就可以拿；身上、容器裡的當作可以拿。
+            FLAG_OKAY_TO_TAKE => obj.map(|i| {
+                let (o, (x, y, z)) = (&self.objs[i], self.objs[i].pos);
+                self.transient.contains_key(&i) || !self.scene.owned.contains(&(x as u16, y as u16, z as u8, o.shape))
+            }),
+            _ => None,
+        }
     }
 
     /// `set_item_flag`／`clear_item_flag` 的行進旗標。
@@ -2875,6 +2904,9 @@ impl Vm {
                 if let (Some(i), FLAG_TEMPORARY) = (self.obj_of(&p(0)), f) {
                     return Value::Int(self.objs[i].temporary as i64);
                 }
+                if let Some(on) = self.derived_flag(&p(0), f) {
+                    return Value::Int(on as i64);
+                }
                 Value::Int(self.npc_of(&p(0)).is_some_and(|n| (0..64).contains(&f) && self.npcs[n].flags >> f & 1 != 0) as i64)
             }
             "set_item_flag" | "clear_item_flag" => {
@@ -2897,6 +2929,8 @@ impl Vm {
                 Value::Undef
             }
             "get_npc_prop" => match self.npc_of(&p(0)) {
+                // 10 是性別（1 是女性），不在屬性表裡。
+                Some(0) if p(1).int() == PROP_SEX => Value::Int(self.female as i64),
                 Some(n) => Value::Int(self.npcs[n].props.get(p(1).int() as usize).copied().unwrap_or(0)),
                 // 物件只有生命值（蛇島結局的蛇像靠這個）。
                 None => Value::Int(match self.obj_of(&p(0)) {
@@ -4454,5 +4488,22 @@ mod tests {
         assert_eq!(atoi("12abc"), 12);
         assert!(Value::Array(vec![]).is_false());
         assert!(Value::Str(String::new()).is_true());
+    }
+
+    #[test]
+    fn some_flags_are_worked_out_when_asked() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo { shape: 721, ..Default::default() });
+        vm.female = true;
+        vm.objs.push(WorldObj { shape: 377, frame: 0, quality: 0, pos: (5, 6, 0), removed: false, created: false, placed: false, temporary: false });
+        let (avatar, food) = (Value::Ptr(0), Vm::obj_ref(0));
+        assert_eq!(vm.derived_flag(&food, FLAG_OKAY_TO_TAKE), Some(true));
+        vm.scene.owned.insert((5, 6, 0, 377));
+        assert_eq!(vm.derived_flag(&food, FLAG_OKAY_TO_TAKE), Some(false));
+        vm.scene.in_dungeon = true;
+        assert_eq!(vm.derived_flag(&avatar, FLAG_IN_DUNGEON), Some(true));
+        assert_eq!(vm.derived_flag(&food, FLAG_IN_DUNGEON), Some(false));
+        assert_eq!(vm.derived_flag(&avatar, FLAG_OKAY_TO_TAKE), None);
     }
 }

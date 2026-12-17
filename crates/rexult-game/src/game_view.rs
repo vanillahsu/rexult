@@ -243,6 +243,7 @@ mod bash;
 mod bg_intro;
 mod blocked;
 mod cheats;
+mod cold;
 mod death;
 mod doors;
 mod effects;
@@ -1762,6 +1763,13 @@ impl GameView {
     fn avatar_prot(&self) -> i64 {
         let Ok(l) = &self.data else { return 0 };
         armor_of(&l.armor, self.worn_shapes().into_iter())
+    }
+
+    /// 聖者頭上是山（Exult `is_in_dungeon`）。
+    fn avatar_in_dungeon(&self) -> bool {
+        let Ok(l) = &self.data else { return false };
+        let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+        self.lift_cutoff != 255 && l.map.npcs.first().is_some_and(|a| l.map.in_dungeon(kind, &l.infos, (a.cur.0, a.cur.1, a.tz)))
     }
 
     /// 聖者周圍的亮度：隊伍身上點著的東西，加上附近地上的燈和火。
@@ -4034,6 +4042,8 @@ impl GameView {
             busy_npcs: self.scripts.iter().filter_map(|r| r.npc()).collect(),
             busy_at: self.scripts.iter().filter_map(|r| r.object_at()).collect(),
             barges: self.data.as_ref().map_or_else(|_| Vec::new(), |l| l.map.barges.clone()),
+            in_dungeon: self.avatar_in_dungeon(),
+            owned: self.data.as_ref().map_or_else(|_| Default::default(), |l| l.map.owned.clone()),
         };
         self.sync_monsters(cx);
         let Ok(l) = &self.data else { return };

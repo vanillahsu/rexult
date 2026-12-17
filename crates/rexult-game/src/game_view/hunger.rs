@@ -84,26 +84,34 @@ impl GameView {
         self.hunger.ticks = self.hunger.ticks.wrapping_add(1);
         let t = self.hunger.ticks;
         if t.is_multiple_of(HOUR_TICKS) {
-            self.pass_hour();
+            self.pass_hour(cx);
         }
         if t.is_multiple_of(PANG_TICKS) {
             self.pangs(cx);
+            // 和喊餓一樣是一個遊戲分鐘一次。
+            self.cold_tick(cx);
         }
     }
 
     /// 過了一小時：回血、回法力，隊伍消耗食物。
-    fn pass_hour(&mut self) {
+    fn pass_hour(&mut self, cx: &mut Context<Self>) {
         let si = self.is_si;
         let count = self.data.as_ref().map_or(0, |l| l.map.npcs.len());
         for i in 0..count {
             let mut rolls = [(); 2].map(|_| self.rand(1 << 16)).into_iter();
             let mut roll = |n: u32| rolls.next().unwrap_or(0) % n.max(1);
             let eaten = i64::from(self.rand(4));
+            let Some((num, shape)) = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(i)).map(|n| (n.num, n.shape)) else { continue };
+            let cold = self.freezing(num, shape, cx);
             let Ok(l) = &mut self.data else { return };
             let Some(n) = l.map.npcs.get_mut(i).filter(|n| !n.unused && n.shape != 0) else { continue };
             let party = in_party(i, n);
-            mend(n, party, si, &mut roll);
-            if i == 0 {
+            // 凍著的隊員不回血也不回法力（Exult `mend_wounds`）。
+            let cold = party && cold;
+            if !cold {
+                mend(n, party, si, &mut roll);
+            }
+            if i == 0 && !cold {
                 restore_mana(n, &mut roll);
             }
             if !party || !eats(si, n.shape) {
