@@ -65,6 +65,7 @@ impl GameView {
         let mut missiles = std::mem::take(&mut self.missiles);
         let mut dead = Vec::new();
         let mut wounds = Vec::new();
+        let mut immune = Vec::new();
         let rng = &mut self.rng;
         let mut roll = |n: u32| next(rng, n);
         let Ok(l) = &mut self.data else { return };
@@ -81,8 +82,20 @@ impl GameView {
                 _ if n.monster => n.props[6],
                 _ => combat::armor_of(&l.armor, combat::gear_shapes(n, &l.ready).into_iter()),
             };
-            let Some(lost) = trap::strike(n, points, armor, &mut roll) else { return false };
-            wounds.push((i, lost, l.damage_types.get(&m.weapon).copied().unwrap_or(0)));
+            let kind = l.damage_types.get(&m.weapon).copied().unwrap_or(0);
+            let warded = match i {
+                0 => combat::warded(&l.immunity, worn.iter().copied(), kind),
+                _ => combat::warded(&l.immunity, combat::gear_shapes(n, &l.ready).into_iter(), kind),
+            };
+            let lost = match trap::strike(n, points, armor, warded, &mut roll) {
+                trap::Impact::Dealt(lost) => lost,
+                trap::Impact::Warded => {
+                    immune.push(i);
+                    return false;
+                }
+                trap::Impact::Missed => return false,
+            };
+            wounds.push((i, lost, kind));
             if i == 0 && lost > 0 {
                 self.status = if n.props[3] <= 0 { "你昏倒了".into() } else { format!("你受到 {lost} 點傷害（剩 {}）", n.props[3]).into() };
             } else if i != 0 && lost > 0 && n.is_dying() {
@@ -91,6 +104,9 @@ impl GameView {
             false
         });
         self.missiles = missiles;
+        for i in immune {
+            self.blocked_now(i, false);
+        }
         // 埋葬之前先喊（死掉的人就叫不出聲了）。
         for (i, lost, kind) in wounds {
             if lost == 0 {

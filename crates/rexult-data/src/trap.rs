@@ -112,15 +112,28 @@ impl Missile {
     }
 }
 
-/// 打中了扣血，回傳傷害（0 是被護甲擋掉）；沒打中或不傷人的回傳 `None`。
-/// 陷阱的命中率很高（Exult 攻擊值 60）：只有 1/30 會失手。
-pub fn strike(npc: &mut Npc, points: i64, armor: i64, roll: &mut dyn FnMut(u32) -> u32) -> Option<i64> {
+/// 陷阱飛彈打到人的結果。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Impact {
+    /// 沒打中，或飛彈本來就不傷人。
+    Missed,
+    /// 防具對這種傷害免疫。
+    Warded,
+    /// 扣掉的生命；0 是被護甲擋掉。
+    Dealt(i64),
+}
+
+/// 打中了扣血。陷阱的命中率很高（Exult 攻擊值 60）：只有 1/30 會失手。
+pub fn strike(npc: &mut Npc, points: i64, armor: i64, warded: bool, roll: &mut dyn FnMut(u32) -> u32) -> Impact {
     if points <= 0 || roll(30) == 0 {
-        return None;
+        return Impact::Missed;
+    }
+    if warded {
+        return Impact::Warded;
     }
     let lost = usecode_damage(0, points, 0, armor, roll);
     npc.lose_health(lost);
-    Some(lost)
+    Impact::Dealt(lost)
 }
 
 #[cfg(test)]
@@ -206,5 +219,17 @@ mod tests {
             }
         });
         assert_eq!(end, Some(Flight::Spent));
+    }
+
+    #[test]
+    fn immune_armour_stops_a_trap_that_would_have_hit() {
+        let mut map = WorldMap::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &MonsterInfo::default());
+        let n = &mut map.npcs[0];
+        n.props[3] = 10;
+        let mut max = |m: u32| m - 1;
+        assert_eq!(strike(n, 4, 0, true, &mut max), Impact::Warded);
+        assert_eq!((strike(n, 4, 0, true, &mut |_| 0), n.props[3]), (Impact::Missed, 10));
+        assert_eq!((strike(n, 4, 0, false, &mut max), n.props[3]), (Impact::Dealt(4), 6));
     }
 }
