@@ -751,6 +751,15 @@ const KEG_SHAPE: u16 = 704;
 /// 世界物件（非 NPC）在 usecode 裡以 `Value::Ptr(OBJ_BASE + 索引)` 表示。
 const OBJ_BASE: i32 = 1 << 20;
 
+#[derive(Debug, Clone, Copy)]
+enum Sailor {
+    Npc(usize),
+    Thing(u16, u8),
+}
+
+/// Exult `Obj_flags::active_sailor`。
+const FLAG_SAILOR: i64 = 20;
+
 /// usecode 可以讀寫的世界物件（由遊戲端在執行前提供快照，執行後比對差異套回世界）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorldObj {
@@ -912,6 +921,8 @@ pub struct Vm {
     transient: std::collections::HashMap<usize, (Result<usize, usize>, usize)>,
     /// 從清單裡拿到世界上的東西 `(物件, 原主, 在清單裡的位置)`，遊戲端要把內容物跟著搬。
     lifted: Vec<(usize, Result<usize, usize>, usize)>,
+    /// 旗標 20 不是旗標，是記住掌舵的船帆或船夫（Exult `sailor`），跨次執行都在。
+    sailor: Option<Sailor>,
     last_created: Option<usize>,
     /// 最後建出的是怪物時，它的 NPC 編號（和 `last_created` 只會有一個有值）。
     last_monster: Option<usize>,
@@ -979,6 +990,7 @@ impl Vm {
             cont: Default::default(),
             transient: Default::default(),
             lifted: Default::default(),
+            sailor: None,
             last_created: None,
             last_monster: None,
             facts: None,
@@ -1476,6 +1488,28 @@ impl Vm {
             }
         };
         Some(Self::obj_ref(i))
+    }
+
+    fn sailor_of(&self, v: &Value) -> Option<Sailor> {
+        if let Some(n) = self.npc_of(v) {
+            return Some(Sailor::Npc(n));
+        }
+        let o = self.objs.get(self.obj_of(v)?)?;
+        Some(Sailor::Thing(o.shape, o.quality))
+    }
+
+    /// 物件會跟著船走、下次執行的編號也不同：用 shape 和 quality 找離聖者最近的那一個。
+    fn sailor_ref(&self) -> Value {
+        match self.sailor {
+            None => Value::Int(0),
+            Some(Sailor::Npc(n)) => Value::Ptr(n as i32),
+            Some(Sailor::Thing(shape, quality)) => {
+                let (x, y, _) = self.npcs.first().map_or((0, 0, 0), |a| a.pos);
+                let near = |o: &WorldObj| (o.pos.0 - x).abs().max((o.pos.1 - y).abs());
+                let found = self.objs.iter().enumerate().filter(|(_, o)| !o.removed && o.shape == shape && o.quality == quality).min_by_key(|(_, o)| near(o));
+                found.map_or(Value::Int(0), |(i, _)| Self::obj_ref(i))
+            }
+        }
     }
 
     /// 與行進、降落有關的旗標（Exult `Is_moving_barge_flag` 與 `okay_to_land`）。
@@ -2832,6 +2866,9 @@ impl Vm {
             "part_of_day" => Value::Int(self.hour / 3),
             "get_item_flag" => {
                 let f = p(1).int();
+                if f == FLAG_SAILOR {
+                    return self.sailor_ref();
+                }
                 if let Some(on) = self.barge_flag(&p(0), f) {
                     return Value::Int(on as i64);
                 }
@@ -2842,6 +2879,10 @@ impl Vm {
             }
             "set_item_flag" | "clear_item_flag" => {
                 let f = p(1).int();
+                if f == FLAG_SAILOR {
+                    self.sailor = (name == "set_item_flag").then(|| self.sailor_of(&p(0))).flatten();
+                    return Value::Undef;
+                }
                 self.drive(&p(0), f, name == "set_item_flag");
                 if let (Some(i), FLAG_TEMPORARY) = (self.obj_of(&p(0)), f) {
                     self.objs[i].temporary = name == "set_item_flag";
@@ -4191,6 +4232,22 @@ mod tests {
         vm.call_intrinsic(id("update_last_created"), 1);
         assert_eq!(vm.inv[0].2, 0);
         assert_eq!(vm.objs.iter().map(|o| o.quality).collect::<Vec<_>>(), vec![100, 100, 100], "一個都不能少");
+    }
+
+    #[test]
+    fn the_sailor_is_remembered_not_flagged() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::BlackGate, &uc);
+        vm.npcs.push(NpcInfo::default());
+        let id = |name| (0..512).find(|&i| GameKind::BlackGate.intrinsic_name(i) == Some(name)).unwrap_or(0);
+        let sails = WorldObj { shape: 251, frame: 5, quality: 14, pos: (10, 10, 5), removed: false, created: false, placed: false, temporary: false };
+        vm.objs.push(sails.clone());
+        vm.stack.push(Value::Int(20));
+        vm.stack.push(Vm::obj_ref(0));
+        vm.call_intrinsic(id("set_item_flag"), 2);
+        // 下一次執行：船帆排在別的位置。
+        vm.objs = vec![WorldObj { shape: 700, ..sails.clone() }, sails];
+        assert_eq!(vm.sailor_ref(), Vm::obj_ref(1));
     }
 
     #[test]

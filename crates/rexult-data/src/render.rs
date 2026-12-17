@@ -498,7 +498,7 @@ impl MapRenderer {
                     if let Some(f) = self.frame(o.shape, frame) {
                         let lft = 4 * o.tz as i32;
                         let mut at = (objs[i].xright * 8 + 7 - lft - f.xleft - ox, objs[i].ynear * 8 + 7 - lft - f.yabove - oy);
-                        if let Some((_, _, dx, dy)) = self.slide.get().filter(|s| o.kind == ObjKind::Npc && (s.0, s.1) == (o.tx, o.ty)) {
+                        if let Some((_, _, dx, dy)) = self.slide.get().filter(|s| o.kind == ObjKind::Npc && (s.0, s.1) == (o.tx, o.ty) || map.rides(&o)) {
                             at = (at.0 + dx, at.1 + dy);
                         }
                         let edge = (o.kind == ObjKind::Npc).then(|| self.outlined.borrow().iter().find(|e| (e.0, e.1) == (o.tx, o.ty)).map(|e| self.edges[e.2 as usize])).flatten();

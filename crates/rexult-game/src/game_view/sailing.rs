@@ -25,7 +25,10 @@ impl GameView {
         }
         self.path.clear();
         let Some(p) = self.right.hold() else { return true };
-        self.next_step = now + Duration::from_millis(self.speed_for(p));
+        // 每半拍走一格：一拍跳兩格畫面會一頓一頓的。Exult 每半拍走兩格，是這裡的兩倍快。
+        let pace = (self.speed_for(p) / 2).max(50);
+        self.next_step = now + Duration::from_millis(pace);
+        self.step_gap = pace;
         let (dx, dy) = self.mouse_offset(p);
         let dir = direction(dx, -dy);
         // 船頭只有四個方向：斜向取左右。
@@ -38,9 +41,7 @@ impl GameView {
             moved.push(m);
         }
         let from = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32));
-        // 一拍走兩格（Exult 同樣如此）。
-        for _ in 0..2 {
-            let Some(m) = l.map.step_barge(i, DIRS[dir % 8], col, &l.infos) else { break };
+        if let Some(m) = l.map.step_barge(i, DIRS[dir % 8], col, &l.infos) {
             col.move_objects(&m.from, &m.to, &l.infos);
             moved.push(m);
         }

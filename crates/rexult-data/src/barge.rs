@@ -127,6 +127,15 @@ impl WorldMap {
         out
     }
 
+    /// 行進中跟著船走的東西和人：平滑捲動時要和聖者一樣不動，否則船會在他腳下晃。
+    pub fn rides(&self, o: &FixedObject) -> bool {
+        let Some((i, cargo)) = &self.cargo else { return false };
+        if o.kind == ObjKind::Npc {
+            return self.barges.get(*i).is_some_and(|b| b.contains(o.tx as i32, o.ty as i32));
+        }
+        cargo.iter().any(|c| (c.tx, c.ty, c.tz, c.shape) == (o.tx, o.ty, o.tz, o.shape))
+    }
+
     /// 站在船上的 NPC（含聖者）。
     pub fn riders(&self, i: usize) -> Vec<usize> {
         let Some(b) = self.barges.get(i) else { return Vec::new() };
@@ -311,5 +320,18 @@ mod tests {
         let moved = FixedObject { tx: 2, ..cargo };
         assert!(map.objects[chunk_of(&moved)].iter().any(|o| (o.tx, o.ty, o.tz, o.shape) == (2, 100, 1, 500)));
         assert!(map.barges[0].contains(3071, 100) && map.barges[0].contains(1, 100) && !map.barges[0].contains(5, 100));
+    }
+
+    #[test]
+    fn cargo_and_riders_ride_only_while_sailing() {
+        let deck = FixedObject { kind: ObjKind::Loose, tx: 10, ty: 10, tz: 1, shape: 500, frame: 0, quality: 0, temporary: false };
+        let mut map = WorldMap { objects: vec![Vec::new(); CHUNKS_PER_SIDE * CHUNKS_PER_SIDE], ..WorldMap::default() };
+        map.barges.push(Barge { pos: (10, 10, 0), xtiles: 4, ytiles: 4, dir: 1, moving: true });
+        map.objects[chunk_of(&deck)].push(deck);
+        let rider = FixedObject { kind: ObjKind::Npc, tx: 9, ..deck };
+        assert!(!map.rides(&rider), "還沒開動");
+        assert!(map.step_barge(0, (1, 0), &Collision::empty(), &ShapeInfos::default()).is_some());
+        assert!(map.rides(&FixedObject { tx: 11, ..deck }) && map.rides(&rider));
+        assert!(!map.rides(&FixedObject { tx: 20, ..rider }));
     }
 }
