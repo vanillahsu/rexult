@@ -947,7 +947,7 @@ mod affliction_tests {
         assert_eq!((out.hurt, out.swings.len(), out.casters.len()), (0, 0, 0));
         assert!(map.npcs[m].immobile());
         map.npcs[m].monster = false;
-        assert!(!map.npcs[m].immobile(), "居民睡覺由日程管");
+        assert!(map.npcs[m].immobile(), "中了睡眠的居民也一樣");
     }
 
     /// 爆炸性的攻擊不直接扣血，交給爆炸處理。

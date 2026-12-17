@@ -12,8 +12,14 @@ const PROTECTION: u32 = 9;
 /// 到期就解除的旗標和持續的 tick 數（最短, 幅度）：隱形與防護 60～80 秒，其餘 60～120 秒（Exult）。
 const SPELLS: [(u32, u32, u32); 5] = [(INVISIBLE, 240, 80), (PROTECTION, 240, 80), (combat::MIGHT, 240, 240), (combat::CURSED, 240, 240), (combat::CHARMED, 240, 240)];
 
-/// 居民要跟著虛擬機同步的狀態（看得出外框、也影響行為的）。睡覺歸日程管，不在內。
-const RESIDENT: u64 = 1 << combat::CHARMED | 1 << combat::CURSED | 1 << PARALYZED | 1 << POISONED | 1 << PROTECTION;
+/// 居民要跟著虛擬機同步的狀態。日程上的睡覺不用旗標，不受影響。
+const RESIDENT: u64 = 1 << ASLEEP | 1 << combat::CHARMED | 1 << combat::CURSED | 1 << PARALYZED | 1 << POISONED | 1 << PROTECTION;
+
+/// 黑門裡睡著就不自動醒的人（Exult `Bg_dont_wake`：Horace 與 Penumbra）。
+fn never_wakes(si: bool, num: usize, schedule: u8) -> bool {
+    const SLEEP: u8 = 14;
+    !si && schedule == SLEEP && matches!(num, 141 | 150)
+}
 
 /// 居民身上要計時的狀態。資料裡本來就有的（`innate`）不會自己解除（Exult 載入時不替它們
 /// 啟動計時器）；解掉之後再中就照常計時。
@@ -72,7 +78,7 @@ impl GameView {
         let Ok(l) = &self.data else { return };
         let base = l.base_npcs;
         let talk = self.talk.read(cx);
-        let held = |num| [combat::CHARMED, combat::CURSED, PARALYZED, POISONED, PROTECTION].into_iter().filter(|&f| talk.npc_flag(num, f)).fold(0u64, |a, f| a | 1 << f);
+        let held = |num| [ASLEEP, combat::CHARMED, combat::CURSED, PARALYZED, POISONED, PROTECTION].into_iter().filter(|&f| talk.npc_flag(num, f)).fold(0u64, |a, f| a | 1 << f);
         let innate = self
             .ailments
             .innate
@@ -89,7 +95,15 @@ impl GameView {
                     return Some((i, n.num, None));
                 }
                 let now = held(n.num);
-                (i < base && (now | n.flags & RESIDENT) != 0).then(|| (i, n.num, Some(expiring(now, innate.entry(n.num).or_default()))))
+                // 剛好了、還躺著的也要走一趟才爬得起來。
+                let down = self.ailments.left.get(&n.num).is_some_and(|a| a.down);
+                (i < base && ((now | n.flags & RESIDENT) != 0 || down)).then(|| {
+                    let mut ticking = expiring(now, innate.entry(n.num).or_default());
+                    if never_wakes(self.is_si, n.num, n.schedule_type) {
+                        ticking &= !(1 << ASLEEP);
+                    }
+                    (i, n.num, Some(ticking))
+                })
             })
             .collect();
         // 離隊或移除的不留記錄（編號會被新孵出的怪物重用）。
@@ -133,7 +147,9 @@ impl GameView {
             let hidden_changed = was_hidden != (n.flags >> INVISIBLE & 1 != 0);
             // 中過招的怪物好了就站起來。
             let rise = !asleep && !paralyzed && self.ailments.left.get_mut(&num).is_some_and(|a| std::mem::take(&mut a.down));
-            if rise && i >= l.base_npcs {
+            // 在床上睡覺的不叫起來。
+            const SLEEP: u8 = 14;
+            if rise && (i >= l.base_npcs || resident.is_some() && n.schedule_type != SLEEP) {
                 let r = &l.renderer;
                 n.stand(&|s, f| r.has_frame(s, f));
                 l.map.sync_npc_objects();
@@ -157,6 +173,16 @@ impl GameView {
             }
             let a = self.ailments.left.entry(num).or_default();
             a.down |= asleep || paralyzed;
+            // 隊伍和怪物的躺姿由世界的腳步處理；居民在這裡倒下。
+            if resident.is_some() && (asleep || paralyzed) {
+                let (r, was) = (&l.renderer, n.frame);
+                n.lie_down(&|s, f| r.has_frame(s, f));
+                if n.frame != was {
+                    l.map.sync_npc_objects();
+                    self.dirty = true;
+                }
+            }
+            let Some(n) = l.map.npcs.get_mut(i) else { continue };
             let (mut woke, mut cured, mut died) = (false, false, false);
             let mut bitten = 0;
             if asleep {
@@ -295,10 +321,10 @@ impl GameView {
         cx.notify();
     }
 
-    /// 力場讓 NPC `i` 中毒或睡著；回傳有沒有生效（生效的力場會消失）。
+    /// 力場、沼澤或武器讓 NPC `i` 中毒、睡著或麻痺；回傳有沒有生效（生效的力場會消失）。
     pub(super) fn afflict(&mut self, i: usize, flag: u32, cx: &mut Context<Self>) -> bool {
         let Ok(l) = &self.data else { return false };
-        let Some(n) = l.map.npcs.get(i).filter(|n| !n.unused && timed(i, n, l.base_npcs)) else { return false };
+        let Some(n) = l.map.npcs.get(i).filter(|n| !n.unused) else { return false };
         // 有些怪物天生不怕（`MONSTERS.DAT`）。
         if l.monsters.get(&n.shape).is_some_and(|m| m.immune_flags >> flag & 1 != 0) {
             return false;

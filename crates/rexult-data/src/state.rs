@@ -205,9 +205,17 @@ impl Npc {
         self.knocked_out() || self.can_faint() && self.flags & (1 << 1 | 1 << 7) != 0
     }
 
-    /// 隊伍或怪物昏迷、睡著、麻痺：躺著不動。居民睡覺由日程管，不算。
+    /// 昏迷、睡著（物件旗標 1）或麻痺（旗標 7）：不能走動也不能打。居民照日程睡覺不用這兩個旗標。
     pub fn immobile(&self) -> bool {
-        self.knocked_out() || (self.follow || self.monster) && self.flags & (1 << 1 | 1 << 7) != 0
+        self.knocked_out() || self.flags & (1 << 1 | 1 << 7) != 0
+    }
+
+    /// 倒在地上（Exult `Actor::lay_down`）。
+    pub fn lie_down(&mut self, has_frame: &dyn Fn(u16, u8) -> bool) {
+        let lying = self.facing + SLEEP_FRAME;
+        if has_frame(self.shape, lying) {
+            self.frame = lying;
+        }
     }
 
     /// 傷重到會死：聖者與隊友要低於 −力量/3（Exult `is_dying`），其他人歸零就死。
@@ -1433,14 +1441,14 @@ impl WorldMap {
                 if n.immobile() {
                     n.path.clear();
                     n.path_goal = None;
-                    let lying = n.facing + SLEEP_FRAME;
-                    if has_frame(n.shape, lying) {
-                        n.frame = lying;
-                    }
+                    n.lie_down(has_frame);
                     continue;
                 } else if n.follow && n.frame & 15 == SLEEP_FRAME {
                     n.stand(has_frame);
                 }
+            } else if n.immobile() {
+                // 中招的居民停在原地，路徑留著，好了接著走；躺下和爬起來在 `status_tick`。
+                continue;
             }
             let arrived = n.path_goal.is_none_or(|g| g == n.cur);
             let from = n.cur;
