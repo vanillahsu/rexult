@@ -1941,8 +1941,13 @@ impl Vm {
     fn pop(&mut self) -> Value {
         self.stack.pop().unwrap_or(Value::Int(0))
     }
+    /// Exult `popi` 用 `need_int_value`：字串 atoi、陣列取第一個，物件參照是位址
+    /// （非零的大數）。劇情拿「找到的東西 < 8」之類的方式判斷有沒有找到。
     fn popi(&mut self) -> i64 {
-        self.pop().int()
+        match self.pop().elem0() {
+            Value::Ptr(n) => (1 << 24) + i64::from(n),
+            v => v.need_int(),
+        }
     }
     fn push(&mut self, v: Value) {
         self.stack.push(v);
@@ -4029,6 +4034,16 @@ mod tests {
     use super::*;
 
     /// 劇情裡稱呼聖者用的是 `get_npc_name(-356)`。
+    #[test]
+    fn object_refs_compare_as_large_numbers() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        for (v, want) in [(Value::Ptr(0), 1 << 24), (Value::Array(vec![Value::Ptr(3)]), (1 << 24) + 3), (Value::Str("12".into()), 12), (Value::Array(Vec::new()), 0)] {
+            vm.push(v);
+            assert_eq!(vm.popi(), want);
+        }
+    }
+
     #[test]
     fn avatar_name_reaches_usecode() {
         let uc = one_function(0x500, b"", 0, 0, &[0x32]);
