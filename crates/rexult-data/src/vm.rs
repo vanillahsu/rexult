@@ -910,6 +910,8 @@ pub struct Vm {
     pub cont: std::collections::HashMap<usize, Vec<ItemEntry>>,
     /// `get_cont_items` 產生的暫存物件：快照索引 → (擁有者, 在其清單中的位置)；擁有者 `Ok(npc)` 或 `Err(物件索引)`。
     transient: std::collections::HashMap<usize, (Result<usize, usize>, usize)>,
+    /// 從清單裡拿到世界上的東西 `(物件, 原主, 在清單裡的位置)`，遊戲端要把內容物跟著搬。
+    lifted: Vec<(usize, Result<usize, usize>, usize)>,
     last_created: Option<usize>,
     /// 最後建出的是怪物時，它的 NPC 編號（和 `last_created` 只會有一個有值）。
     last_monster: Option<usize>,
@@ -976,6 +978,7 @@ impl Vm {
             weather: 0,
             cont: Default::default(),
             transient: Default::default(),
+            lifted: Default::default(),
             last_created: None,
             last_monster: None,
             facts: None,
@@ -1235,6 +1238,35 @@ impl Vm {
     fn entry_of(&mut self, obj: usize) -> Option<&mut ItemEntry> {
         let (owner, at) = self.transient.get(&obj).copied()?;
         self.list_mut_of(owner)?.get_mut(at)
+    }
+
+    /// `update_last_created` 動到的是清單裡的東西：從原主身上拿走，改當成這次建出的物件（Exult `remove_this`）。
+    /// 回傳數量類的總數（清單裡可能併成超過一百個的一疊）。
+    fn lift_out(&mut self, obj: usize) -> Option<i64> {
+        let (owner, at) = self.transient.remove(&obj)?;
+        let it = self.list_mut_of(owner).and_then(|l| l.get_mut(at))?;
+        let (shape, count) = (it.0, std::mem::take(&mut it.2));
+        let stacks = self.facts.as_ref().is_some_and(|f| f.infos.get(shape).class == 3);
+        if let Some(o) = self.objs.get_mut(obj) {
+            o.created = true;
+        }
+        self.lifted.push((obj, owner, at));
+        stacks.then_some(count.into())
+    }
+
+    /// 放到地上的數量類：一堆最多一百個（Exult 的上限，數量記在 quality 低 7 位元），多的再分幾堆。
+    fn pile_up(&mut self, obj: usize, mut count: i64) {
+        let Some(o) = self.objs.get_mut(obj) else { return };
+        o.quality = count.min(100) as u8;
+        let first = o.clone();
+        while count > 100 {
+            count -= 100;
+            self.objs.push(WorldObj { quality: count.min(100) as u8, ..first.clone() });
+        }
+    }
+
+    pub fn take_lifted(&mut self) -> Vec<(usize, Result<usize, usize>, usize)> {
+        std::mem::take(&mut self.lifted)
     }
 
     /// 清單裡符合條件的物品，各建一個暫存物件。
@@ -1704,6 +1736,7 @@ impl Vm {
     /// 結束一次執行：清掉暫存物件記錄。數量 0 的項目保留原位，由呼叫端套回時拿掉。
     pub fn finish_items(&mut self) {
         self.transient.clear();
+        self.lifted.clear();
     }
 
     /// 隊伍成員的 NPC 編號（不含主角）。
@@ -3383,7 +3416,8 @@ impl Vm {
             "set_last_created" => {
                 self.last_created = self.obj_of(&p(0));
                 self.last_monster = None;
-                Value::Int(1)
+                // 劇情可能拿回傳值再呼叫 `remove_item`（清物品法術放不下時）。
+                self.last_created.map_or(Value::Int(1), Self::obj_ref)
             }
             "update_last_created" if self.last_monster.is_some() => match (self.last_monster, self.pos_of(&p(0))) {
                 (Some(n), Some(to)) => {
@@ -3396,12 +3430,17 @@ impl Vm {
             // 用掉就忘掉（Exult 從堆疊取出）：之後的 -358 不能刪到上一次放好的東西。
             "update_last_created" => match (self.last_created.take(), self.pos_of(&p(0))) {
                 (Some(i), Some(pos)) => {
+                    let count = self.lift_out(i);
                     self.objs[i].pos = pos;
                     self.objs[i].placed = true;
+                    if let Some(count) = count {
+                        self.pile_up(i, count);
+                    }
                     Value::Int(1)
                 }
                 // 給的不是位置（劇情用 -358）：`set_last_created` 拿起來的那件就這樣消失（Exult）。
                 (Some(i), None) => {
+                    self.lift_out(i);
                     self.objs[i].removed = true;
                     Value::Int(1)
                 }
@@ -4106,6 +4145,52 @@ mod tests {
         vm.stack.push(Value::Int(-358));
         vm.call_intrinsic(id("update_last_created"), 1);
         assert!(!vm.objs[0].removed);
+    }
+
+    #[test]
+    fn a_spell_can_knock_things_out_of_someones_hands() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        add_items(&mut vm.inv, 1, 700, 0, 0);
+        let held = vm.items_of(Ok(0), 700, -359, -359);
+        let id = |name| (0..512).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some(name)).unwrap_or(0);
+        vm.stack.push(held[0].clone());
+        vm.call_intrinsic(id("set_last_created"), 1);
+        vm.stack.push(Value::Array(vec![Value::Int(41), Value::Int(50), Value::Int(1)]));
+        vm.call_intrinsic(id("update_last_created"), 1);
+        assert_eq!(vm.inv[0].2, 0, "身上沒有了");
+        let o = &vm.objs[0];
+        assert!(o.created && o.placed && !o.removed && o.pos == (41, 50, 1));
+        assert_eq!(vm.take_lifted(), vec![(0, Ok(0), 0)]);
+    }
+
+    #[test]
+    fn a_big_pile_comes_out_a_hundred_at_a_time() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        let mut infos = ShapeInfos::default();
+        infos.0.resize_with(1024, Default::default);
+        infos.0[644].class = 3;
+        vm.facts = Some(WorldFacts {
+            col: Arc::new(Collision::empty()),
+            infos: Arc::new(infos),
+            weapons: Arc::default(),
+            armor: Arc::default(),
+            immunity: Arc::default(),
+            weights: Arc::default(),
+            monsters: Arc::default(),
+        });
+        add_items(&mut vm.inv, 300, 644, 0, 0);
+        let held = vm.items_of(Ok(0), 644, -359, -359);
+        let id = |name| (0..512).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some(name)).unwrap_or(0);
+        vm.stack.push(held[0].clone());
+        vm.call_intrinsic(id("set_last_created"), 1);
+        vm.stack.push(Value::Array(vec![Value::Int(41), Value::Int(50), Value::Int(1)]));
+        vm.call_intrinsic(id("update_last_created"), 1);
+        assert_eq!(vm.inv[0].2, 0);
+        assert_eq!(vm.objs.iter().map(|o| o.quality).collect::<Vec<_>>(), vec![100, 100, 100], "一個都不能少");
     }
 
     #[test]

@@ -3813,7 +3813,8 @@ impl GameView {
         let (inv, inv_paths) = flatten(&self.inventory);
         let mut npcs = Vec::new();
         let mut npc_lists = Vec::new();
-        for (n, npc) in l.map.npcs.iter().enumerate().take(l.base_npcs).skip(1) {
+        // 怪物也算：有的法術清的是牠們身上的東西。剛召喚出來、`equip_spawned` 還沒收的不能蓋掉。
+        for (n, npc) in l.map.npcs.iter().enumerate().skip(1).filter(|(n, _)| !self.conjured.contains(n)) {
             let (list, paths) = flatten(&npc.items);
             npcs.push((n, paths));
             npc_lists.push((n, list));
@@ -3843,6 +3844,8 @@ impl GameView {
             weights: l.shared_weights.clone(),
             monsters: Arc::new(l.monsters.clone()),
         });
+        // 先登記怪物，下面的清單才放得進去。
+        self.sync_monsters(cx);
         self.talk.update(cx, |t, _| {
             if let Some(facts) = facts {
                 t.set_facts(facts);
@@ -3865,6 +3868,7 @@ impl GameView {
         let shapes: Vec<(u32, u16)> = self.open.iter().filter(|o| !o.r.path.is_empty()).filter_map(|o| self.container_shape(&o.r).map(|s| (o.id, s))).collect();
         let inv = self.talk.read(cx).inventory();
         let book = self.talk.read(cx).book();
+        let lifted = self.talk.update(cx, |t, _| t.take_lifted());
         let (conts, npc_items) = self.talk.update(cx, |t, _| t.take_items());
         let Ok(l) = &mut self.data else { return pool };
         // 世界裡被拿掉的東西身上的法術與 quality 先收下。
@@ -3911,6 +3915,29 @@ impl GameView {
             let Some(key) = key else { continue };
             homes.push(Home::Cont(key));
             lists.push(Synced { items: l.map.contents.remove(&key).unwrap_or_default(), flat, paths: cont_paths.remove(&k).unwrap_or_default() });
+        }
+        // 拿到地上的袋子和法術書，內容跟著走（要趁原清單還沒改）。
+        for (k, owner, at) in lifted {
+            let Some(o) = objs.get(k).filter(|o| o.placed && !o.removed) else { continue };
+            let key = |k: usize| {
+                let &(ci, j, _) = self.session.as_ref()?.map.get(k)?;
+                l.map.objects.get(ci)?.get(j).map(|o| (o.tx, o.ty, o.tz, o.shape))
+            };
+            let from = homes.iter().position(|h| match (h, owner) {
+                (Home::Inv, Ok(0)) => true,
+                (Home::Npc(a), Ok(b)) => *a == b,
+                (Home::Cont(a), Err(b)) => key(b) == Some(*a),
+                _ => false,
+            });
+            let Some(item) = from.and_then(|h| lists.get(h)).and_then(|s| items::node(&s.items, s.paths.get(at)?)) else { continue };
+            let (x, y) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16);
+            let to = (x, y, o.pos.2.clamp(0, 255) as u8, o.shape);
+            if !item.children.is_empty() {
+                l.map.contents.insert(to, item.children.clone());
+            }
+            if let Some(circles) = item.circles {
+                l.map.books.insert(to, circles);
+            }
         }
         apply_lists(&mut lists, &mut pool);
         // 能疊的是數量類（3）；鑰匙的那個欄位是編號，不能拆。

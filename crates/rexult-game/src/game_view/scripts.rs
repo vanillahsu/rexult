@@ -493,20 +493,30 @@ impl GameView {
         };
         let Ok(l) = &mut self.data else { return };
         let points = l.weapons.get(&weapon).copied().unwrap_or(1) as i64;
-        let lost = rexult_data::combat::usecode_damage(strength, points, 0, 0, &mut |n| {
+        let mut roll = |n: u32| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             (seed >> 16) % n.max(1)
-        });
+        };
+        // 不傷人的武器只帶能力（定身、催眠…），能不能生效看施法者的智力。
+        let powers = l.powers.get(&weapon).copied().unwrap_or(0);
+        let harmless = powers & rexult_data::monsters::power::NO_DAMAGE != 0;
+        let lost = if harmless { 0 } else { rexult_data::combat::usecode_damage(strength, points, 0, 0, &mut roll) };
+        let wits = l.map.npcs.get(attacker).map_or(0, |n| n.props[2]);
         let Some(victim) = l.map.npcs.get_mut(t) else { return };
+        let flags = if lost > 0 || harmless { rexult_data::combat::on_hit(powers, wits, victim, &mut roll) } else { Vec::new() };
         victim.lose_health(lost);
         let dying = t != 0 && victim.is_dying();
-        if lost == 0 {
+        if lost == 0 && !harmless {
             self.blocked(t, arrival.unwrap_or(1), true);
         }
         self.wounded(t, lost, 0);
         self.weapon_hit(t, Some(attacker), weapon, cx);
         if dying {
             self.bury(t, cx);
+        } else {
+            for flag in flags {
+                self.hit_affliction(t, flag, cx);
+            }
         }
     }
 

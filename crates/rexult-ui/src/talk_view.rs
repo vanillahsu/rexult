@@ -768,6 +768,11 @@ impl TalkView {
         }
     }
 
+    /// 取回從清單拿到世界上的東西。
+    pub fn take_lifted(&mut self) -> Vec<(usize, Result<usize, usize>, usize)> {
+        self.vm.as_mut().map_or_else(|_| Vec::new(), |vm| vm.take_lifted())
+    }
+
     /// 取回 usecode 改過的世界物件。
     pub fn take_world(&mut self) -> Vec<WorldObj> {
         match &mut self.vm {
