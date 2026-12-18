@@ -1188,12 +1188,22 @@ fn face_limit(area: f32, rows: usize) -> f32 {
     ((area - PADDING - GAP * (rows - 1.0)) / rows - BORDER).max(SMALLEST)
 }
 
-/// 頭像框；太高就等比例縮小。
-fn portrait(im: Arc<RenderImage>, limit: f32, edge: Rgba) -> Div {
+/// 頭像；太高就等比例縮小。原版的頭像不加框，直接疊在遊戲畫面上。
+fn portrait(im: Arc<RenderImage>, limit: f32) -> Div {
     let size = im.size(0);
     let (w, h) = (i32::from(size.width) as f32, i32::from(size.height).max(1) as f32);
     let shown = h.min(limit);
-    div().flex_none().border_2().border_color(edge).child(img(im).w(px(w * shown / h)).h(px(shown)))
+    div().flex_none().child(img(im).w(px(w * shown / h)).h(px(shown)))
+}
+
+/// 直接疊在畫面上的字（原版對話沒有底）：四周描一圈黑邊，什麼背景上都看得清楚。
+fn outlined(text: impl Into<SharedString>, color: Rgba) -> Div {
+    let text: SharedString = text.into();
+    let mut d = div().relative();
+    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        d = d.child(div().absolute().top(px(dy)).left(px(dx)).w_full().text_color(rgb(0x000000)).child(text.clone()));
+    }
+    d.child(div().text_color(color).child(text))
 }
 
 impl TalkView {
@@ -1207,10 +1217,9 @@ impl TalkView {
         if self.sign.is_some() || self.reading.is_some() || self.picture.is_some() {
             return div().into_any_element();
         }
-        let parchment = rgb(0xe8dab0);
-        let ink = rgb(0x2b1a0a);
-        let keyword = rgb(0x1b3fa6);
-        let edge = rgb(0x6b4a1c);
+        // 原版對話沒有底也沒有框：白字疊在畫面上，選項用淡金色。
+        let ink = rgb(0xffffff);
+        let keyword = rgb(0xffe27a);
         let state = self.state.clone();
         let advance_on_click = matches!(state, State::Click);
         // 一個頭像一列（出現順序由上而下），各自保留最後說的話；沒有頭像時（告示、書…）只有一個框。
@@ -1253,17 +1262,10 @@ impl TalkView {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .px_3()
-                .py_2()
-                .bg(parchment)
-                .text_color(ink)
-                .border_2()
-                .border_color(edge)
-                .rounded_md()
                 // 不是正在說話的那一位稍微淡一點。
                 .when(!speaking, |d| d.opacity(0.75))
-                .when_some(name, |d, n| d.child(div().text_sm().font_weight(FontWeight::BOLD).child(n)))
-                .children(lines.into_iter().map(|(note, t)| if note { div().text_sm().child(format!("（{t}）")) } else { div().child(t) }))
+                .when_some(name, |d, n| d.child(outlined(n, keyword).text_sm().font_weight(FontWeight::BOLD)))
+                .children(lines.into_iter().map(|(note, t)| if note { outlined(format!("（{t}）"), ink).text_sm() } else { outlined(t, ink) }))
                 .when(advance_on_click, |d| {
                     d.cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
                         t.advance();
@@ -1281,33 +1283,31 @@ impl TalkView {
                         .w_full()
                         .h(px(shown))
                         .child(div().absolute().inset_0().flex().justify_center().child(img(im).w(px(w * shown / h)).h(px(shown))))
-                        .child(div().absolute().bottom_0().left(relative(0.2)).w(relative(0.6)).child(panel.bg(gpui::transparent_black()).border_0().text_color(rgb(0xc01818))))
+                        .child(div().absolute().bottom_0().left(relative(0.2)).w(relative(0.6)).child(div().text_color(rgb(0xff4040)).child(panel)))
                 }
-                Some(im) => h_flex().flex_none().gap_2().items_start().child(portrait(im, limit, edge)).child(panel),
+                Some(im) => h_flex().flex_none().gap_2().items_start().child(portrait(im, limit)).child(panel),
                 None => h_flex().flex_none().gap_2().items_start().child(panel),
             };
             rows.push(row);
         }
-        let top = v_flex().id("talk-faces").flex_1().min_h_0().overflow_y_scroll().gap_2().p_2().children(rows);
         let choices: gpui::AnyElement = match state {
             State::Idle => div().into_any_element(),
             State::Click => div()
                 .id("continue")
                 .cursor_pointer()
-                .text_color(keyword)
                 .font_weight(FontWeight::BOLD)
-                .child("▶ 繼續（點一下）")
+                .child(outlined("▶ 繼續（點一下）", keyword))
                 .on_click(cx.listener(|t, _, _, cx| {
                     t.advance();
                     cx.notify();
                 }))
                 .into_any_element(),
             // 遊戲畫面另外畫原版的拉桿（見 `GameView`）。
-            State::Number(..) => div().child("拉動拉桿選數字，按打勾或 Enter 確定").into_any_element(),
+            State::Number(..) => outlined("拉動拉桿選數字，按打勾或 Enter 確定", ink).into_any_element(),
             State::Target => h_flex()
                 .gap_2()
-                .child(div().child("請在畫面上點選目標…"))
-                .child(div().id("cancel-target").cursor_pointer().text_color(keyword).child("［取消］").on_click(cx.listener(|t, _, _, cx| {
+                .child(outlined("請在畫面上點選目標…", ink))
+                .child(div().id("cancel-target").cursor_pointer().child(outlined("［取消］", keyword)).on_click(cx.listener(|t, _, _, cx| {
                     t.provide_target(None, None);
                     cx.notify();
                 })))
@@ -1317,25 +1317,26 @@ impl TalkView {
                 .gap_y_1()
                 .flex_wrap()
                 .children(answers.into_iter().enumerate().map(|(i, a)| {
-                    div().id(("ans", i)).cursor_pointer().text_color(keyword).font_weight(FontWeight::BOLD).hover(|d| d.underline()).child(if i < 9 { format!("{}.{a}", i + 1) } else { a }).on_click(
-                        cx.listener(move |t, _, _, cx| {
-                            t.choose(i);
-                            cx.notify();
-                        }),
-                    )
+                    div().id(("ans", i)).cursor_pointer().font_weight(FontWeight::BOLD).hover(|d| d.underline()).child(outlined(format!("○ {a}"), keyword)).on_click(cx.listener(move |t, _, _, cx| {
+                        t.choose(i);
+                        cx.notify();
+                    }))
                 }))
                 .into_any_element(),
             State::Finished(_) => {
-                div().id("leave").cursor_pointer().text_color(keyword).font_weight(FontWeight::BOLD).child("▶ 離開對話").on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk))).into_any_element()
+                div().id("leave").cursor_pointer().font_weight(FontWeight::BOLD).child(outlined("▶ 離開對話", keyword)).on_click(cx.listener(|_, _, _, cx| cx.emit(CloseTalk))).into_any_element()
             }
         };
-        let bottom = h_flex()
-            .flex_none()
-            .gap_2()
-            .items_end()
-            .p_2()
-            .when_some(self.avatar_face.clone(), |d, im| d.child(portrait(im, limit, edge)))
-            .child(v_flex().flex_1().min_w_0().px_3().py_2().bg(parchment).text_color(ink).border_2().border_color(edge).rounded_md().child(choices));
+        // 主角的臉與選項：蛇島貼在左下；黑門接在最後一張 NPC 臉的下面（沒有 NPC 臉時才在下方）。
+        let avatar = h_flex().flex_none().gap_2().items_end().when_some(self.avatar_face.clone(), |d, im| d.child(portrait(im, limit))).child(v_flex().flex_1().min_w_0().child(choices));
+        let below_npcs = self.game.kind == GameKind::BlackGate && !rows.is_empty();
+        let mut top = v_flex().id("talk-faces").flex_1().min_h_0().overflow_y_scroll().gap_2().pt(px(2.0)).px(px(16.0)).children(rows);
+        let mut bottom = h_flex().flex_none().px(px(16.0)).pb(px(4.0));
+        if below_npcs {
+            top = top.child(avatar);
+        } else {
+            bottom = bottom.child(avatar.w_full());
+        }
         v_flex().size_full().child(top).child(bottom).into_any_element()
     }
 }
