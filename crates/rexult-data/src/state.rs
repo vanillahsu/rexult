@@ -1893,7 +1893,13 @@ impl WorldMap {
     /// （Exult `Schedule::seek_foes`）。對手倒下後放掉。
     fn seek_foes(&mut self, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>) {
         const SIGHT: i32 = 20;
-        const GOOD: u8 = 1;
+        // Exult 的 `Combat_schedule::is_enemy`：善良對邪惡／混亂、邪惡對善良／混亂、混亂對善良／邪惡，中立誰都不打。
+        let enemies = |a: u8, b: u8| match a {
+            1 => b == 2 || b == 3,
+            2 => b == 1 || b == 3,
+            3 => b == 1 || b == 2,
+            _ => false,
+        };
         let standing = |n: &Npc| !n.unused && n.shape != 0 && !n.scripted && !n.knocked_out();
         let mut found = Vec::new();
         for (i, n) in self.npcs.iter().enumerate() {
@@ -1904,7 +1910,7 @@ impl WorldMap {
             if beaten {
                 found.push((i, None));
             }
-            if n.opponent.is_some() || n.alignment != GOOD || !standing(n) {
+            if n.opponent.is_some() || !standing(n) {
                 continue;
             }
             let at = |p: (u16, u16)| (i32::from(p.0), i32::from(p.1));
@@ -1912,7 +1918,7 @@ impl WorldMap {
                 .npcs
                 .iter()
                 .enumerate()
-                .filter(|(j, t)| *j != i && !t.follow && t.alignment >= 2 && standing(t) && t.flags & (1 | 1 << crate::combat::ASLEEP) == 0 && t.tz / 5 == n.tz / 5)
+                .filter(|(j, t)| *j != i && enemies(n.alignment, t.alignment) && standing(t) && t.flags & (1 | 1 << crate::combat::ASLEEP) == 0 && t.tz / 5 == n.tz / 5)
                 .map(|(j, t)| (crate::map::dist(t.cur, n.cur), j, t.cur))
                 .filter(|&(d, _, to)| d <= SIGHT && col.clear_line(at(n.cur), at(to), i32::from(n.tz), &|x, y| closed.contains(&(x as u16, y as u16))))
                 .min_by_key(|&(d, j, _)| (d, j));
@@ -2651,7 +2657,7 @@ mod walk_frame_tests {
     }
 
     #[test]
-    fn good_patrollers_on_seek_paths_engage_enemies() {
+    fn patrollers_on_seek_paths_engage_enemies() {
         let mut map = WorldMap { objects: vec![Vec::new(); CHUNKS_PER_SIDE * CHUNKS_PER_SIDE], ..Default::default() };
         let (mut guard, mut foe) = (walker(1), walker(2));
         (guard.monster, guard.alignment, guard.action, guard.cur) = (false, 1, Some(29), (10, 10));
@@ -2663,6 +2669,12 @@ mod walk_frame_tests {
         let col = crate::walk::Collision::empty();
         map.seek_foes(&col, &Default::default());
         assert_eq!(map.npcs.first().and_then(|n| n.opponent), Some(1));
+        // 邪惡的巡邏者也一樣會找善良的對象；中立的誰都不打。
+        for (mine, theirs, hit) in [(2, 1, true), (3, 1, true), (0, 1, false), (1, 1, false)] {
+            (map.npcs[0].alignment, map.npcs[0].opponent, map.npcs[1].alignment) = (mine, None, theirs);
+            map.seek_foes(&col, &Default::default());
+            assert_eq!(map.npcs[0].opponent.is_some(), hit, "{mine} vs {theirs}");
+        }
     }
 
     #[test]
