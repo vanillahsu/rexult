@@ -1281,7 +1281,7 @@ impl TalkView {
                         .w_full()
                         .h(px(shown))
                         .child(div().absolute().inset_0().flex().justify_center().child(img(im).w(px(w * shown / h)).h(px(shown))))
-                        .child(div().absolute().bottom_0().left(relative(0.2)).w(relative(0.6)).child(panel.text_color(rgb(0x9c1010))))
+                        .child(div().absolute().bottom_0().left(relative(0.2)).w(relative(0.6)).child(panel.bg(gpui::transparent_black()).border_0().text_color(rgb(0xc01818))))
                 }
                 Some(im) => h_flex().flex_none().gap_2().items_start().child(portrait(im, limit, edge)).child(panel),
                 None => h_flex().flex_none().gap_2().items_start().child(panel),
