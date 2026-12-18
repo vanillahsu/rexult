@@ -98,6 +98,15 @@ mod tests {
         assert!(!strike(6, &mut chest, 3, 2, &mut max));
         assert_eq!(hit_points(6, &chest), 1);
         assert!(strike(6, &mut chest, 0, 1, &mut max));
+        // 騎士試煉入口的箱子 quality 241 是耐久不是鎖：要打很多下才破，每下都累積。
+        let mut tough = object(522, 1, 241);
+        assert_eq!(hit_points(6, &tough), 241);
+        let mut blows = 0;
+        while !strike(6, &mut tough, 30, 10, &mut max) {
+            blows += 1;
+            assert!(blows < 100, "最後總會打破");
+        }
+        assert!(blows > 5, "不是一兩下就破");
         // 要鑰匙的門（quality 是鑰匙編號）和魔法鎖的打不壞。
         assert_eq!(hit_points(2, &object(376, 2, 7)), 0);
         assert_eq!(hit_points(2, &object(376, 3, 0)), 0);
