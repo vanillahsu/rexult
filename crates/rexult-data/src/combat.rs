@@ -401,9 +401,16 @@ pub fn in_goblin_village(pos: (u16, u16)) -> bool {
     (576..832).contains(&pos.0) && (1200..1536).contains(&pos.1)
 }
 
-/// Exult `get_effective_alignment`：哥布林在自己的村子裡一律當邪惡（隊友不算）。睡著或等著的不會出手。
+/// 聖者在地城裡（Exult `is_in_dungeon`）：哥布林村的規則不適用。由遊戲在每輪戰鬥前更新。
+static IN_DUNGEON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_dungeon(dungeon: bool) {
+    IN_DUNGEON.store(dungeon, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Exult `get_effective_alignment`：哥布林在自己的村子裡一律當邪惡（隊友與地城裡不算）。睡著或等著的不會出手。
 pub fn effective_alignment(n: &Npc) -> u8 {
-    if !n.follow && GOBLINS.contains(&n.shape) && in_goblin_village(n.cur) && !matches!(n.action, Some(14 | 15)) {
+    if !n.follow && !IN_DUNGEON.load(std::sync::atomic::Ordering::Relaxed) && GOBLINS.contains(&n.shape) && in_goblin_village(n.cur) && !matches!(n.action, Some(14 | 15)) {
         2
     } else {
         n.alignment
@@ -913,6 +920,11 @@ mod tests {
         n.cur = (600, 1300);
         n.shape = 500;
         assert!(!hostile(n), "不是哥布林");
+        n.shape = 354;
+        assert!(hostile(n));
+        set_dungeon(true);
+        assert!(!hostile(n), "聖者在地城裡就不算");
+        set_dungeon(false);
     }
 
     #[test]

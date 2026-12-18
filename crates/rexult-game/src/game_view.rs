@@ -2234,6 +2234,7 @@ impl GameView {
 
     /// 敵我雙方的戰鬥。每個世界 tick 呼叫一次。
     fn foes_tick(&mut self, cx: &mut Context<Self>) {
+        combat::set_dungeon(self.avatar_in_dungeon());
         let worn = self.worn_shapes();
         let rng = &mut self.rng;
         let Ok(l) = &mut self.data else { return };
