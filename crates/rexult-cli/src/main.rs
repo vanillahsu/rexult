@@ -401,7 +401,7 @@ fn run() -> R<()> {
                 for e in vm.drain_events() {
                     match e {
                         Event::Say(t) => text = t,
-                        Event::Face { shape, frame } => face = Some((shape, frame)),
+                        Event::Face { shape, frame, .. } => face = Some((shape, frame)),
                         _ => {}
                     }
                 }
@@ -453,7 +453,7 @@ fn run() -> R<()> {
                     match e {
                         Event::Say(t) => println!("{name}：{}", t.replace('@', "\"").replace('*', "")),
                         Event::AvatarSays(t) => println!("  你：{t}"),
-                        Event::Face { shape, frame } => println!("[頭像 {shape}:{frame}]"),
+                        Event::Face { shape, frame, .. } => println!("[頭像 {shape}:{frame}]"),
                         Event::RemoveFace { shape } => println!("[移除頭像 {shape}]"),
                         Event::Bark { npc, text } => println!("[#{npc} 說：{text}]"),
                         Event::Message(m) => println!("[訊息：{m}]"),
@@ -496,6 +496,8 @@ fn run() -> R<()> {
                         | Event::CloseGumps
                         | Event::ResetFace
                         | Event::FaceSlot { .. }
+                        | Event::RemoveFaceSlot { .. }
+                        | Event::FaceFrame { .. }
                         | Event::ClearSay { .. }
                         | Event::Picture(_)
                         | Event::Light { .. }

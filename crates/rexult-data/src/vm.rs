@@ -516,12 +516,23 @@ pub enum Event {
     /// 玩家選擇後，主角說出的話。
     AvatarSays(String),
     /// 顯示 NPC 頭像（FACES.VGA 的 shape、frame）。
+    /// `slot`：0、1 是 `show_npc_face0/1` 指定的位置，-1 是排到下一格（`show_npc_face`）。
     Face {
         shape: i64,
         frame: i64,
+        slot: i64,
     },
     RemoveFace {
         shape: i64,
+    },
+    /// `remove_npc_face0/1`：拿掉某一格的頭像（不帶參數）。
+    RemoveFaceSlot {
+        slot: usize,
+    },
+    /// `change_npc_face0/1`：換某一格頭像的影格。
+    FaceFrame {
+        slot: usize,
+        frame: i64,
     },
     /// 頭上冒出的短句（`item_say`）。
     Bark {
@@ -3014,6 +3025,11 @@ impl Vm {
                 Value::Int(lo + self.rand(hi - lo + 1))
             }
             "show_npc_face" | "show_npc_face0" | "show_npc_face1" => {
+                let slot = match name {
+                    "show_npc_face0" => 0,
+                    "show_npc_face1" => 1,
+                    _ => -1,
+                };
                 let arg = p(0);
                 let shape = match arg.elem0() {
                     Value::Int(v) => {
@@ -3032,11 +3048,19 @@ impl Vm {
                             self.npcs[n].flags |= 1 << FLAG_MET;
                         }
                     }
-                    self.events.push(Event::Face { shape, frame: p(1).int() });
+                    self.events.push(Event::Face { shape, frame: p(1).int(), slot });
                 }
                 Value::Undef
             }
-            "remove_npc_face" | "remove_npc_face0" | "remove_npc_face1" => {
+            "remove_npc_face0" | "remove_npc_face1" => {
+                self.events.push(Event::RemoveFaceSlot { slot: usize::from(name == "remove_npc_face1") });
+                Value::Undef
+            }
+            "change_npc_face0" | "change_npc_face1" => {
+                self.events.push(Event::FaceFrame { slot: usize::from(name == "change_npc_face1"), frame: p(0).int() });
+                Value::Undef
+            }
+            "remove_npc_face" => {
                 let shape = match p(0).elem0() {
                     Value::Int(v) => v.abs(),
                     other => self.npc_of(&other).map_or(-1, |n| n as i64),

@@ -931,8 +931,8 @@ impl TalkView {
                     self.log.push(Line::Npc(text))
                 }
                 Event::AvatarSays(t) => self.log.push(Line::Avatar(pretty(&t))),
-                Event::Face { shape, frame } => {
-                    self.faces_on.show(shape, frame);
+                Event::Face { shape, frame, slot } => {
+                    self.faces_on.show(shape, frame, slot);
                     faces_changed = true;
                 }
                 Event::Sign { gump, lines, serpentine } => {
@@ -952,6 +952,14 @@ impl TalkView {
                     faces_changed = true;
                 }
                 Event::Picture(p) => self.picture = Some(p),
+                Event::RemoveFaceSlot { slot } => {
+                    self.faces_on.remove_slot(slot);
+                    faces_changed = true;
+                }
+                Event::FaceFrame { slot, frame } => {
+                    self.faces_on.set_frame(slot, frame);
+                    faces_changed = true;
+                }
                 Event::RemoveFace { shape } => {
                     self.faces_on.remove(shape);
                     faces_changed = true;
@@ -1047,7 +1055,12 @@ impl TalkView {
         }
         self.state = match stop {
             Stop::Click => State::Click,
-            Stop::Choice => State::Choice(answers),
+            Stop::Choice => {
+                if self.game.kind == GameKind::SerpentIsle {
+                    self.faces_on.make_room_for_avatar();
+                }
+                State::Choice(answers)
+            }
             Stop::Target => State::Target,
             Stop::Number(ask) => State::Number(ask, ask.default),
             Stop::Done(_) => State::Finished("對話結束".into()),
@@ -1521,6 +1534,8 @@ impl Render for TalkView {
 /// 畫面上的一個頭像與它目前的台詞（`(是否為旁白, 文字)`）。
 #[derive(Debug, Default)]
 struct FaceSlot {
+    /// 第幾格（原版同時最多兩張臉：0、1）。
+    slot: usize,
     shape: i64,
     frame: i64,
     lines: Vec<(bool, String)>,
@@ -1541,28 +1556,61 @@ impl Faces {
         self.fresh = false;
     }
 
-    /// `show_npc_face`：已在畫面上就換影格，否則排到最下面；兩者都讓他成為說話者。
-    fn show(&mut self, shape: i64, frame: i64) {
+    /// 同時最多兩張臉（Exult `face_info` 只有兩格）。
+    const MAX: usize = 2;
+
+    /// `show_npc_face`：已在畫面上就換影格；新的臉放進 `slot`（-1 = 下一格）。兩格都滿了先拿掉第二格；
+    /// 指定的格子本來有人就被換掉。兩者都讓他成為說話者。
+    fn show(&mut self, shape: i64, frame: i64, slot: i64) {
         match self.slots.iter_mut().find(|f| f.shape == shape) {
             Some(f) => f.frame = frame,
-            None => self.slots.push(FaceSlot { shape, frame, lines: Vec::new() }),
+            None => {
+                if self.slots.len() >= Self::MAX {
+                    self.slots.retain(|f| f.slot != Self::MAX - 1);
+                }
+                let slot = usize::try_from(slot).map_or(self.slots.len(), |s| s.min(Self::MAX - 1));
+                self.slots.retain(|f| f.slot != slot);
+                self.slots.push(FaceSlot { slot, shape, frame, lines: Vec::new() });
+                self.slots.sort_by_key(|f| f.slot);
+            }
         }
         self.speaker = Some(shape);
         self.fresh = false;
     }
 
+    /// `remove_npc_face0/1`：拿掉這一格的臉。
+    fn remove_slot(&mut self, slot: usize) {
+        self.slots.retain(|f| f.slot != slot);
+        if !self.slots.iter().any(|f| Some(f.shape) == self.speaker) {
+            self.speaker = self.slots.last().map(|f| f.shape);
+        }
+    }
+
+    /// `change_npc_face0/1`：換這一格的影格。
+    fn set_frame(&mut self, slot: usize, frame: i64) {
+        if let Some(f) = self.slots.iter_mut().find(|f| f.slot == slot) {
+            f.frame = frame;
+        }
+    }
+
+    /// 蛇島：主角要選話時，兩格都有人的話拿掉第二格，騰出位置給主角（Exult `show_avatar_choices`）。
+    fn make_room_for_avatar(&mut self) {
+        if self.slots.len() >= Self::MAX {
+            self.remove_slot(Self::MAX - 1);
+        }
+    }
+
     /// `set_conversation_slot`：換第 `slot` 個頭像說話。
     fn pick(&mut self, slot: usize) {
-        if let Some(shape) = self.slots.get(slot).map(|f| f.shape) {
+        if let Some(shape) = self.slots.iter().find(|f| f.slot == slot).map(|f| f.shape) {
             self.speaker = Some(shape);
             self.fresh = false;
         }
     }
 
-    /// `reset_conv_face`：說話中的頭像換回第 0 格。
+    /// `reset_conv_face`：第 0 格的頭像換回第 0 個影格（Exult `change_face_frame(0, 0)`）。
     fn reset(&mut self) {
-        let speaker = self.speaker;
-        if let Some(f) = self.slots.iter_mut().find(|f| Some(f.shape) == speaker) {
+        if let Some(f) = self.slots.iter_mut().find(|f| f.slot == 0) {
             f.frame = 0;
         }
     }
@@ -1611,18 +1659,43 @@ mod face_tests {
     }
 
     #[test]
+    fn only_two_faces_fit_and_a_third_replaces_the_second() {
+        let mut f = Faces::default();
+        f.show(12, 0, -1);
+        f.show(1, 0, -1);
+        f.show(5, 0, -1);
+        assert_eq!(f.slots.iter().map(|s| (s.slot, s.shape)).collect::<Vec<_>>(), vec![(0, 12), (1, 5)]);
+        assert_eq!(f.speaking(), Some((5, 0)));
+    }
+
+    #[test]
+    fn faces_go_where_the_usecode_puts_them() {
+        let mut f = Faces::default();
+        f.show(1, 0, 1); // show_npc_face1 先出現：留下第 0 格的空位
+        f.show(12, 0, 0);
+        assert_eq!(f.slots.iter().map(|s| (s.slot, s.shape)).collect::<Vec<_>>(), vec![(0, 12), (1, 1)]);
+        f.remove_slot(0);
+        assert_eq!(f.slots.iter().map(|s| s.shape).collect::<Vec<_>>(), vec![1]);
+        f.set_frame(1, 3);
+        assert_eq!(f.slots[0].frame, 3);
+        f.show(7, 2, 0);
+        f.make_room_for_avatar();
+        assert_eq!(f.slots.iter().map(|s| s.shape).collect::<Vec<_>>(), vec![7]);
+    }
+
+    #[test]
     fn interjection_stacks_and_keeps_each_text() {
         let mut f = Faces::default();
         f.begin_batch();
-        f.show(12, 0);
+        f.show(12, 0, -1);
         f.say(false, "市長");
         f.begin_batch();
-        f.show(1, 0); // Iolo 插話：排在下面，市長的話還在
+        f.show(1, 0, -1); // Iolo 插話：排在下面，市長的話還在
         f.say(false, "伊奧羅");
         assert_eq!(f.slots.iter().map(|s| s.shape).collect::<Vec<_>>(), vec![12, 1]);
         assert_eq!((text(&f, 12), text(&f, 1)), (vec!["市長"], vec!["伊奧羅"]));
         f.begin_batch();
-        f.show(12, 0); // 換回市長：順序不變，只換他的台詞
+        f.show(12, 0, -1); // 換回市長：順序不變，只換他的台詞
         f.say(false, "市長又說");
         assert_eq!(f.speaking(), Some((12, 0)));
         assert_eq!((text(&f, 12), text(&f, 1)), (vec!["市長又說"], vec!["伊奧羅"]));
