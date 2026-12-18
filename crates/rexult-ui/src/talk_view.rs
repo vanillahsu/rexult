@@ -1559,11 +1559,12 @@ impl Faces {
     /// 同時最多兩張臉（Exult `face_info` 只有兩格）。
     const MAX: usize = 2;
 
-    /// `show_npc_face`：已在畫面上就換影格；新的臉放進 `slot`（-1 = 下一格）。兩格都滿了先拿掉第二格；
+    /// `show_npc_face`：已在畫面上就維持原樣；新的臉放進 `slot`（-1 = 下一格）。兩格都滿了先拿掉第二格；
     /// 指定的格子本來有人就被換掉。兩者都讓他成為說話者。
     fn show(&mut self, shape: i64, frame: i64, slot: i64) {
         match self.slots.iter_mut().find(|f| f.shape == shape) {
-            Some(f) => f.frame = frame,
+            // 已在畫面上的臉不換影格，要換用 `change_npc_face0/1`（Exult `show_face`）。
+            Some(_) => {}
             None => {
                 if self.slots.len() >= Self::MAX {
                     self.slots.retain(|f| f.slot != Self::MAX - 1);
@@ -1666,6 +1667,16 @@ mod face_tests {
         f.show(5, 0, -1);
         assert_eq!(f.slots.iter().map(|s| (s.slot, s.shape)).collect::<Vec<_>>(), vec![(0, 12), (1, 5)]);
         assert_eq!(f.speaking(), Some((5, 0)));
+    }
+
+    #[test]
+    fn showing_a_face_again_keeps_its_frame() {
+        let mut f = Faces::default();
+        f.show(14, 1, 0);
+        f.show(14, 0, 0);
+        assert_eq!(f.speaking(), Some((14, 1)));
+        f.set_frame(0, 0);
+        assert_eq!(f.speaking(), Some((14, 0)));
     }
 
     #[test]
