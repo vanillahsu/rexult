@@ -1954,9 +1954,9 @@ fn foes_prefer_conscious_targets() {
     assert!(hurt > 0);
 }
 
-/// `set_schedule_type` 讓 NPC 停在原地，到下一個有項目的時段才回到日程；存檔保留這個狀態。
+/// `set_schedule_type` 讓 NPC 停在原地，到下一次換時段才回到日程（原地等待除外）；存檔保留這個狀態。
 #[test]
-fn usecode_schedule_change_holds_until_next_entry() {
+fn usecode_schedule_change_holds_until_next_period() {
     use rexult_data::map::{ShapeInfos, WorldMap};
     use rexult_data::save::{SaveData, SavedPlace};
     let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
@@ -1967,11 +1967,9 @@ fn usecode_schedule_change_holds_until_next_entry() {
     let num = (1..m.npcs.len()).find(|&i| !m.npcs[i].unused && m.npcs[i].schedule.len() > 1 && m.npcs[i].schedule.len() < 8).unwrap();
     let slots: Vec<u8> = m.npcs[num].schedule.iter().map(|e| e.slot).collect();
     let free = (0..8u8).find(|s| !slots.contains(s)).unwrap();
-    m.npcs[num].set_activity(15, &|_, _| true);
-    m.request_paths(free);
+    m.npcs[num].set_activity(11, &|_, _| true);
     assert!(m.npcs[num].held);
-    assert_eq!(m.npcs[num].action, Some(15));
-    m.request_paths(slots[0]);
+    m.request_paths(free);
     assert!(!m.npcs[num].held);
     assert!(m.npcs[num].path_goal.is_some());
 

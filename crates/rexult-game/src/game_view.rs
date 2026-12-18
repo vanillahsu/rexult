@@ -4229,11 +4229,15 @@ impl GameView {
             // 入隊就不記仇了，免得隊友回頭打聖者。
             if f && !n.follow {
                 (n.opponent, n.picked) = (None, None);
+                // 入隊就不再是原地等待（Exult 改排跟隨 31）。
+                n.schedule_type = 31;
             }
             if n.follow && !f {
                 n.path.clear();
                 n.path_goal = None;
                 n.held = false;
+                // 劇情在他離隊時另外指定的活動（例如原地等）照做，否則下次換時段回日程。
+                n.action = (n.schedule_type != 31).then_some(n.schedule_type);
             }
             n.follow = f;
         }

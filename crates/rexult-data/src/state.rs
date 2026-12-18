@@ -242,6 +242,8 @@ pub const LIMBO: (i64, i64, i64) = (3066, 3066, 0);
 
 /// 活動類型名稱（Exult `Schedule::Schedule_types`）。
 const SLEEP_FRAME: u8 = 13;
+/// 原地等待的行程（Exult `Schedule::wait`）。
+const WAIT: u8 = 15;
 
 /// 日程活動 → 抵達後的姿勢影格（Exult `Actor::Frames`：坐 10、睡 13、雙手向外 15）。
 pub fn pose_for(kind: u8) -> Option<u8> {
@@ -1297,7 +1299,6 @@ impl WorldMap {
     /// 原地等待的 NPC（`npc.dat` 行程 15）留在 `npc.dat` 的位置：日程表上的座標要到換時段才算數。
     /// 蛇島開場船上的三位同伴就是這樣。
     pub fn keep_waiting(&mut self) {
-        const WAIT: u8 = 15;
         for n in self.npcs.iter_mut().filter(|n| n.num > 0 && !n.unused && !n.monster && n.schedule_type == WAIT) {
             n.cur = (n.tx, n.ty);
             n.action = Some(WAIT);
@@ -1357,8 +1358,13 @@ impl WorldMap {
             if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.monster || n.scripted {
                 continue;
             }
+            // 原地等待的人換時段也不走（Exult `schedule_npcs` 跳過 `wait`），要等劇情改掉他的活動。
+            if n.action == Some(WAIT) {
+                continue;
+            }
             if n.held {
-                if !n.schedule.iter().any(|e| e.slot == slot) {
+                // 換時段就回到最近一個日程項目（Exult `update_schedule`）；沒有日程表的、打到一半的留著。
+                if n.schedule.is_empty() || (n.action == Some(0) && n.opponent.is_some()) {
                     continue;
                 }
                 n.held = false;
@@ -1525,10 +1531,15 @@ impl WorldMap {
         // 只有聖者看得到的範圍才觸發。
         const EARSHOT: i32 = 10;
         self.barkers.clear();
+        self.seek_foes(col, closed);
         // 玩遊戲的孩子彼此追逐。
         let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
         for (i, n) in self.npcs.iter_mut().enumerate() {
             if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() || n.immobile() || on_errand == Some(i) {
+                continue;
+            }
+            // 打起來的巡邏者交給戰鬥處理，打完才接著走。
+            if n.action == Some(29) && n.opponent.is_some() {
                 continue;
             }
             let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
@@ -1876,6 +1887,46 @@ impl WorldMap {
             }
         }
         wants
+    }
+
+    /// 帶品質旗標 32 的路徑上，善良的巡邏者看到 20 格內的邪惡或混亂者就上前打
+    /// （Exult `Schedule::seek_foes`）。對手倒下後放掉。
+    fn seek_foes(&mut self, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>) {
+        const SIGHT: i32 = 20;
+        const GOOD: u8 = 1;
+        let standing = |n: &Npc| !n.unused && n.shape != 0 && !n.scripted && !n.knocked_out();
+        let mut found = Vec::new();
+        for (i, n) in self.npcs.iter().enumerate() {
+            if n.action != Some(29) || !n.roam.is_some_and(|r| r.patrol.seek) {
+                continue;
+            }
+            let beaten = n.opponent.is_some_and(|t| !self.npcs.get(t).is_some_and(standing));
+            if beaten {
+                found.push((i, None));
+            }
+            if n.opponent.is_some() || n.alignment != GOOD || !standing(n) {
+                continue;
+            }
+            let at = |p: (u16, u16)| (i32::from(p.0), i32::from(p.1));
+            let foe = self
+                .npcs
+                .iter()
+                .enumerate()
+                .filter(|(j, t)| *j != i && !t.follow && t.alignment >= 2 && standing(t) && t.flags & (1 | 1 << crate::combat::ASLEEP) == 0 && t.tz / 5 == n.tz / 5)
+                .map(|(j, t)| (crate::map::dist(t.cur, n.cur), j, t.cur))
+                .filter(|&(d, _, to)| d <= SIGHT && col.clear_line(at(n.cur), at(to), i32::from(n.tz), &|x, y| closed.contains(&(x as u16, y as u16))))
+                .min_by_key(|&(d, j, _)| (d, j));
+            if let Some((_, j, _)) = foe {
+                found.push((i, Some(j)));
+            }
+        }
+        for (i, foe) in found {
+            if let Some(n) = self.npcs.get_mut(i) {
+                n.opponent = foe;
+                n.path.clear();
+                n.path_goal = None;
+            }
+        }
     }
 
     /// 已經和這位 NPC 講過話了（不論誰先開口）：「走過來講話」到行程再被設定之前不重複。
@@ -2582,6 +2633,36 @@ mod walk_frame_tests {
                 n.frame
             })
             .collect()
+    }
+
+    #[test]
+    fn waiting_npcs_stay_until_a_script_moves_them() {
+        let mut map = WorldMap { objects: vec![Vec::new(); CHUNKS_PER_SIDE * CHUNKS_PER_SIDE], ..Default::default() };
+        let mut n = walker(1);
+        (n.monster, n.cur, n.tx, n.ty, n.schedule_type) = (false, (10, 10), 10, 10, WAIT);
+        n.schedule = vec![ScheduleEntry { slot: 4, kind: 11, tx: 40, ty: 40 }];
+        map.npcs.push(n);
+        map.keep_waiting();
+        assert!(map.request_paths(4).is_empty());
+        if let Some(n) = map.npcs.first_mut() {
+            n.set_activity(11, &|_, _| true);
+        }
+        assert_eq!(map.request_paths(4).len(), 1);
+    }
+
+    #[test]
+    fn good_patrollers_on_seek_paths_engage_enemies() {
+        let mut map = WorldMap { objects: vec![Vec::new(); CHUNKS_PER_SIDE * CHUNKS_PER_SIDE], ..Default::default() };
+        let (mut guard, mut foe) = (walker(1), walker(2));
+        (guard.monster, guard.alignment, guard.action, guard.cur) = (false, 1, Some(29), (10, 10));
+        (foe.alignment, foe.cur) = (2, (14, 10));
+        let mut patrol = crate::patrol::Patrol::default();
+        patrol.seek = true;
+        guard.roam = Some(Roam { center: guard.cur, home: None, pause: 0, patrol, talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+        map.npcs.extend([guard, foe]);
+        let col = crate::walk::Collision::empty();
+        map.seek_foes(&col, &Default::default());
+        assert_eq!(map.npcs.first().and_then(|n| n.opponent), Some(1));
     }
 
     #[test]

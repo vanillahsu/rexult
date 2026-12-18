@@ -36,11 +36,13 @@ pub(crate) struct Patrol {
     pub lost: bool,
     /// 剛走到要執行 usecode 的標記（品質 15）；由呼叫端取走。
     pub usecode: bool,
+    /// 品質旗標 32：巡邏時留意敵人。
+    pub seek: bool,
 }
 
 impl Default for Patrol {
     fn default() -> Self {
-        Self { num: -1, dir: 1, target: None, forever: false, loiter: false, paces: 0, horizontal: false, failures: 0, lost: false, usecode: false }
+        Self { num: -1, dir: 1, target: None, forever: false, loiter: false, paces: 0, horizontal: false, failures: 0, lost: false, usecode: false, seek: false }
     }
 }
 
@@ -104,6 +106,7 @@ pub(crate) fn step(n: &mut Npc, patrol: &mut Patrol, col: &Collision, marks: &[P
         if patrol.forever || distance(n.cur, (m.pos.0, m.pos.1)) < 2 {
             let q = m.quality;
             patrol.forever = q & 64 != 0 && q & 31 != 0;
+            patrol.seek = q & 32 != 0;
             match q & 31 {
                 25 if rand(2) == 0 => {}
                 1 | 25 => (patrol.num, patrol.dir) = (-1, 1),
