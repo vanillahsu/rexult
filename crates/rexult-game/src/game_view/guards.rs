@@ -267,8 +267,13 @@ impl GameView {
 
     /// 衛兵出現的地方：盡量在畫面外、走得到聖者身邊；室內找不到就退到近處。
     fn guard_spot(&mut self, at: (u16, u16), z: u8) -> Option<(u16, u16, u8)> {
+        self.spot_around(at, z, &[22, 18, 14, 10, 6])
+    }
+
+    /// 在聖者四周 `radii` 這些距離上找走得到聖者身邊的空位。
+    pub(super) fn spot_around(&mut self, at: (u16, u16), z: u8, radii: &[i32]) -> Option<(u16, u16, u8)> {
         let turn = self.rand(8) as i32;
-        for radius in [22, 18, 14, 10, 6] {
+        for &radius in radii {
             for k in 0..8 {
                 let (dx, dy) = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)][((k + turn) % 8) as usize];
                 let target = (at.0 as i32 + dx * radius, at.1 as i32 + dy * radius);

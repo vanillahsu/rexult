@@ -1012,6 +1012,7 @@ impl TalkView {
                 | Event::ModifySchedule { .. }
                 | Event::RunSchedule { .. }
                 | Event::PathRun { .. }
+                | Event::Approach { .. }
                 | Event::PathFail { .. }
                 | Event::Sprite { .. }
                 | Event::Lightning

@@ -345,6 +345,10 @@ pub enum Event {
         run: Option<(u16, ScriptTarget, i64)>,
         always: bool,
     },
+    /// `approach_avatar`：NPC 離畫面太遠時，Exult 讓他從畫面邊緣出現再走向聖者。
+    Approach {
+        npc: usize,
+    },
     /// 上一個 `PathRun` 走不到時改呼叫這個。
     PathFail {
         run: (u16, ScriptTarget, i64),
@@ -1833,7 +1837,9 @@ impl Vm {
         let Some(n) = self.npc_of(who).filter(|&n| n != 0 && !self.dead(n)) else { return false };
         let Some(avatar) = self.npcs.first().map(|a| a.pos) else { return false };
         let at = self.npcs[n].pos;
-        if cheb(at, avatar) >= 10 {
+        if cheb(at, avatar) > 40 {
+            self.events.push(Event::Approach { npc: n });
+        } else if cheb(at, avatar) >= 10 {
             self.events.push(Event::PathRun { npc: n, to: avatar, run: None, always: false });
         }
         true
@@ -4210,6 +4216,21 @@ mod tests {
     fn rotated_frames_still_match() {
         assert!(matches_item(&(892, 7 | 32, 1, 0), 892, 7, -359));
         assert!(!matches_item(&(892, 8 | 32, 1, 0), 892, 7, -359));
+    }
+
+    #[test]
+    fn approaching_from_far_away_starts_at_the_screen_edge() {
+        // 多斯卡獵犬的哨子：遠處的 NPC 要從畫面邊緣出現，近處的照常走過來。
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo { pos: (100, 100, 0), ..Default::default() });
+        vm.npcs.push(NpcInfo { pos: (900, 900, 0), ..Default::default() });
+        vm.npcs.push(NpcInfo { pos: (120, 100, 0), ..Default::default() });
+        assert!(vm.approach_avatar(&Value::Int(-1)));
+        assert!(matches!(vm.events[..], [Event::Approach { npc: 1 }]));
+        vm.events.clear();
+        assert!(vm.approach_avatar(&Value::Int(-2)));
+        assert!(matches!(vm.events[..], [Event::PathRun { npc: 2, .. }]));
     }
 
     #[test]

@@ -991,6 +991,26 @@ impl GameView {
                     self.walks.push(Walk { npc, goal, success, failure, ticks: None, retries: 0 });
                     continue;
                 }
+                Event::Approach { npc } => {
+                    // Exult `approach_another`：畫面外的 NPC 從畫面邊緣出現，走向聖者。
+                    let Ok(l) = &self.data else { continue };
+                    let Some(a) = l.map.npcs.first().map(|a| (a.cur, a.tz)) else { continue };
+                    // 畫面邊緣（半個畫面不到 20 格），Hound_schedule 才會自己走過來。
+                    if let Some(spot) = self.spot_around(a.0, a.1, &[16, 14, 12, 10, 8, 6]) {
+                        if let Ok(l) = &mut self.data {
+                            if let Some(n) = l.map.npcs.get_mut(npc) {
+                                n.cur = (spot.0, spot.1);
+                                n.tz = spot.2;
+                                n.hold();
+                            }
+                            l.map.sync_npc_objects();
+                        }
+                    }
+                    let goal = a.0;
+                    self.walks.retain(|w| w.npc != npc);
+                    self.walks.push(Walk { npc, goal, success: None, failure: None, ticks: None, retries: 0 });
+                    continue;
+                }
                 Event::PathFail { run: (function, t, event) } => {
                     let target = self.place(t, objs, sess);
                     if let (Some(w), Some(target)) = (self.walks.last_mut(), target) {
