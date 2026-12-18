@@ -119,7 +119,7 @@ pub struct ShapeInfo {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ShapeInfos(pub Vec<ShapeInfo>);
+pub struct ShapeInfos(pub Vec<ShapeInfo>, pub bool);
 
 impl ShapeInfos {
     pub fn load(game: &GameDir) -> Result<Self> {
@@ -167,7 +167,7 @@ impl ShapeInfos {
                 }
             }
         }
-        Ok(Self(v))
+        Ok(Self(v, game.kind == crate::game::GameKind::SerpentIsle))
     }
 
     pub fn get(&self, shape: u16) -> ShapeInfo {
@@ -491,7 +491,7 @@ mod swamp_tests {
         terrain[1].shape = 22;
         terrain[2].shape = 200;
         let map = WorldMap { chunk_ids: vec![0; 192 * 192], terrains: vec![terrain], ..WorldMap::default() };
-        let mut infos = ShapeInfos(vec![ShapeInfo::default(); 256]);
+        let mut infos = ShapeInfos(vec![ShapeInfo::default(); 256], false);
         for shape in [22, 200] {
             if let Some(s) = infos.0.get_mut(shape) {
                 s.contact = true;

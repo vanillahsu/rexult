@@ -675,6 +675,22 @@ fn read_ireg(
         } else {
             0
         };
+        // 屍體：quality 為 1 才是某位 NPC 的，編號另外記在 e[8]（Exult `read_ireg_objects`）。
+        // 這裡統一成「quality = NPC 編號」（和遊戲中死掉留下的屍體一樣）；不是 NPC 的歸零。
+        let qbyte = if matches!(shape, 400 | 402 | 414 | 762 | 778 | 892) && matches!(testlen, 12 | 13) {
+            let npc = if qbyte != 1 {
+                0
+            } else if testlen == 13 {
+                e[8] as u16 | (e[9] as u16) << 8
+            } else if e[8] >= 0x80 || infos.1 {
+                u16::from(e[8].wrapping_sub(0x80))
+            } else {
+                0
+            };
+            u8::try_from(npc).unwrap_or(0)
+        } else {
+            qbyte
+        };
         let quantity = carried(class, shape, qbyte);
         // `okay_to_take`：容器記在另一個旗標位元組；數量類在 quality 最高位元、旗標類在位元 3。
         let owned = if testlen == 12 || testlen == 13 {
@@ -1103,6 +1119,15 @@ impl WorldMap {
             rep.npcs = self.place_npcs(None);
         }
         Ok(rep)
+    }
+
+    /// 躺在石棺、箱子裡的 NPC 屍體屬於誰（quality = NPC 編號）。屍體還在，屍主就是死的：
+    /// 原版資料沒有替格溫諾（死亡神殿石棺裡的那具）立死亡旗標，是屍體在代表這件事。
+    pub fn entombed_owners(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.contents.values().flatten().filter(|i| matches!(i.shape, 400 | 402 | 414 | 762 | 778 | 892) && i.quality > 0).map(|i| i.quality as usize).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
     /// 依時段（0..8）重新擺放 NPC；`None` = `npc.dat` 的初始位置。回傳放置的 NPC 數。

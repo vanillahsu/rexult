@@ -886,6 +886,9 @@ impl GameView {
             })
         })();
         let talk = cx.new(|cx| TalkView::new(game, window, cx));
+        if let Ok(l) = &data {
+            talk.update(cx, |t, _| l.map.entombed_owners().into_iter().for_each(|n| t.set_npc_flag(n, 4)));
+        }
         let sub = cx.subscribe(&talk, |this: &mut Self, _, _: &CloseTalk, cx| {
             this.talking = false;
             this.finish_object(cx);
@@ -5508,9 +5511,12 @@ impl GameView {
             Ok(l) => l.base_npcs,
             Err(_) => return,
         };
+        let entombed = self.data.as_ref().map(|l| l.map.entombed_owners()).unwrap_or_default();
         self.talk.update(cx, |t, _| {
             t.forget_monsters(base);
             t.import_state(&sd.gflags, &sd.npc_flags);
+            // 屍體還躺在石棺裡的人，舊存檔裡沒標死亡：補上。
+            entombed.iter().for_each(|&n| t.set_npc_flag(n, 4));
             t.set_keyring(sd.keyring.as_deref().unwrap_or_default());
             t.set_saved_pos(sd.saved_pos);
             // 舊存檔沒有記號：沿用原版資料裡的。

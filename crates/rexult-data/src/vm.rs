@@ -2916,7 +2916,8 @@ impl Vm {
         let cheb = |p: (i64, i64, i64)| cheb(p, center);
         let mut found: Vec<(i64, Value)> = Vec::new();
         for (i, o) in self.objs.iter().enumerate() {
-            if o.removed || (o.created && !o.placed) || (shape >= 0 && o.shape as i64 != shape) {
+            // 背包或容器裡的東西（暫存物件）不在地上：Exult 的 `find_nearby` 看不到。
+            if o.removed || (o.created && !o.placed) || (shape >= 0 && o.shape as i64 != shape) || self.transient.contains_key(&i) {
                 continue;
             }
             if !include_eggs && matches!(o.shape, 200 | 275) {

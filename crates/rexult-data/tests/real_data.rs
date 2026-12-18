@@ -707,6 +707,19 @@ fn usecode_eggs_run() {
 }
 
 #[test]
+fn bodies_in_the_gwani_tombs_remember_whose_they_are() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    // 死亡神殿的石棺（shape 755）裡，格溫諾（NPC 149）的屍體記著她的編號；其他關尼人的屍體不屬於任何 NPC。
+    let owners: Vec<u8> = m.contents.values().flatten().filter(|i| i.shape == 400 && matches!(i.frame, 6 | 8 | 20)).map(|i| i.quality).collect();
+    assert!(owners.contains(&149), "{owners:?}");
+    assert!(owners.iter().all(|&q| q == 149 || q == 0), "{owners:?}");
+}
+
+#[test]
 fn container_contents_are_read() {
     use rexult_data::map::{ShapeInfos, WorldMap};
     fn count(v: &[rexult_data::state::Item]) -> usize {
