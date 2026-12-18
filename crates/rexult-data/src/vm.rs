@@ -1248,12 +1248,23 @@ impl Vm {
     /// 雙擊某個 NPC：兩代都是以事件 1 呼叫 `0x400 + npc`。蛇島多半只喊一聲、把自己排成
     /// 「交談」行程，走到聖者身邊才由 [`Self::start_conversation`] 開口；少數直接開口。
     pub fn activate_npc(&mut self, npc: i32) -> Result<(), String> {
-        self.start(0x400 + npc as u32, Value::Ptr(npc), 1, &[])
+        let id = self.npc_function(npc);
+        self.start(id, Value::Ptr(npc), 1, &[])
+    }
+
+    /// NPC 的對話函式：`0x400 + 編號`。編號 256 起的 NPC 沒有專屬函式時，Exult 讓他用 shape 的 usecode
+    /// （`usecode = -1`），多斯卡獵犬就是這樣。
+    fn npc_function(&self, npc: i32) -> u32 {
+        let own = 0x400 + npc as u32;
+        match self.npcs.get(npc as usize) {
+            Some(info) if npc >= 256 && !self.funcs.contains_key(&own) && self.funcs.contains_key(&(info.shape as u32)) => info.shape as u32,
+            _ => own,
+        }
     }
 
     /// NPC 開口（走到聖者身邊時）：呼叫 usecode 函式 `0x400 + npc`。
     pub fn start_conversation(&mut self, npc: i32) -> Result<(), String> {
-        let id = 0x400 + npc as u32;
+        let id = self.npc_function(npc);
         // 黑門用事件 1（雙擊），蛇島用事件 9（chat），同 Exult 的 `Talk_schedule`。
         let event = if self.game == GameKind::SerpentIsle { 9 } else { 1 };
         self.start(id, Value::Ptr(npc), event, &[])
@@ -4231,6 +4242,19 @@ mod tests {
         vm.events.clear();
         assert!(vm.approach_avatar(&Value::Int(-2)));
         assert!(matches!(vm.events[..], [Event::PathRun { npc: 2, .. }]));
+    }
+
+    #[test]
+    fn npcs_without_their_own_function_use_their_shape() {
+        // 多斯卡獵犬（編號 269）沒有 0x400 + 269，Exult 讓它走 shape 的函式（0x36a）。
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        for _ in 0..270 {
+            vm.npcs.push(NpcInfo { shape: 0x500, ..Default::default() });
+        }
+        assert_eq!(vm.npc_function(269), 0x500);
+        // 編號小的 NPC 永遠用自己的；就算沒有那個函式也不改道。
+        assert_eq!(vm.npc_function(3), 0x403);
     }
 
     #[test]
