@@ -36,7 +36,7 @@ pub struct MapRenderer {
 const CYCLES: [(u8, u8); 6] = [(0xfc, 3), (0xf8, 4), (0xf4, 4), (0xf0, 4), (0xe8, 8), (0xe0, 8)];
 
 /// 第 `step` 步時，索引 `i` 要用原調色盤的哪一色。
-fn cycled(i: u8, step: u32) -> u8 {
+pub fn cycled(i: u8, step: u32) -> u8 {
     CYCLES.iter().find(|&&(first, n)| i >= first && i - first < n).map_or(i, |&(first, n)| {
         let n = u32::from(n);
         first + ((u32::from(i - first) + n - step % n) % n) as u8

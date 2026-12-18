@@ -5937,6 +5937,8 @@ impl GameView {
     }
 
     fn animate(&mut self, phase: u32, cx: &mut Context<Self>) {
+        // 對話頭像的輪轉色（和世界的水、火同一個節奏）。
+        self.talk.update(cx, |t, cx| t.cycle_face(phase / 2, cx));
         if self.paused() || self.choosing || self.ending.is_some() {
             return;
         }

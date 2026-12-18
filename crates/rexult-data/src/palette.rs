@@ -8,6 +8,11 @@ use crate::{fmt_err, Result};
 pub struct Palette(pub [[u8; 3]; 256]);
 
 impl Palette {
+    /// 輪轉到第 `step` 步的調色盤（水、火、魔法那幾段顏色一格一格轉動，Exult `rotatecolours`）。
+    pub fn cycled(&self, step: u32) -> Palette {
+        Palette(std::array::from_fn(|i| self.0[usize::from(crate::render::cycled(i as u8, step))]))
+    }
+
     pub fn from_entry(raw: &[u8]) -> Result<Self> {
         let get = |i: usize| -> Option<u8> {
             let v = if raw.len() == 768 {
@@ -53,6 +58,19 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn cycling_only_turns_the_animated_ranges() {
+        let pal = Palette(std::array::from_fn(|i| [i as u8, 0, 0]));
+        let one = pal.cycled(1);
+        // 0xf4–0xf7 一圈四格，每走一步往前挪一格；其他顏色不動。
+        assert_eq!([one.0[0xf4][0], one.0[0xf5][0], one.0[0xf6][0], one.0[0xf7][0]], [0xf7, 0xf4, 0xf5, 0xf6]);
+        assert_eq!(one.0[0x20], pal.0[0x20]);
+        // 各段長度 3、4、8 的最小公倍數是 24，轉滿一圈回到原樣。
+        assert!(pal.cycled(24).0 == pal.0);
+    }
+
     use super::*;
 
     #[test]

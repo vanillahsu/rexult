@@ -111,6 +111,8 @@ pub struct TalkView {
     fade: Option<(bool, i64)>,
     surroundings: Option<Surroundings>,
     face_frame: Option<(i64, i64)>,
+    /// 目前頭像用調色盤輪轉的第幾步；頭像沒有輪轉色就是 `None`（不必重畫）。
+    face_step: Option<u32>,
     /// 目前畫面上的頭像與各自的台詞（原版把它們上下並列）。
     faces_on: Faces,
     /// 頭像圖快取，避免每次重畫都重建影像。
@@ -170,6 +172,7 @@ impl TalkView {
             fade: None,
             surroundings: None,
             face_frame: None,
+            face_step: None,
             faces_on: Faces::default(),
             face_cache: Default::default(),
             list_scroll: UniformListScrollHandle::new(),
@@ -1033,9 +1036,11 @@ impl TalkView {
                 Some((shape, frame)) => {
                     self.face_frame = Some((shape, frame));
                     self.face = self.face_image(shape, frame);
+                    self.face_step = self.has_cycling_colors(shape, frame).then_some(0);
                 }
                 None => {
                     self.face_frame = None;
+                    self.face_step = None;
                     self.face = None;
                 }
             }
@@ -1055,7 +1060,29 @@ impl TalkView {
         self.log_scroll.scroll_to_bottom();
     }
 
+    /// 這張頭像有沒有會輪轉的顏色（調色盤 0xe0–0xfe）。
+    fn has_cycling_colors(&self, shape: i64, frame: i64) -> bool {
+        let Some(faces) = self.faces.as_ref() else { return false };
+        let Some(frames) = faces.get(shape as usize).and_then(|r| parse_shape(r).ok()) else { return false };
+        frames.get(frame as usize).or_else(|| frames.first()).is_some_and(|f| f.pixels.iter().any(|&p| (0xe0..=0xfe).contains(&p)))
+    }
+
+    /// 對話頭像的輪轉色（頭像裡有 0xe0–0xfe 的顏色，例如混沌之蛇）跟著時間轉，和原版一樣。
+    pub fn cycle_face(&mut self, step: u32, cx: &mut Context<Self>) {
+        let (Some((shape, frame)), Some(old)) = (self.face_frame, self.face_step) else { return };
+        if old == step {
+            return;
+        }
+        self.face_step = Some(step);
+        self.face = self.face_image_at(shape, frame, step);
+        cx.notify();
+    }
+
     fn face_image(&self, shape: i64, frame: i64) -> Option<Arc<RenderImage>> {
+        self.face_image_at(shape, frame, 0)
+    }
+
+    fn face_image_at(&self, shape: i64, frame: i64, step: u32) -> Option<Arc<RenderImage>> {
         // 0 號臉是聖者，影格依性別（Exult 的 `avatar_data.txt`）：黑門 0 男 1 女，蛇島相反。
         let female_frame = i64::from(self.game.kind == GameKind::BlackGate);
         let frame = match shape {
@@ -1067,7 +1094,8 @@ impl TalkView {
         let pal = self.palette.as_ref()?;
         let frames = parse_shape(faces.get(shape as usize)?).ok()?;
         let f = frames.get(frame as usize).or_else(|| frames.first())?;
-        make_image(&f.to_rgba(pal), f.width, f.height, if self.compact { 2 } else { 3 })
+        let pal = if step == 0 { std::borrow::Cow::Borrowed(pal) } else { std::borrow::Cow::Owned(pal.cycled(step)) };
+        make_image(&f.to_rgba(&pal), f.width, f.height, if self.compact { 2 } else { 3 })
     }
 
     /// 鍵盤操作：空白／Enter 繼續或離開；數字鍵 1–9 選第幾個關鍵字。回傳是否處理了按鍵。
