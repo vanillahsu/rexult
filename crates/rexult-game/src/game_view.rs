@@ -1436,7 +1436,14 @@ impl GameView {
         }
         let Some(n) = l.map.npcs.get(i).filter(|n| !n.unused && !n.knocked_out()) else { return };
         // 怪物沒有 NPC 函式，用生出來時的外形（Exult 在建立時就定下，變形不換）。
-        let function = if i >= l.base_npcs { l.map.polymorphed.get(&i).copied().unwrap_or(n.shape) } else { 0x400 + n.num as u16 };
+        let own = 0x400 + n.num as u16;
+        let function = if i >= l.base_npcs {
+            l.map.polymorphed.get(&i).copied().unwrap_or(n.shape)
+        } else if n.num >= 256 && !self.talk.read(cx).has_usecode(own) {
+            n.shape
+        } else {
+            own
+        };
         let call = scripts::Call { function, at: (n.cur.0, n.cur.1, n.tz), shape: n.shape, frame: n.frame, event: 0, npc: Some(i) };
         self.run_call(call, cx);
     }

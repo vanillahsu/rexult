@@ -1190,7 +1190,15 @@ impl GameView {
             if !std::mem::take(&mut n.beaten) || n.unused {
                 continue;
             }
-            let function = if i >= base { l.map.polymorphed.get(&i).copied().unwrap_or(n.shape) } else { 0x400 + n.num as u16 };
+            // 編號 256 起的 NPC 若沒有自己的函式，Exult 讓他用 shape 的（霍扎德、獵犬）。
+            let own = 0x400 + n.num as u16;
+            let function = if i >= base {
+                l.map.polymorphed.get(&i).copied().unwrap_or(n.shape)
+            } else if n.num >= 256 && !talk.has_usecode(own) {
+                n.shape
+            } else {
+                own
+            };
             if !self.calls.iter().any(|c| c.function == function && c.event == DIED && c.npc == Some(i)) {
                 self.calls.push(Call { function, at: (n.cur.0, n.cur.1, n.tz), shape: n.shape, frame: n.frame, event: DIED, npc: Some(i) });
             }
