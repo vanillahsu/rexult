@@ -112,9 +112,11 @@ impl GameView {
             self.weather.0 = 0;
         }
         let slot = (self.clock / 180) as u8;
+        let hour = (self.clock / 60) as u8;
         if let Ok(l) = &mut self.data {
-            if slot != self.slot {
+            if slot != self.slot || hour != self.hour {
                 self.slot = slot;
+                self.hour = hour;
                 for req in l.map.request_paths(slot) {
                     l.map.apply_path(&req, None);
                 }

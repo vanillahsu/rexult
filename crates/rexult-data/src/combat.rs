@@ -393,9 +393,26 @@ fn choose(npcs: &[Npc], me: &Npc, foes: &[(i32, usize)], roll: &mut dyn FnMut(u3
     }
 }
 
+/// 蛇島哥布林（Exult `shape_info.txt` 的 goblin 欄）。
+pub const GOBLINS: [u16; 5] = [354, 478, 691, 725, 744];
+
+/// 哥布林村的範圍（Exult `in_goblin_village`：x 576–831、y 1200–1535）。
+pub fn in_goblin_village(pos: (u16, u16)) -> bool {
+    (576..832).contains(&pos.0) && (1200..1536).contains(&pos.1)
+}
+
+/// Exult `get_effective_alignment`：哥布林在自己的村子裡一律當邪惡（隊友不算）。睡著或等著的不會出手。
+pub fn effective_alignment(n: &Npc) -> u8 {
+    if !n.follow && GOBLINS.contains(&n.shape) && in_goblin_village(n.cur) && !matches!(n.action, Some(14 | 15)) {
+        2
+    } else {
+        n.alignment
+    }
+}
+
 /// 敵方：邪惡或混亂陣營，或劇情叫它來打聖者的路人。被魅惑的倒戈：敵人幫我方、隊友打自己人。
 fn hostile(n: &Npc) -> bool {
-    let evil = n.alignment >= 2 || n.opponent == Some(0);
+    let evil = effective_alignment(n) >= 2 || n.opponent == Some(0);
     alive(n) && if n.follow { has(n, CHARMED) } else { evil && !has(n, CHARMED) }
 }
 
@@ -880,6 +897,22 @@ mod tests {
     fn monsters_resist_damage() {
         let m = MonsterInfo { immune: 1 << 1, vulnerable: 1 << 2, ..Default::default() };
         assert_eq!((resisted(Some(&m), 5, 1), resisted(Some(&m), 5, 2), resisted(Some(&m), 5, 0), resisted(None, 5, 1)), (0, 10, 5, 5));
+    }
+
+    #[test]
+    fn goblins_turn_evil_inside_their_village() {
+        let mut map = crate::map::WorldMap::default();
+        let num = map.spawn_monster(String::new(), 354, 0, (600, 1300, 0), 0, &Default::default());
+        let Some(n) = map.npcs.get_mut(num) else { return };
+        assert!(hostile(n), "村子裡的哥布林是敵人");
+        n.action = Some(14);
+        assert!(!hostile(n), "睡著的不出手");
+        n.action = None;
+        n.cur = (900, 1300);
+        assert!(!hostile(n), "村外維持原陣營");
+        n.cur = (600, 1300);
+        n.shape = 500;
+        assert!(!hostile(n), "不是哥布林");
     }
 
     #[test]

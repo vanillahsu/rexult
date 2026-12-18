@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::Context;
-use rexult_data::combat::mode;
+use rexult_data::combat::{mode, GOBLINS};
 use rexult_data::map::{FixedObject, ObjKind};
 
 use super::GameView;
@@ -20,8 +20,6 @@ const GOBLIN_TO_BATTLE: (usize, usize) = (0xda, 0xda);
 const GOBLIN_TAUNT: (usize, usize) = (0xcd, 0xce);
 const GOBLIN_SCREAM: (usize, usize) = (0xd4, 0xd4);
 const GOBLIN_FLEEING: (usize, usize) = (0xd5, 0xd9);
-/// Exult `shape_info.txt` 的 goblin 欄。
-const GOBLINS: [u16; 5] = [354, 478, 691, 725, 744];
 
 const BLOOD: u16 = 912;
 

@@ -518,6 +518,8 @@ pub struct GameView {
     /// 第幾天（從開始遊戲算）。
     day: u32,
     slot: u8,
+    /// 上次檢查日程的遊戲小時（Exult 每小時叫 `schedule_npcs`，被劇情拉走的人下一小時就回日程）。
+    hour: u8,
     talk: Entity<TalkView>,
     talking: bool,
     /// 遊戲畫面的大小（螢幕像素）與放大倍率；依視窗大小調整（全螢幕時放大）。
@@ -913,6 +915,7 @@ impl GameView {
             ticks: 0,
             day: 0,
             slot: 3,
+            hour: 9,
             talk,
             talking: false,
             view_w: 960.0,
@@ -1262,9 +1265,11 @@ impl GameView {
             return;
         }
         let slot = (self.clock / 180) as u8;
+        let hour = (self.clock / 60) as u8;
         let Ok(l) = &mut self.data else { return };
-        if slot != self.slot {
+        if slot != self.slot || hour != self.hour {
             self.slot = slot;
+            self.hour = hour;
             let reqs = l.map.request_paths(slot);
             if !reqs.is_empty() {
                 let col = l.col.clone();
@@ -5366,6 +5371,7 @@ impl GameView {
         }
         self.clock = sd.clock % 1440;
         self.slot = (self.clock / 180) as u8;
+        self.hour = (self.clock / 60) as u8;
         l.map.place_npcs(Some(self.slot));
         // 要放在 `place_npcs` 之後：它會清掉沒有日程表的 NPC 的行程。
         for (n, activity) in roamers {
