@@ -401,6 +401,18 @@ impl TalkView {
         }
     }
 
+    /// 正在走 usecode 路徑的 NPC（執行 usecode 前呼叫）。
+    pub fn set_walking(&mut self, walking: &[usize]) {
+        if let Ok(vm) = &mut self.vm {
+            vm.npcs.iter_mut().for_each(|n| n.walking = false);
+            for &n in walking {
+                if let Some(info) = vm.npcs.get_mut(n) {
+                    info.walking = true;
+                }
+            }
+        }
+    }
+
     /// 各 NPC 這個時段在日程表上的活動（執行 usecode 前呼叫）。
     pub fn set_scheduled(&mut self, kinds: &[(usize, u8)]) {
         if let Ok(vm) = &mut self.vm {

@@ -709,6 +709,8 @@ pub struct NpcInfo {
     /// 依 Exult `Actor::Item_properties` 順序：力量、敏捷、智力、生命、戰鬥、法力、魔力、訓練、經驗、食物。
     pub props: [i64; 10],
     pub schedule: i64,
+    /// 正在走 usecode 的「走到定點再執行」路徑（遊戲端執行 usecode 前填）。
+    pub walking: bool,
     /// 日程表上這個時段該做的事（遊戲端執行 usecode 前填）：`run_schedule` 換回它。
     pub scheduled: Option<i64>,
     pub alignment: i64,
@@ -759,6 +761,8 @@ fn add_items(list: &mut Vec<ItemEntry>, qty: i64, shape: i64, frame: i64, qualit
 
 /// 火藥桶。
 const KEG_SHAPE: u16 = 704;
+/// Exult 的 `Schedule::walk_to_schedule`。
+const WALK_TO_SCHEDULE: i64 = 32;
 /// 世界物件（非 NPC）在 usecode 裡以 `Value::Ptr(OBJ_BASE + 索引)` 表示。
 const OBJ_BASE: i32 = 1 << 20;
 
@@ -3757,7 +3761,9 @@ impl Vm {
                 }
                 Value::Int(1)
             }
-            "get_schedule_type" => Value::Int(self.npc_of(&p(0)).map_or(0, |n| self.npcs[n].schedule)),
+            // 走在 `path_run_usecode` 的路上時，Exult 回報假的「走向目的地」日程（32）：蛇島法庭靠它
+            // 才不會把還在走的人又重排一次（Exult `get_schedule_type`）。
+            "get_schedule_type" => Value::Int(self.npc_of(&p(0)).map_or(0, |n| if self.game == GameKind::SerpentIsle && self.npcs[n].walking { WALK_TO_SCHEDULE } else { self.npcs[n].schedule })),
             "set_schedule_type" => {
                 if let Some(n) = self.npc_of(&p(0)) {
                     let kind = p(1).int().clamp(0, 255);
@@ -4183,6 +4189,21 @@ mod tests {
         };
         call(&mut vm, "run_schedule");
         assert_eq!(call(&mut vm, "get_schedule_type"), Value::Int(7));
+    }
+
+    #[test]
+    fn an_npc_on_a_usecode_path_reports_the_walking_schedule() {
+        // 蛇島法庭靠這個才不會把還在走的人又排一次。
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        vm.npcs.push(NpcInfo { schedule: 15, ..Default::default() });
+        let id = (0..0x400).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some("get_schedule_type")).expect("intrinsic");
+        vm.stack.push(Value::Int(-1));
+        assert_eq!(vm.call_intrinsic(id, 1), Value::Int(15));
+        vm.npcs[1].walking = true;
+        vm.stack.push(Value::Int(-1));
+        assert_eq!(vm.call_intrinsic(id, 1), Value::Int(32));
     }
 
     #[test]

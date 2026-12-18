@@ -4150,6 +4150,8 @@ impl GameView {
         let slot = self.slot;
         let scheduled: Vec<(usize, u8)> = l.map.npcs.iter().take(l.base_npcs).filter(|n| n.num > 0 && !n.follow).filter_map(|n| Some((n.num, n.kind_at(Some(slot))?))).collect();
         self.talk.update(cx, |t, _| t.set_scheduled(&scheduled));
+        let walking: Vec<usize> = self.walks.iter().map(|w| w.npc).collect();
+        self.talk.update(cx, |t, _| t.set_walking(&walking));
         let Ok(l) = &self.data else { return };
         let combat = self.combat;
         let now: Vec<(usize, u8, u8)> = l
