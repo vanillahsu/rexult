@@ -2206,6 +2206,7 @@ impl GameView {
         if let Some(weapon) = wielded {
             self.weapon_hit(index, Some(0), weapon, cx);
         }
+        self.ammo_hit(index, ammo.filter(|_| d > 1 || bow), harmless);
         self.wounded(index, dmg, kind);
         let wait = self.impact_wait(wielded, shooting, arrival);
         if let Some(absorbed) = block {

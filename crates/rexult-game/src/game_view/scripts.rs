@@ -1212,6 +1212,22 @@ impl GameView {
         }
     }
 
+    /// 不傷人的彈藥打中時另外呼叫的函式（Exult `shape_info.txt` 的 `on_hit_usecode`）：蛇島的催眠箭 0x7e1。
+    /// 原版只有催眠箭會這樣，其他彈藥照舊不呼叫。
+    pub(super) fn ammo_hit(&mut self, victim: usize, ammo: Option<u16>, harmless: bool) {
+        const SLEEP_ARROW: u16 = 568;
+        const SLEEP_ARROW_USECODE: u16 = 0x7e1;
+        if !harmless || ammo != Some(SLEEP_ARROW) || !self.is_si {
+            return;
+        }
+        let Ok(l) = &self.data else { return };
+        let Some(n) = l.map.npcs.get(victim).filter(|n| !n.unused) else { return };
+        let call = Call { function: SLEEP_ARROW_USECODE, at: (n.cur.0, n.cur.1, n.tz), shape: n.shape, frame: n.frame, event: WEAPON_HIT, npc: Some(victim) };
+        if !self.calls.iter().any(|c| c.function == call.function && c.npc == Some(victim)) {
+            self.calls.push(call);
+        }
+    }
+
     /// 劇情用 `weapon` 打中了地圖上的東西：武器有 usecode 就對它跑（隔空取物靠這個，Exult 事件 4）。
     fn object_struck(&mut self, at: (u16, u16, u8), shape: u16, weapon: u16) {
         let Ok(l) = &self.data else { return };
