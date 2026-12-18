@@ -5847,6 +5847,18 @@ impl GameView {
 
     /// `approached`：是對方走過來開口（[`Self::hail`]），否則是玩家找他。
     fn talk_with(&mut self, num: usize, approached: bool, cx: &mut Context<Self>) {
+        // 劇情生出來的角色沒有 NPC 編號，對話函式就是外形的 usecode（Exult 的 `Actor::get_usecode`）。
+        let created = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(num).filter(|n| num >= l.base_npcs && !n.unused).map(|n| (n.shape, n.cur, n.tz)));
+        if let Some((shape, cur, tz)) = created {
+            if self.talk.read(cx).has_function(u32::from(shape)) && !self.talking && self.session.is_none() {
+                // 雙擊先喊一聲並排成「交談」行程，接著他開口（事件 9）才進入對話。
+                self.run_function(shape, (cur.0, cur.1, tz), shape, 0, if approached { 9 } else { 1 }, Caller::Npc(num), cx);
+                if !approached {
+                    self.chat_with = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == num));
+                }
+                return;
+            }
+        }
         if self.data.as_ref().is_ok_and(|l| num >= l.base_npcs) {
             self.status = "牠不會說話".into();
             cx.notify();
