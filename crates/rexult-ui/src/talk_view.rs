@@ -1245,32 +1245,48 @@ impl TalkView {
             // 名字跟著各自的頭像（頭像編號就是 NPC 編號）。
             let who = face.map_or(self.selected, |(shape, _)| usize::try_from(shape).ok());
             let name = who.and_then(|n| self.npcs.iter().find(|(i, _)| *i == n).map(|(_, s)| s.clone()));
-            rows.push(
-                h_flex().flex_none().gap_2().items_start().when_some(im, |d, im| d.child(portrait(im, limit, edge))).child(
-                    v_flex()
-                        .id(("npc-speech", idx))
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .px_3()
-                        .py_2()
-                        .bg(parchment)
-                        .text_color(ink)
-                        .border_2()
-                        .border_color(edge)
-                        .rounded_md()
-                        // 不是正在說話的那一位稍微淡一點。
-                        .when(!speaking, |d| d.opacity(0.75))
-                        .when_some(name, |d, n| d.child(div().text_sm().font_weight(FontWeight::BOLD).child(n)))
-                        .children(lines.into_iter().map(|(note, t)| if note { div().text_sm().child(format!("（{t}）")) } else { div().child(t) }))
-                        .when(advance_on_click, |d| {
-                            d.cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
-                                t.advance();
-                                cx.notify();
-                            }))
-                        }),
-                ),
-            );
+            // 大張的臉（混沌之蛇、守護者，寬度 119 以上）：原版不加框、置中，台詞放在畫面下方正中央（Exult `set_face_rect`）。
+            let scale = if self.compact { 2.0 } else { 3.0 };
+            let large = im.as_ref().is_some_and(|i| i32::from(i.size(0).width) as f32 / scale >= 119.0);
+            let panel = v_flex()
+                .id(("npc-speech", idx))
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .bg(parchment)
+                .text_color(ink)
+                .border_2()
+                .border_color(edge)
+                .rounded_md()
+                // 不是正在說話的那一位稍微淡一點。
+                .when(!speaking, |d| d.opacity(0.75))
+                .when_some(name, |d, n| d.child(div().text_sm().font_weight(FontWeight::BOLD).child(n)))
+                .children(lines.into_iter().map(|(note, t)| if note { div().text_sm().child(format!("（{t}）")) } else { div().child(t) }))
+                .when(advance_on_click, |d| {
+                    d.cursor_pointer().on_click(cx.listener(|t, _, _, cx| {
+                        t.advance();
+                        cx.notify();
+                    }))
+                });
+            let row = match im {
+                Some(im) if large => {
+                    let size = im.size(0);
+                    let (w, h) = (i32::from(size.width) as f32, i32::from(size.height).max(1) as f32);
+                    let shown = h.min(limit);
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(shown))
+                        .child(div().absolute().inset_0().flex().justify_center().child(img(im).w(px(w * shown / h)).h(px(shown))))
+                        .child(div().absolute().bottom_0().left(relative(0.2)).w(relative(0.6)).child(panel.text_color(rgb(0x9c1010))))
+                }
+                Some(im) => h_flex().flex_none().gap_2().items_start().child(portrait(im, limit, edge)).child(panel),
+                None => h_flex().flex_none().gap_2().items_start().child(panel),
+            };
+            rows.push(row);
         }
         let top = v_flex().id("talk-faces").flex_1().min_h_0().overflow_y_scroll().gap_2().p_2().children(rows);
         let choices: gpui::AnyElement = match state {
