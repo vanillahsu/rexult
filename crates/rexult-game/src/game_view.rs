@@ -1231,7 +1231,7 @@ impl GameView {
             // 重新開始時不重播當下正在跑的 script。
             self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
         }
-        let story = self.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(scripts::Running::in_story) || self.session.is_some();
+        let story = self.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| self.story_script(r)) || self.session.is_some();
         if self.fade.watch(story) {
             cx.notify();
         }
@@ -2499,7 +2499,7 @@ impl GameView {
     /// 開著任何視窗（Exult 的 gump 會暫停遊戲），或戰鬥中按了暫停。劇情進行中不停。
     /// 有劇情正在進行（昏迷、睡覺、對話、排隊的呼叫、會結束的 script、走到定點的回呼）。
     fn story_running(&self) -> bool {
-        self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || !self.walks.is_empty() || self.scripts.iter().any(scripts::Running::in_story)
+        self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || !self.walks.is_empty() || self.scripts.iter().any(|r| self.story_script(r))
     }
 
     fn paused(&self) -> bool {

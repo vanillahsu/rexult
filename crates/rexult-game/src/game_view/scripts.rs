@@ -111,6 +111,21 @@ pub(crate) struct Running {
 /// 不該擋住 NPC 開口。
 const SOON: u64 = 40;
 
+impl GameView {
+    /// 這個 script 算不算劇情：隔一陣子重新呼叫自己 shape 的 usecode 的（長矛兵的閃爍）是背景動作。
+    pub(crate) fn story_script(&self, r: &Running) -> bool {
+        if !r.in_story() {
+            return false;
+        }
+        let shape = match r.target {
+            Target::Npc(n) => self.data.as_ref().ok().and_then(|l| l.map.npcs.get(n)).map(|x| x.shape),
+            Target::Obj { shape, .. } => Some(shape),
+            _ => None,
+        };
+        !shape.is_some_and(|s| r.script.only_calls(i64::from(s)))
+    }
+}
+
 impl Running {
     pub(crate) fn imminent(&self) -> bool {
         self.wait <= SOON && self.in_story()

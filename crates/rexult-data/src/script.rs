@@ -81,6 +81,16 @@ impl Script {
         }
     }
 
+    /// 剩下的只有「呼叫函式 `f`」一件事（前面可有 `dont_halt` 之類的前綴）：
+    /// 角色用它隔一陣子重新呼叫自己的 usecode（蛇島騎士試煉的長矛兵閃爍），是背景動作，不是劇情。
+    pub fn only_calls(&self, f: i64) -> bool {
+        let mut rest = self.ops.get(self.ip..).unwrap_or_default();
+        while let [Cell::Int(0x23 | 0x2c), tail @ ..] = rest {
+            rest = tail;
+        }
+        matches!(rest, [Cell::Int(0x55), Cell::Int(g)] | [Cell::Int(0x55), Cell::Int(g), Cell::Int(0)] if *g == f)
+    }
+
     pub fn new(ops: Vec<Cell>) -> Self {
         let mut s = Script { ops, ip: 0, no_halt: false, must_finish: false };
         for c in &s.ops {
@@ -426,6 +436,16 @@ mod tests {
         s.finish(&mut w);
         assert!(s.done());
         assert_eq!(w.log, ["lift1"]);
+    }
+
+    #[test]
+    fn a_script_that_only_calls_one_function_is_recognised() {
+        assert!(ints(&[0x23, 0x55, 228, 0]).only_calls(228));
+        assert!(ints(&[0x55, 228]).only_calls(228));
+        assert!(!ints(&[0x23, 0x55, 228, 0]).only_calls(229));
+        // 先做別的事再呼叫，就是劇情。
+        assert!(!ints(&[0x39, 0x55, 228]).only_calls(228));
+        assert!(!ints(&[0x55, 228, 0x39]).only_calls(228));
     }
 
     #[test]

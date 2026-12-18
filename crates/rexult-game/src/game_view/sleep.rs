@@ -4,10 +4,7 @@ use std::sync::Arc;
 
 use rexult_data::walk::Collision;
 
-use super::{
-    scripts::{Call, Running},
-    GameView, Loaded,
-};
+use super::{scripts::Call, GameView, Loaded};
 use gpui_kit::Context;
 
 /// Exult `SleepUsecode`。
@@ -95,7 +92,7 @@ impl GameView {
 
     /// 每個 tick：睡覺 usecode 沒把人叫醒時的保底。
     pub(super) fn watch_nap(&mut self) {
-        let busy = !self.calls.is_empty() || self.session.is_some() || self.scripts.iter().any(Running::in_story);
+        let busy = !self.calls.is_empty() || self.session.is_some() || self.scripts.iter().any(|r| self.story_script(r));
         let Some(nap) = &mut self.napping else { return };
         nap.idle = if busy { 0 } else { nap.idle + 1 };
         if nap.idle >= STUCK_TICKS {
