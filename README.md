@@ -26,6 +26,7 @@
 - 套用譯文時，告示和路牌上仍是原文符文。
 - usecode 的 32 位元指令、class／method 指令和 `CALLO` 尚未支援。
 - 有些 NPC 行程動作只停步、沒有影格。
+- 蛇島騎士試煉的鑰匙謎題沒有走通：競技場打倒 cyclops 和魔法小鬼後，找不到持鑰匙的狼與開出口門的條件，驗證時是傳送略過；Fawn 審判（旗標 0x170–0x172、`0x7f8`／`0x939` 那組腳本）的起點還沒找到，Lady Yelinda 那段後續劇情觸發不出來。
 
 ```bash
 cargo run -p rexult-cli -- export "/Library/Application Support/Exult/blackgate" -o translations/bg.zh-TW.json
