@@ -6558,8 +6558,9 @@ impl Render for GameView {
                         )
                     })
                     .when(talking && !self.talk.read(cx).targeting(), |d| {
-                        let height = f32::from(self.view_bounds().size.height);
-                        self.talk.update(cx, |t, _| t.set_area_height(height));
+                        let size = self.view_bounds().size;
+                        let (width, height) = (f32::from(size.width), f32::from(size.height));
+                        self.talk.update(cx, |t, _| t.set_area_size(width, height));
                         d.child(div().absolute().top_0().bottom_0().left_0().right_0().child(self.talk.clone()))
                     })
                     .children(cursor),
