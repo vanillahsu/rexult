@@ -1060,7 +1060,12 @@ impl Vm {
             }
             "find_nearby" => {
                 let Some(c) = self.pos_of(&p(0)) else { return Value::Array(vec![]) };
-                let (shape, mask) = (p(1).int(), p(3).int());
+                // shape 給成陣列時取第一項（Exult `find_nearby`：修「閃電鞭獻祭」等銀種子的呼叫）。
+                let shape = match p(1) {
+                    Value::Array(a) => a.first().map_or(0, Value::int),
+                    v => v.int(),
+                };
+                let mask = p(3).int();
                 // 遮罩 0x10 才看得到蛋（Exult `Check_mask`）。
                 let mut found = self.find_near(c, shape, p(2).int(), mask & 0x10 == 0 || shape == -359, mask & 0x10 != 0);
                 // Exult 的遮罩：4 只要 NPC（指定了 shape 時單獨的 4 不算）、8 只要活著的 NPC。
