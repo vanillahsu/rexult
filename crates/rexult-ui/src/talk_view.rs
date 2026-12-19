@@ -264,13 +264,11 @@ impl TalkView {
         }
     }
 
-    /// 遊戲內：對世界物件執行 usecode（雙擊事件）。`objs` 是物件快照，`item` 是被點的那個；
+    /// 遊戲內：對世界物件執行 usecode（雙擊事件）。`call` 為 `(item, func, event)`，`objs` 是物件快照；
     /// `npc_pos` 讓 usecode 看得到 NPC 的位置。執行後用 [`Self::take_world`] 取回變更。
     pub fn start_object(
         &mut self,
-        item: usize,
-        func: u32,
-        event: i64,
+        (item, func, event): (usize, u32, i64),
         objs: Vec<WorldObj>,
         npc_pos: &[(usize, (i64, i64, i64))],
         hour: i64,

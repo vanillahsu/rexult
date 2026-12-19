@@ -2561,19 +2561,14 @@ impl GameView {
         out
     }
 
-    /// 一件放在 gump 裡的物品（以中心座標 `(cx0, cy0)`，gump 錨點座標系）。
+    /// 一件放在 gump 裡的物品（以中心座標 `center`，gump 錨點座標系）。
     fn gump_item(
         &mut self,
         id: (&'static str, usize),
-        shape: u16,
-        frame: u8,
-        qty: u16,
-        quality: u8,
-        center: (i32, i32),
-        anchor: (f32, f32),
+        (shape, frame, qty, quality): (u16, u8, u16, u8),
+        (center, anchor, hot): ((i32, i32), (f32, f32), Option<f32>),
         cx: &mut Context<Self>,
         on_left: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
-        hot: Option<f32>,
     ) -> Option<gpui::AnyElement> {
         let (im, w, h, _, _) = self.gump_art.get(false, shape, frame)?;
         let (w, h) = hot.map_or((w, h), |sz| (sz, sz));
@@ -2674,7 +2669,7 @@ impl GameView {
             for (pos, &n) in self.lay_out(&open, &visible, area).into_iter().zip(&visible) {
                 let (shape, frame, qty, quality) = items[n];
                 let from = open.clone();
-                if let Some(e) = self.gump_item(("citem", n), shape, frame, qty, quality, pos, origin, cx, move |t, n, cx| t.use_from_container(from.clone(), n, cx), None) {
+                if let Some(e) = self.gump_item(("citem", n), (shape, frame, qty, quality), (pos, origin, None), cx, move |t, n, cx| t.use_from_container(from.clone(), n, cx)) {
                     kids.push(e);
                 }
             }
@@ -2741,7 +2736,7 @@ impl GameView {
                         (pos, None)
                     };
                     shown.insert(n);
-                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.use_from_npc(n, cx), hot) {
+                    if let Some(e) = self.gump_item(("nitem", n), (shape, frame, qty, items[n].quality), (pos, origin, hot), cx, |t, n, cx| t.use_from_npc(n, cx)) {
                         kids.push(e);
                     }
                 }
@@ -2790,7 +2785,7 @@ impl GameView {
                 self.areas.push((Win::NpcPack, self.cur_root.0 + origin.0, self.cur_root.1 + origin.1, area));
                 for (pos, &n) in self.lay_out(&ContRef::top(Root::Npc(num)), &rest, area).into_iter().zip(rest.iter()) {
                     let (shape, frame, qty) = (items[n].shape, items[n].frame, items[n].quantity);
-                    if let Some(e) = self.gump_item(("nitem", n), shape, frame, qty, items[n].quality, pos, origin, cx, |t, n, cx| t.use_from_npc(n, cx), None) {
+                    if let Some(e) = self.gump_item(("nitem", n), (shape, frame, qty, items[n].quality), (pos, origin, None), cx, |t, n, cx| t.use_from_npc(n, cx)) {
                         kids.push(e);
                     }
                 }
@@ -2998,7 +2993,7 @@ impl GameView {
                     (pos, None)
                 };
                 shown_in_actor.insert(n);
-                if let Some(e) = self.gump_item(("worn", n), shape, frame, qty, self.inventory[n].quality, pos, origin, cx, |t, n, cx| t.toggle_equip(n, cx), hot) {
+                if let Some(e) = self.gump_item(("worn", n), (shape, frame, qty, self.inventory[n].quality), (pos, origin, hot), cx, |t, n, cx| t.toggle_equip(n, cx)) {
                     kids.push(e);
                 }
             }
@@ -3047,28 +3042,17 @@ impl GameView {
             self.areas.push((Win::Pack, self.cur_root.0 + origin.0, self.cur_root.1 + origin.1, area));
             for (pos, &n) in self.lay_out(&ContRef::top(Root::Inv), &rest, area).into_iter().zip(rest.iter()) {
                 let (shape, frame, qty) = (self.inventory[n].shape, self.inventory[n].frame, self.inventory[n].quantity);
-                if let Some(e) = self.gump_item(
-                    ("pack", n),
-                    shape,
-                    frame,
-                    qty,
-                    self.inventory[n].quality,
-                    pos,
-                    origin,
-                    cx,
-                    |t, n, cx| {
-                        let Some(sh) = t.inventory.get(n).map(|i| i.shape) else { return };
-                        let eq = t.data.as_ref().is_ok_and(|l| l.ready.get(&sh).is_some_and(|&s| s != 0));
-                        if t.is_container(sh) {
-                            t.activate_container(ContRef::top(Root::Inv), n, sh, cx)
-                        } else if eq {
-                            t.toggle_equip(n, cx)
-                        } else {
-                            t.use_item(vec![n], cx)
-                        }
-                    },
-                    None,
-                ) {
+                if let Some(e) = self.gump_item(("pack", n), (shape, frame, qty, self.inventory[n].quality), (pos, origin, None), cx, |t, n, cx| {
+                    let Some(sh) = t.inventory.get(n).map(|i| i.shape) else { return };
+                    let eq = t.data.as_ref().is_ok_and(|l| l.ready.get(&sh).is_some_and(|&s| s != 0));
+                    if t.is_container(sh) {
+                        t.activate_container(ContRef::top(Root::Inv), n, sh, cx)
+                    } else if eq {
+                        t.toggle_equip(n, cx)
+                    } else {
+                        t.use_item(vec![n], cx)
+                    }
+                }) {
                     kids.push(e);
                 }
             }
@@ -3554,7 +3538,7 @@ impl GameView {
         if let Some(reach) = self.reach_check() {
             self.talk.update(cx, |t, _| t.set_reach(reach));
         }
-        self.talk.update(cx, |t, _| t.start_object(item_idx, shape as u32, 1, base, &npc_pos, hour, conts));
+        self.talk.update(cx, |t, _| t.start_object((item_idx, shape as u32, 1), base, &npc_pos, hour, conts));
         if self.talk.read(cx).active() {
             self.talking = true; // 物件說了話（告示、書…）：顯示對話框，結束時再套用變更
             if self.talk.read(cx).targeting() {
@@ -3659,7 +3643,7 @@ impl GameView {
         self.push_props(cx);
         self.talk.update(cx, |t, _| {
             t.set_held(item_idx, owner, at_in_list);
-            t.start_object(item_idx, function.unwrap_or(shape).into(), event, base, &npc_pos, hour, conts);
+            t.start_object((item_idx, function.unwrap_or(shape).into(), event), base, &npc_pos, hour, conts);
         });
         if self.talk.read(cx).active() {
             self.talking = true;
@@ -3674,7 +3658,7 @@ impl GameView {
 
     /// usecode 蛋啟動：以蛋當 item 執行函式 `fun`（事件 3 = egg_proximity）。
     fn run_egg(&mut self, fun: u16, pos: (u16, u16, u8), shape: u16, frame: u8, cx: &mut Context<Self>) {
-        self.run_function(fun, pos, shape, frame, 3, Caller::Egg, cx);
+        self.run_function(fun, pos, (shape, frame), 3, Caller::Egg, cx);
     }
 
     /// 以主角為施法者執行法術 usecode（`0x640 + 法術編號`，事件 1）。
@@ -3856,7 +3840,7 @@ impl GameView {
         // Exult 施法時會把視窗全部收起來。
         self.close_all();
         self.status = format!("施放第 {} 圈法術 #{}", circle, spell % 8 + 1).into();
-        self.run_function(0x640 + spell as u16, (x, y, z), 0, 0, 1, Caller::Npc(0), cx);
+        self.run_function(0x640 + spell as u16, (x, y, z), (0, 0), 1, Caller::Npc(0), cx);
     }
 
     /// 執行 script 排定的 usecode 呼叫。
@@ -3878,10 +3862,10 @@ impl GameView {
                 return;
             }
         }
-        self.run_function(c.function, c.at, c.shape, c.frame, c.event, who, cx);
+        self.run_function(c.function, c.at, (c.shape, c.frame), c.event, who, cx);
     }
 
-    fn run_function(&mut self, fun: u16, (x, y, z): (u16, u16, u8), shape: u16, frame: u8, event: i64, who: Caller, cx: &mut Context<Self>) {
+    fn run_function(&mut self, fun: u16, (x, y, z): (u16, u16, u8), (shape, frame): (u16, u8), event: i64, who: Caller, cx: &mut Context<Self>) {
         use rexult_data::map::ObjKind;
         if self.talking || self.session.is_some() || !self.talk.read(cx).has_function(fun as u32) {
             return;
@@ -3926,7 +3910,7 @@ impl GameView {
         if let Some(reach) = self.reach_check() {
             self.talk.update(cx, |t, _| t.set_reach(reach));
         }
-        self.talk.update(cx, |t, _| t.start_object(egg_idx, fun as u32, event, base, &npc_pos, hour, conts));
+        self.talk.update(cx, |t, _| t.start_object((egg_idx, fun as u32, event), base, &npc_pos, hour, conts));
         if self.talk.read(cx).active() {
             self.talking = true;
             if self.talk.read(cx).targeting() {
@@ -5886,7 +5870,7 @@ impl GameView {
         if let Some((shape, cur, tz)) = created {
             if self.talk.read(cx).has_function(u32::from(shape)) && !self.talking && self.session.is_none() {
                 // 雙擊先喊一聲並排成「交談」行程，接著他開口（事件 9）才進入對話。
-                self.run_function(shape, (cur.0, cur.1, tz), shape, 0, if approached { 9 } else { 1 }, Caller::Npc(num), cx);
+                self.run_function(shape, (cur.0, cur.1, tz), (shape, 0), if approached { 9 } else { 1 }, Caller::Npc(num), cx);
                 if !approached {
                     self.chat_with = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == num));
                 }
