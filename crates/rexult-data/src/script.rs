@@ -281,7 +281,7 @@ impl Script {
                     i += 1;
                     w.sfx(self.int(at + 1));
                 }
-                // 語音、復活：還沒做（復活沒有參數）。
+                // 語音交給 `speech`（遊戲端會播）；復活沒有參數，兩款遊戲的 usecode 都沒有哪個腳本用到它，所以空著。
                 0x56 => {
                     i += 1;
                     let track = self.int(i as usize);
