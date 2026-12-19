@@ -44,6 +44,12 @@ pub(super) fn merge_into(list: &mut [Item], item: Item, si: bool, ammo: bool) ->
     Ok(at)
 }
 
+/// 清單（含袋子裡面）有沒有鑰匙環。
+pub(super) fn holds_ring(list: &[Item]) -> bool {
+    const KEYRING: u16 = 485;
+    list.iter().any(|i| i.shape == KEYRING || holds_ring(&i.children))
+}
+
 impl GameView {
     /// 拉桿按勾勾（`ok`）或 Esc。拿 0 個等於取消。
     pub(super) fn finish_split(&mut self, ok: bool, cx: &mut Context<Self>) {

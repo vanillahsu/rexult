@@ -5096,6 +5096,18 @@ impl GameView {
                 let stack = self.data.as_ref().is_ok_and(|l| l.infos.get(item.shape).class == 3);
                 // 放到隊友的背包上是收著，放到他身上的格子是穿上。
                 item.stowed = matches!(to.root, Root::Npc(_)) && over == Some(Win::NpcPack);
+                // 蛇島：鑰匙放進帶著鑰匙環的容器，直接併進環（Exult `add_quantity` 的 `Add2keyring`）。
+                if self.is_si && item.shape == rexult_data::state::KEY_SHAPE && !(21..=23).contains(&item.frame) && item.quantity > 0 {
+                    let ringed = self.list_of(&to).is_some_and(|list| stacks::holds_ring(list));
+                    let quality = item.quantity;
+                    let merged = ringed && self.talk.update(cx, |t, _| t.add_to_keyring(quality));
+                    if merged {
+                        self.status = format!("{name}併進了鑰匙環").into();
+                        self.dirty = true;
+                        cx.notify();
+                        return;
+                    }
+                }
                 let Some(list) = self.list_of(&to) else { return };
                 // 併進去的那一疊可能不在清單最後面，穿上時要指到它。
                 let at = match if stack { stacks::merge_into(list, item, si, ammo) } else { Err(item) } {

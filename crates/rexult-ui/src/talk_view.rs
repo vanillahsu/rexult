@@ -626,6 +626,11 @@ impl TalkView {
         self.vm.as_ref().map_or_else(|_| Vec::new(), |vm| vm.keyring.iter().copied().collect())
     }
 
+    /// 鑰匙 `quality` 還沒上環就併進去；回傳有沒有併。
+    pub fn add_to_keyring(&mut self, quality: u16) -> bool {
+        self.vm.as_mut().is_ok_and(|vm| vm.keyring.insert(quality))
+    }
+
     pub fn set_keyring(&mut self, keys: &[u16]) {
         if let Ok(vm) = &mut self.vm {
             vm.keyring = keys.iter().copied().collect();

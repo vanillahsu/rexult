@@ -774,6 +774,8 @@ fn add_items(list: &mut Vec<ItemEntry>, qty: i64, shape: i64, frame: i64, qualit
     }
 }
 
+/// 蛇島的鑰匙環。
+const KEYRING_SHAPE: u16 = 485;
 /// 火藥桶。
 const KEG_SHAPE: u16 = 704;
 /// Exult 的 `Schedule::walk_to_schedule`。
@@ -1364,6 +1366,16 @@ impl Vm {
             self.book[circle] &= !bit;
         }
         had != on
+    }
+
+    /// 蛇島：帶著鑰匙環的人拿到一把還沒上環的鑰匙，鑰匙直接併進環、不留實體
+    /// （Exult `Container_game_object::add_quantity` 的 `Add2keyring`；火、冰、黑岩鑰匙除外）。
+    fn merge_key(&mut self, owner: Result<usize, usize>, qty: i64, shape: i64, frame: i64, quality: i64) -> bool {
+        if self.game != GameKind::SerpentIsle || shape != i64::from(crate::state::KEY_SHAPE) || qty != 1 || (21..=23).contains(&frame) || !(0..=0xffff).contains(&quality) || quality == 0 {
+            return false;
+        }
+        let ringed = self.list_mut_of(owner).is_some_and(|l| l.iter().any(|i| i.0 == KEYRING_SHAPE));
+        ringed && self.keyring.insert(quality as u16)
     }
 
     fn list_mut_of(&mut self, owner: Result<usize, usize>) -> Option<&mut Vec<ItemEntry>> {
@@ -4107,14 +4119,21 @@ impl Vm {
             // 回傳非零的話，蛇島的傳送風暴會以為沒放成，同一件東西再發給主角和隊伍。
             "add_cont_items" => {
                 let owner = self.npc_of(&p(0)).map(Ok).or_else(|| self.obj_of(&p(0)).map(Err));
-                if let Some(list) = owner.and_then(|w| self.list_mut_of(w)) {
-                    add_items(list, p(1).int(), p(2).int(), p(4).int(), p(3).int());
+                if let Some(w) = owner {
+                    if !self.merge_key(w, p(1).int(), p(2).int(), p(4).int(), p(3).int()) {
+                        if let Some(list) = self.list_mut_of(w) {
+                            add_items(list, p(1).int(), p(2).int(), p(4).int(), p(3).int());
+                        }
+                    }
                 }
                 Value::Int(0)
             }
             // add_party_items 回傳拿到東西的隊員。
             "add_party_items" => {
                 let (qty, shape) = (p(0).int(), p(1).int());
+                if self.merge_key(Ok(0), qty, shape, p(3).int(), p(2).int()) {
+                    return Value::Array(vec![Value::Ptr(0)]);
+                }
                 match self.list_mut_of(Ok(0)) {
                     Some(list) if qty > 0 && shape >= 0 => {
                         add_items(list, qty, shape, p(3).int(), p(2).int());
@@ -4441,6 +4460,20 @@ mod tests {
         call("add_cont_items", &[-356, 4, 419, -359, -359]);
         assert_eq!(call("remove_party_items", &[5, 419, -359, -359]), (Value::Int(0), 4));
         assert_eq!(call("remove_party_items", &[-359, 419, -359, -359]), (Value::Int(1), 0));
+    }
+
+    #[test]
+    fn a_key_given_to_someone_with_the_key_ring_joins_the_ring() {
+        let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+        let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+        vm.npcs.push(NpcInfo::default());
+        assert!(!vm.merge_key(Ok(0), 1, 641, 0, 63), "沒有鑰匙環就照常拿著");
+        add_items(&mut vm.inv, 1, 485, 0, 0);
+        assert!(!vm.merge_key(Ok(0), 1, 641, 22, 63), "火、冰、黑岩鑰匙不上環");
+        assert!(vm.merge_key(Ok(0), 1, 641, 0, 63));
+        assert!(vm.keyring.contains(&63));
+        assert!(!vm.merge_key(Ok(0), 1, 641, 0, 63), "已經在環上的鑰匙留成實體");
+        assert!(!vm.merge_key(Ok(0), 1, 623, 0, 64), "只有鑰匙");
     }
 
     #[test]
