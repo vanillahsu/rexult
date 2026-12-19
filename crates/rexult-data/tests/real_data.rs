@@ -757,7 +757,10 @@ fn collision_rebuild_is_fast_enough() {
     let _ = rexult_data::walk::Collision::build(&m, &infos);
     let ms = t.elapsed().as_millis();
     eprintln!("DIAG collision build {ms} ms");
-    assert!(ms < 1500);
+    // 未最佳化的建置本來就慢好幾倍，只在 `--release` 檢查耗時。
+    if !cfg!(debug_assertions) {
+        assert!(ms < 1500);
+    }
 }
 
 #[test]
