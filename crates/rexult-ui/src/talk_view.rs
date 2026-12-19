@@ -192,8 +192,13 @@ impl TalkView {
 
     /// 放大方式換了：重做留著的影像。
     pub fn refresh_images(&mut self) {
+        self.face_cache.clear();
         if self.avatar_face.is_some() {
             self.avatar_face = self.face_image(0, 0);
+        }
+        if let Some(s) = self.faces_on.speaker {
+            let f = self.faces_on.slots.iter().find(|x| x.shape == s).map_or(0, |x| x.frame);
+            self.face = self.face_image(s, f);
         }
     }
 
@@ -202,6 +207,7 @@ impl TalkView {
     pub fn start_in_game(&mut self, npc: usize, hour: i64, approached: bool) {
         if !self.compact {
             self.compact = true;
+            self.face_cache.clear();
             self.avatar_face = self.face_image(0, 0);
         }
         self.use_patch = self.patch.is_some();
@@ -1162,8 +1168,8 @@ impl TalkView {
             }
             (State::Number(ask, v), "left" | "down" | "right" | "up" | "home" | "end") => {
                 let to = match key {
-                    "left" | "down" => v - ask.step,
-                    "right" | "up" => v + ask.step,
+                    "left" | "down" => v.saturating_sub(ask.step),
+                    "right" | "up" => v.saturating_add(ask.step),
                     "home" => ask.min,
                     _ => ask.max,
                 };
@@ -1580,11 +1586,11 @@ impl Faces {
             // 已在畫面上的臉不換影格，要換用 `change_npc_face0/1`（Exult `show_face`）。
             Some(_) => {}
             None => {
+                let slot = usize::try_from(slot).map_or(self.slots.len().min(Self::MAX - 1), |s| s.min(Self::MAX - 1));
+                self.slots.retain(|f| f.slot != slot);
                 if self.slots.len() >= Self::MAX {
                     self.slots.retain(|f| f.slot != Self::MAX - 1);
                 }
-                let slot = usize::try_from(slot).map_or(self.slots.len(), |s| s.min(Self::MAX - 1));
-                self.slots.retain(|f| f.slot != slot);
                 self.slots.push(FaceSlot { slot, shape, frame, lines: Vec::new() });
                 self.slots.sort_by_key(|f| f.slot);
             }

@@ -102,7 +102,7 @@ fn smooth_corner(s: &Source, lum: &[[i32; 3]], x: i32, y: i32, sx: i32, sy: i32)
 pub fn upscale(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode) -> Vec<u8> {
     let (wu, hu, ku) = (w as usize, h as usize, k as usize);
     let (px, _) = rgba.as_chunks::<4>();
-    if px.len() < wu * hu || k == 0 {
+    if px.len() < wu * hu || k == 0 || w == 0 || h == 0 {
         return vec![0; wu * hu * ku * ku * 4];
     }
     let src = Source { px, w: w as i32, h: h as i32 };

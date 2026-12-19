@@ -60,16 +60,17 @@ impl MapView {
     pub fn new(game: &GameDir, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = (|| -> Result<Loaded, String> {
             let e = |e: rexult_data::Error| e.to_string();
+            let infos = ShapeInfos::load(game).map_err(e)?;
             let mut map = WorldMap::load(game).map_err(e)?;
-            map.add_initial_state(game, &ShapeInfos::load(game).map_err(e)?).map_err(e)?;
+            map.add_initial_state(game, &infos).map_err(e)?;
             let pal = Palette::from_flex(&Flex::open(game.file("PALETTES.FLX").map_err(e)?).map_err(e)?, 0).map_err(e)?;
             let shapes = Flex::open(game.file("SHAPES.VGA").map_err(e)?).map_err(e)?;
-            let mut renderer = MapRenderer::new(&shapes, ShapeInfos::load(game).map_err(e)?, pal);
+            let mut renderer = MapRenderer::new(&shapes, infos.clone(), pal);
             if let Ok(t) = game.file("XFORM.TBL").map_err(e).and_then(|p| Flex::open(p).map_err(e)) {
                 renderer.set_xforms(&t);
             }
-            let col = Arc::new(rexult_data::walk::Collision::build(&map, &ShapeInfos::load(game).map_err(e)?));
-            Ok(Loaded { time: None, map, renderer, col, infos: ShapeInfos::load(game).map_err(e)? })
+            let col = Arc::new(rexult_data::walk::Collision::build(&map, &infos));
+            Ok(Loaded { time: None, map, renderer, col, infos })
         })();
         // 全圖縮圖：每 6 tile 取 1 像素 → 512×512。
         let mini = data.as_ref().ok().and_then(|l| {
@@ -217,6 +218,9 @@ impl MapView {
     fn npc_at(&self, pos: Point<Pixels>) -> Option<usize> {
         let l = self.data.as_ref().ok()?;
         let b = self.surface_bounds;
+        if b.size.width <= px(0.0) || b.size.height <= px(0.0) {
+            return None;
+        }
         let wx = self.tx * 8.0 + f32::from(pos.x - b.origin.x) / self.scale as f32;
         let wy = self.ty * 8.0 + f32::from(pos.y - b.origin.y) / self.scale as f32;
         l.map.npc_at_pixel(wx as i32, wy as i32)
@@ -304,6 +308,9 @@ impl Render for MapView {
                                 MouseButton::Left,
                                 cx.listener(|t, ev: &MouseDownEvent, _, cx| {
                                     let b = t.mini_bounds;
+                                    if b.size.width <= px(0.0) || b.size.height <= px(0.0) {
+                                        return;
+                                    }
                                     let fx = ((ev.position.x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
                                     let fy = ((ev.position.y - b.origin.y) / b.size.height).clamp(0.0, 1.0);
                                     t.jump(fx * TILES_PER_SIDE as f32, fy * TILES_PER_SIDE as f32);
@@ -407,7 +414,7 @@ impl Render for MapView {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(format!("tile ({}, {})，視野 {}×{}\n拖曳地圖平移。固定物件（牆、地板、家具、樹）已繪製；可移動物件與 NPC 尚未載入。", self.tx as i32, self.ty as i32, w, h)),
+                            .child(format!("tile ({}, {})，視野 {}×{}\n拖曳地圖平移，點擊 NPC 可檢視；已載入固定物件、可移動物件與 NPC。", self.tx as i32, self.ty as i32, w, h)),
                     ),
             )
             .child(

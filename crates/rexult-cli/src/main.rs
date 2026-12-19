@@ -31,6 +31,7 @@ rexult — Ultima VII（DOS）資料工具
   rexult talk    <遊戲目錄> <NPC編號> [--pick '答1,答2,bye'] [--usecode <補丁目錄內的 usecode>] [--hour H]
                  以 usecode 虛擬機與 NPC 對話（互動：輸入選項編號；--pick 以答案文字或編號自動回答，用完後選 bye）
   rexult paperdoll <遊戲目錄> -o <圖.png> [--scale N]   蛇島：輸出主角紙娃娃疊圖（檢查用）
+  rexult dialog  <遊戲目錄> -o <圖.png> [--face N] [--scale N]  輸出對話框預覽 PNG
   rexult fill    <翻譯檔.json>        相同原文自動套用已有譯文
 
 <遊戲目錄> 可為安裝根目錄或其 STATIC 子目錄。--merge 會保留 -o 檔案中既有的譯文。";
@@ -149,7 +150,17 @@ fn write_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32, scale: u32) ->
 
 fn run() -> R<()> {
     let a = parse_args()?;
-    let cmd = a.pos.first().map(String::as_str).ok_or("缺少子命令")?;
+    let cmd = match a.pos.first().map(String::as_str) {
+        Some("help") => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Some(c) => c,
+        None => {
+            eprintln!("{USAGE}");
+            return Err("缺少子命令".into());
+        }
+    };
     let dir = || -> R<GameDir> { Ok(GameDir::detect(a.pos.get(1).ok_or("缺少遊戲目錄")?, a.game)?) };
     match cmd {
         "info" => {
@@ -291,7 +302,8 @@ fn run() -> R<()> {
                 }
             };
             let bg = shape::parse_shape(pdv.get(123).ok_or("沒有紙娃娃底圖")?)?;
-            blit(&mut canvas, &bg[0], bg[0].xleft, bg[0].yabove);
+            let bg0 = bg.first().ok_or("紙娃娃底圖沒有影格")?;
+            blit(&mut canvas, bg0, bg0.xleft, bg0.yabove);
             for l in &layers {
                 let (flex, dx, dy) = if l.pd { (&pdv, 26 + l.x, l.y) } else { (&shapes, 26 + l.x, l.y) };
                 let Some(frames) = flex.get(l.shape as usize).and_then(|r| shape::parse_shape(r).ok()) else { continue };
@@ -551,16 +563,20 @@ fn run() -> R<()> {
                         for (i, t) in answers.iter().enumerate() {
                             println!("  [{}] {t}", i + 1);
                         }
+                        if answers.is_empty() {
+                            break;
+                        }
                         let idx = if scripted {
                             let want = picks.pop_front();
                             match want {
                                 Some(w) => answers.iter().position(|t| t.eq_ignore_ascii_case(&w)).or_else(|| w.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&n| n < answers.len())),
-                                None => answers.iter().position(|t| t.eq_ignore_ascii_case("bye")).or(Some(answers.len() - 1)),
+                                None => answers.iter().position(|t| t.eq_ignore_ascii_case("bye")).or_else(|| answers.len().checked_sub(1)),
                             }
-                            .unwrap_or_else(|| {
+                            .or_else(|| {
                                 eprintln!("（--pick 的答案不在選項內，改選 bye／最後一項）");
-                                answers.iter().position(|t| t.eq_ignore_ascii_case("bye")).unwrap_or(answers.len() - 1)
+                                answers.iter().position(|t| t.eq_ignore_ascii_case("bye")).or_else(|| answers.len().checked_sub(1))
                             })
+                            .unwrap_or(0)
                         } else {
                             print!("> ");
                             std::io::stdout().flush()?;
@@ -632,7 +648,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("錯誤：{e}\n\n{USAGE}");
+            eprintln!("錯誤：{e}");
             ExitCode::FAILURE
         }
     }

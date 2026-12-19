@@ -155,6 +155,9 @@ impl Viewer {
     }
 
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.visible.is_empty() {
+            return;
+        }
         let Some(cur) = self.selected else { return };
         let pos = self.visible.iter().position(|&i| i == cur).unwrap_or(0) as isize;
         let next = (pos + delta).clamp(0, self.visible.len() as isize - 1);
@@ -254,7 +257,7 @@ impl Viewer {
         // 同一個 usecode 函式的前後文（key 前綴相同者）。
         let prefix = e.key.rsplit_once(':').map(|(p, _)| p).unwrap_or(&e.key).to_string();
         let ctx_items: Vec<usize> = {
-            let same = |i: usize| self.file.entries[i].key.starts_with(&prefix);
+            let same = |i: usize| self.file.entries[i].key.strip_prefix(&prefix).is_some_and(|r| r.is_empty() || r.starts_with(':'));
             let (mut lo, mut hi) = (idx, idx);
             while lo > 0 && same(lo - 1) && idx - lo < 12 {
                 lo -= 1;

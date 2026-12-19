@@ -192,17 +192,17 @@ impl Render for GfxView {
             }))
         });
 
-        let stepper = |id: &'static str, label: String, minus: fn(&mut Self), plus: fn(&mut Self), cx: &mut Context<Self>| {
+        let stepper = |id: &'static str, label: String, minus: fn(&mut Self, &mut Context<Self>), plus: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>| {
             h_flex()
                 .gap_2()
                 .items_center()
                 .child(Button::new((id, 0usize)).label("−").on_click(cx.listener(move |this, _, _, cx| {
-                    minus(this);
+                    minus(this, cx);
                     cx.notify();
                 })))
                 .child(div().min_w(px(110.)).child(label))
                 .child(Button::new((id, 1usize)).label("＋").on_click(cx.listener(move |this, _, _, cx| {
-                    plus(this);
+                    plus(this, cx);
                     cx.notify();
                 })))
         };
@@ -238,11 +238,11 @@ impl Render for GfxView {
                             .child(stepper(
                                 "frame",
                                 format!("影格 {}/{}", self.frame + 1, self.frames.len().max(1)),
-                                |t| {
+                                |t, _| {
                                     t.frame = t.frame.saturating_sub(1);
                                     t.rebuild_image();
                                 },
-                                |t| {
+                                |t, _| {
                                     t.frame = (t.frame + 1).min(t.frames.len().saturating_sub(1));
                                     t.rebuild_image();
                                 },
@@ -251,24 +251,26 @@ impl Render for GfxView {
                             .child(stepper(
                                 "pal",
                                 format!("調色盤 {}", self.pal),
-                                |t| {
+                                |t, cx| {
                                     t.pal = t.pal.saturating_sub(1);
-                                    t.reload_shape();
+                                    t.rebuild_image();
+                                    t.rebuild_text(cx);
                                 },
-                                |t| {
+                                |t, cx| {
                                     t.pal = (t.pal + 1).min(t.palettes.as_ref().map_or(0, |p| p.len().saturating_sub(1)));
-                                    t.reload_shape();
+                                    t.rebuild_image();
+                                    t.rebuild_text(cx);
                                 },
                                 cx,
                             ))
                             .child(stepper(
                                 "scale",
                                 format!("放大 ×{}", self.scale),
-                                |t| {
+                                |t, _| {
                                     t.scale = t.scale.saturating_sub(1).max(1);
                                     t.rebuild_image();
                                 },
-                                |t| {
+                                |t, _| {
                                     t.scale = (t.scale + 1).min(12);
                                     t.rebuild_image();
                                 },
@@ -288,17 +290,32 @@ impl Render for GfxView {
                             .gap_5()
                             .flex_wrap()
                             .items_center()
-                            .child(stepper("cjk", format!("漢字 {}px", self.cjk_px as u32), |t| t.cjk_px = (t.cjk_px - 1.0).max(8.0), |t| t.cjk_px = (t.cjk_px + 1.0).min(48.0), cx))
+                            .child(stepper(
+                                "cjk",
+                                format!("漢字 {}px", self.cjk_px as u32),
+                                |t, cx| {
+                                    t.cjk_px = (t.cjk_px - 1.0).max(8.0);
+                                    t.rebuild_text(cx);
+                                },
+                                |t, cx| {
+                                    t.cjk_px = (t.cjk_px + 1.0).min(48.0);
+                                    t.rebuild_text(cx);
+                                },
+                                cx,
+                            ))
                             .child(stepper(
                                 "fontno",
                                 format!("原版字型 #{}", self.font_no),
-                                |t| {
+                                |t, cx| {
                                     t.font_no = t.font_no.saturating_sub(1);
                                     t.load_font();
+                                    t.rebuild_text(cx);
                                 },
-                                |t| {
-                                    t.font_no += 1;
+                                |t, cx| {
+                                    let max = t.archives.last().and_then(|a| a.as_ref()).map_or(0, |f| f.len().saturating_sub(1));
+                                    t.font_no = (t.font_no + 1).min(max);
                                     t.load_font();
+                                    t.rebuild_text(cx);
                                 },
                                 cx,
                             ))
