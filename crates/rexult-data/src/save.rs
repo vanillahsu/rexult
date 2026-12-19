@@ -1,4 +1,4 @@
-//! 存檔：把遊戲進行中會變的東西寫成一個小型二進位檔（開頭 `RXSV1`），與原版存檔格式無關。
+//! 存檔：把遊戲進行中會變的東西寫成一個小型二進位檔（開頭 `RXSV2`，TLV 區段格式；讀取時向下相容 `RXSV1`），與原版存檔格式無關。
 //! 內容：遊戲時間、主角位置與面向、背包、usecode 全域旗標與 NPC 旗標、世界物件（除 NPC 外全部）、
 //! 容器內容物、蛋的已觸發狀態、天數與劇情計時器、NPC 的 id 與體溫、物品所有權、光源、戰鬥模式、音樂。讀檔時以「重新載入原始資料再覆寫」的方式還原。
 
@@ -278,8 +278,9 @@ fn read_world(r: &mut R) -> Option<WorldState> {
 struct R<'a>(&'a [u8], usize);
 impl R<'_> {
     fn take(&mut self, n: usize) -> Option<&[u8]> {
-        let s = self.0.get(self.1..self.1 + n)?;
-        self.1 += n;
+        let end = self.1.checked_add(n)?;
+        let s = self.0.get(self.1..end)?;
+        self.1 = end;
         Some(s)
     }
     fn u8(&mut self) -> Option<u8> {
@@ -440,7 +441,8 @@ fn read_items(r: &mut R, depth: usize) -> Option<Vec<Item>> {
     if n > 100_000 || depth > 16 {
         return None;
     }
-    let mut v = Vec::with_capacity(n);
+    let rem = r.0.len().saturating_sub(r.1);
+    let mut v = Vec::with_capacity(n.min(rem / 9));
     for _ in 0..n {
         let (shape, frame, quantity) = (r.u16()?, r.u8()?, r.u16()?);
         let circles = if shape & 0x8000 != 0 { Some(r.take(9)?.try_into().ok()?) } else { None };
@@ -491,14 +493,297 @@ impl SaveData {
             // 陷阱讀檔後要能再啟動（和從地圖讀入時一樣）。
             e.hatched = h && e.kind != 6;
         }
+        for &(i, criteria, distance) in self.world.iter().flat_map(|w| &w.eggs) {
+            if let Some(e) = map.eggs.get_mut(i as usize) {
+                (e.criteria, e.distance, e.changed) = (criteria, distance, true);
+            }
+        }
         for &(i, data1, flags) in self.world.iter().flat_map(|w| &w.egg_data) {
             if let Some(e) = map.eggs.get_mut(i as usize) {
                 (e.data1, e.once, e.removed, e.changed) = (data1, flags & 1 != 0, flags & 2 != 0, true);
             }
         }
     }
+}
 
+const TAG_CORE: u16 = 0x0001;
+const TAG_WORN: u16 = 0x0002;
+const TAG_MONSTERS: u16 = 0x0003;
+const TAG_WEATHER: u16 = 0x0004;
+const TAG_NPC_ITEMS: u16 = 0x0005;
+const TAG_INVENTORY_TREE: u16 = 0x0006;
+const TAG_BOOKS: u16 = 0x0007;
+const TAG_NAME: u16 = 0x0008;
+const TAG_NPC_PROPS: u16 = 0x0009;
+const TAG_NPC_PLACES: u16 = 0x000a;
+const TAG_NPC_SCHEDULES: u16 = 0x000b;
+const TAG_KEYRING: u16 = 0x000c;
+const TAG_POLYMORPHS: u16 = 0x000d;
+const TAG_SAVED_POS: u16 = 0x000e;
+const TAG_MARKS: u16 = 0x000f;
+const TAG_BARGES: u16 = 0x0010;
+const TAG_TASKS: u16 = 0x0011;
+const TAG_ATTACK_MODES: u16 = 0x0012;
+const TAG_WORLD: u16 = 0x0013;
+
+fn write_section(out: &mut Vec<u8>, tag: u16, f: impl FnOnce(&mut W)) {
+    let mut body = W(Vec::new());
+    f(&mut body);
+    out.extend(tag.to_le_bytes());
+    out.extend((body.0.len() as u32).to_le_bytes());
+    out.extend(body.0);
+}
+
+fn write_core(w: &mut W, s: &SaveData) {
+    w.u32(s.clock);
+    w.u16(s.avatar.0);
+    w.u16(s.avatar.1);
+    w.u8(s.avatar.2);
+    w.u8(s.facing);
+    w.u8(u8::from(s.female));
+    w.u32(s.inventory.len() as u32);
+    for &(sh, f, q) in &s.inventory {
+        w.u16(sh);
+        w.u8(f);
+        w.u16(q);
+    }
+    w.u32(s.gflags.len() as u32);
+    w.0.extend(&s.gflags);
+    w.u32(s.npc_flags.len() as u32);
+    for &f in &s.npc_flags {
+        w.u64(f);
+    }
+    w.u32(s.objects.len() as u32);
+    for o in &s.objects {
+        // 3 = 暫時的鬆散物件。
+        w.u8(match o.kind {
+            ObjKind::Fixed => 0,
+            ObjKind::Loose if o.temporary => 3,
+            ObjKind::Loose => 1,
+            ObjKind::Npc => 2,
+        });
+        w.u16(o.tx);
+        w.u16(o.ty);
+        w.u8(o.tz);
+        w.u16(o.shape);
+        w.u8(o.frame);
+        w.u8(o.quality);
+    }
+    w.u32(s.contents.len() as u32);
+    for ((x, y, z, sh), items) in &s.contents {
+        w.u16(*x);
+        w.u16(*y);
+        w.u8(*z);
+        w.u16(*sh);
+        write_items(w, items);
+    }
+    w.u32(s.eggs_hatched.len() as u32);
+    for &h in &s.eggs_hatched {
+        w.u8(u8::from(h));
+    }
+}
+
+fn read_core(r: &mut R, s: &mut SaveData) -> Option<()> {
+    s.clock = r.u32()?;
+    s.avatar = (r.u16()?, r.u16()?, r.u8()?);
+    s.facing = r.u8()?;
+    s.female = r.u8()? != 0;
+    for _ in 0..r.u32()? {
+        s.inventory.push((r.u16()?, r.u8()?, r.u16()?));
+    }
+    let n = r.u32()? as usize;
+    s.gflags = r.take(n)?.to_vec();
+    for _ in 0..r.u32()? {
+        s.npc_flags.push(r.u64()?);
+    }
+    let n = r.u32()? as usize;
+    if n > 2_000_000 {
+        return None;
+    }
+    let rem = r.0.len().saturating_sub(r.1);
+    s.objects.reserve(n.min(rem / 10));
+    for _ in 0..n {
+        let tag = r.u8()?;
+        let kind = match tag {
+            0 => ObjKind::Fixed,
+            1 | 3 => ObjKind::Loose,
+            2 => ObjKind::Npc,
+            _ => return None,
+        };
+        s.objects.push(FixedObject { kind, tx: r.u16()?, ty: r.u16()?, tz: r.u8()?, shape: r.u16()?, frame: r.u8()?, quality: r.u8()?, temporary: tag == 3 });
+    }
+    for _ in 0..r.u32()? {
+        let key = (r.u16()?, r.u16()?, r.u8()?, r.u16()?);
+        s.contents.push((key, read_items(r, 0)?));
+    }
+    for _ in 0..r.u32()? {
+        s.eggs_hatched.push(r.u8()? != 0);
+    }
+    Some(())
+}
+
+impl SaveData {
+    /// 以 `RXSV2`（TLV 區段格式）序列化。每個可選欄位獨立編碼，互不依賴。
     pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = b"RXSV2".to_vec();
+        write_section(&mut out, TAG_CORE, |w| write_core(w, self));
+        if let Some(worn) = &self.worn {
+            write_section(&mut out, TAG_WORN, |w| {
+                w.u32(worn.len() as u32);
+                for &(sl, s) in worn {
+                    w.u8(sl);
+                    w.u16(s);
+                }
+            });
+        }
+        if let Some(ms) = &self.monsters {
+            write_section(&mut out, TAG_MONSTERS, |w| {
+                w.u32(ms.len() as u32);
+                for m in ms {
+                    w.u16(m.shape);
+                    w.u8(m.frame);
+                    write_pos(w, m.pos);
+                    w.u8(m.alignment);
+                    w.u32(m.hp as u32);
+                    w.u8(m.activity);
+                    write_items(w, &m.items);
+                }
+            });
+        }
+        if let Some((k, m)) = self.weather {
+            write_section(&mut out, TAG_WEATHER, |w| {
+                w.u8(k);
+                w.u32(m);
+            });
+        }
+        if let Some(ni) = &self.npc_items {
+            write_section(&mut out, TAG_NPC_ITEMS, |w| {
+                w.u32(ni.len() as u32);
+                for (num, items) in ni {
+                    w.u16(*num);
+                    write_items(w, items);
+                }
+            });
+        }
+        if let Some(tree) = &self.inventory_tree {
+            write_section(&mut out, TAG_INVENTORY_TREE, |w| write_items(w, tree));
+        }
+        if let Some(books) = &self.books {
+            write_section(&mut out, TAG_BOOKS, |w| {
+                w.u32(books.len() as u32);
+                for &((x, y, z, s), c) in books {
+                    w.u16(x);
+                    w.u16(y);
+                    w.u8(z);
+                    w.u16(s);
+                    w.0.extend(c);
+                }
+            });
+        }
+        if let Some(name) = &self.name {
+            write_section(&mut out, TAG_NAME, |w| w.0.extend(name.as_bytes()));
+        }
+        if let Some(props) = &self.npc_props {
+            write_section(&mut out, TAG_NPC_PROPS, |w| {
+                w.u32(props.len() as u32);
+                for (num, p) in props {
+                    w.u16(*num);
+                    for &v in p {
+                        w.u64(v as u64);
+                    }
+                }
+            });
+        }
+        if let Some(places) = &self.npc_places {
+            write_section(&mut out, TAG_NPC_PLACES, |w| {
+                w.u32(places.len() as u32);
+                for p in places {
+                    w.u16(p.num);
+                    write_pos(w, p.pos);
+                    w.u8(p.kind);
+                    w.u8(p.alignment);
+                    w.u8(u8::from(p.held));
+                }
+            });
+        }
+        if let Some(all) = &self.npc_schedules {
+            write_section(&mut out, TAG_NPC_SCHEDULES, |w| {
+                w.u32(all.len() as u32);
+                for (num, list) in all {
+                    w.u16(*num);
+                    w.u32(list.len() as u32);
+                    for e in list {
+                        w.u8(e.slot);
+                        w.u8(e.kind);
+                        w.u16(e.tx);
+                        w.u16(e.ty);
+                    }
+                }
+            });
+        }
+        if let Some(keys) = &self.keyring {
+            write_section(&mut out, TAG_KEYRING, |w| {
+                w.u32(keys.len() as u32);
+                for &k in keys {
+                    w.u16(k);
+                }
+            });
+        }
+        if let Some(list) = &self.polymorphs {
+            write_section(&mut out, TAG_POLYMORPHS, |w| {
+                w.u32(list.len() as u32);
+                for &(num, original, now) in list {
+                    w.u16(num);
+                    w.u16(original);
+                    w.u16(now);
+                }
+            });
+        }
+        if let Some(pos) = self.saved_pos {
+            write_section(&mut out, TAG_SAVED_POS, |w| write_pos(w, pos));
+        }
+        if let Some(marks) = &self.marks {
+            write_section(&mut out, TAG_MARKS, |w| {
+                w.u32(marks.len() as u32);
+                for &(frame, pos) in marks {
+                    w.u8(frame);
+                    write_pos(w, pos);
+                }
+            });
+        }
+        if let Some(barges) = &self.barges {
+            write_section(&mut out, TAG_BARGES, |w| {
+                w.u32(barges.len() as u32);
+                for b in barges {
+                    write_pos(w, b.pos);
+                    w.u8(b.xtiles);
+                    w.u8(b.ytiles);
+                    w.u8(b.dir);
+                    w.u8(u8::from(b.moving));
+                }
+            });
+        }
+        if let Some(tasks) = &self.tasks {
+            write_section(&mut out, TAG_TASKS, |w| write_tasks(w, tasks));
+        }
+        if let Some(modes) = &self.attack_modes {
+            write_section(&mut out, TAG_ATTACK_MODES, |w| {
+                w.u32(modes.len() as u32);
+                for &(num, mode) in modes {
+                    w.u16(num);
+                    w.u8(mode);
+                }
+            });
+        }
+        if let Some(world) = &self.world {
+            write_section(&mut out, TAG_WORLD, |w| write_world(w, world));
+        }
+        out
+    }
+
+    /// 舊版 `RXSV1` 序列化（僅供測試驗證向下相容）。
+    #[cfg(test)]
+    fn to_bytes_v1(&self) -> Vec<u8> {
         let mut w = W(b"RXSV1".to_vec());
         w.u32(self.clock);
         w.u16(self.avatar.0);
@@ -691,10 +976,165 @@ impl SaveData {
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
-        let bad = || fmt_err("存檔", "格式錯誤或被截斷");
-        if !b.starts_with(b"RXSV1") {
-            return bad();
+        if b.starts_with(b"RXSV2") {
+            return Self::from_bytes_v2(b);
         }
+        if b.starts_with(b"RXSV1") {
+            return Self::from_bytes_v1(b);
+        }
+        fmt_err("存檔", "不支援的存檔標頭")
+    }
+
+    fn from_bytes_v2(b: &[u8]) -> Result<Self> {
+        let mut outer = R(b, 5);
+        let mut s = SaveData::default();
+        let mut saw_core = false;
+        while outer.1 < outer.0.len() {
+            let at = outer.1;
+            let (Some(tag), Some(len)) = (outer.u16(), outer.u32()) else {
+                return Err(crate::Error::Format { what: "存檔", detail: format!("區段標頭被截斷（位移 {at}）") });
+            };
+            let Some(payload) = outer.take(len as usize) else {
+                return Err(crate::Error::Format { what: "存檔", detail: format!("區段 {tag:#06x} 長度 {len} 超出檔案範圍（位移 {at}）") });
+            };
+            let mut r = R(payload, 0);
+            let ok = match tag {
+                TAG_CORE => {
+                    saw_core = true;
+                    read_core(&mut r, &mut s)
+                }
+                TAG_WORN => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push((r.u8()?, r.u16()?));
+                    }
+                    s.worn = Some(v);
+                    Some(())
+                })(),
+                TAG_MONSTERS => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push(SavedMonster { shape: r.u16()?, frame: r.u8()?, pos: read_pos(&mut r)?, alignment: r.u8()?, hp: r.u32()? as i32, activity: r.u8()?, items: read_items(&mut r, 0)? });
+                    }
+                    s.monsters = Some(v);
+                    Some(())
+                })(),
+                TAG_WEATHER => (|| {
+                    s.weather = Some((r.u8()?, r.u32()?));
+                    Some(())
+                })(),
+                TAG_NPC_ITEMS => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push((r.u16()?, read_items(&mut r, 0)?));
+                    }
+                    s.npc_items = Some(v);
+                    Some(())
+                })(),
+                TAG_INVENTORY_TREE => read_items(&mut r, 0).map(|t| s.inventory_tree = Some(t)),
+                TAG_BOOKS => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push(((r.u16()?, r.u16()?, r.u8()?, r.u16()?), r.take(9)?.try_into().ok()?));
+                    }
+                    s.books = Some(v);
+                    Some(())
+                })(),
+                TAG_NAME => {
+                    s.name = Some(String::from_utf8_lossy(payload).into_owned());
+                    Some(())
+                }
+                TAG_NPC_PROPS => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        let num = r.u16()?;
+                        let mut p = [0i64; 10];
+                        for x in &mut p {
+                            *x = r.u64()? as i64;
+                        }
+                        v.push((num, p));
+                    }
+                    s.npc_props = Some(v);
+                    Some(())
+                })(),
+                TAG_NPC_PLACES => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push(SavedPlace { num: r.u16()?, pos: read_pos(&mut r)?, kind: r.u8()?, alignment: r.u8()?, held: r.u8()? != 0 });
+                    }
+                    s.npc_places = Some(v);
+                    Some(())
+                })(),
+                TAG_NPC_SCHEDULES => (|| {
+                    let mut all = Vec::new();
+                    for _ in 0..r.u32()? {
+                        let num = r.u16()?;
+                        let mut list = Vec::new();
+                        for _ in 0..r.u32()? {
+                            list.push(crate::state::ScheduleEntry { slot: r.u8()?, kind: r.u8()?, tx: r.u16()?, ty: r.u16()? });
+                        }
+                        all.push((num, list));
+                    }
+                    s.npc_schedules = Some(all);
+                    Some(())
+                })(),
+                TAG_KEYRING => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push(r.u16()?);
+                    }
+                    s.keyring = Some(v);
+                    Some(())
+                })(),
+                TAG_POLYMORPHS => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push((r.u16()?, r.u16()?, r.u16()?));
+                    }
+                    s.polymorphs = Some(v);
+                    Some(())
+                })(),
+                TAG_SAVED_POS => read_pos(&mut r).map(|p| s.saved_pos = Some(p)),
+                TAG_MARKS => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push((r.u8()?, read_pos(&mut r)?));
+                    }
+                    s.marks = Some(v);
+                    Some(())
+                })(),
+                TAG_BARGES => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push(crate::barge::Barge { pos: read_pos(&mut r)?, xtiles: r.u8()?, ytiles: r.u8()?, dir: r.u8()?, moving: r.u8()? != 0 });
+                    }
+                    s.barges = Some(v);
+                    Some(())
+                })(),
+                TAG_TASKS => read_tasks(&mut r).map(|t| s.tasks = Some(t)),
+                TAG_ATTACK_MODES => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        v.push((r.u16()?, r.u8()?));
+                    }
+                    s.attack_modes = Some(v);
+                    Some(())
+                })(),
+                TAG_WORLD => read_world(&mut r).map(|w| s.world = Some(w)),
+                // 不認識的區段依長度略過，保留向前相容。
+                _ => Some(()),
+            };
+            if ok.is_none() {
+                return Err(crate::Error::Format { what: "存檔", detail: format!("區段 {tag:#06x} 格式錯誤或被截斷（位移 {at}）") });
+            }
+        }
+        if !saw_core {
+            return fmt_err("存檔", "缺少核心區段");
+        }
+        Ok(s)
+    }
+
+    fn from_bytes_v1(b: &[u8]) -> Result<Self> {
         let mut r = R(b, 5);
         let parse = |r: &mut R| -> Option<SaveData> {
             let mut s = SaveData { clock: r.u32()?, avatar: (r.u16()?, r.u16()?, r.u8()?), facing: r.u8()?, ..Default::default() };
@@ -710,13 +1150,15 @@ impl SaveData {
             if n > 2_000_000 {
                 return None;
             }
-            s.objects.reserve(n);
+            let rem = r.0.len().saturating_sub(r.1);
+            s.objects.reserve(n.min(rem / 10));
             for _ in 0..n {
                 let tag = r.u8()?;
                 let kind = match tag {
                     0 => ObjKind::Fixed,
                     1 | 3 => ObjKind::Loose,
-                    _ => ObjKind::Npc,
+                    2 => ObjKind::Npc,
+                    _ => return None,
                 };
                 s.objects.push(FixedObject { kind, tx: r.u16()?, ty: r.u16()?, tz: r.u8()?, shape: r.u16()?, frame: r.u8()?, quality: r.u8()?, temporary: tag == 3 });
             }
@@ -934,7 +1376,7 @@ mod schedule_tests {
         // 舊版的世界段結尾少了「對手」「收起的東西」，更舊的連「改過的蛋」也沒有，照樣讀得回來。
         let none = SaveData { world: Some(WorldState { eggs: Vec::new(), stowed: Vec::new(), foes: Vec::new(), egg_data: Vec::new(), ..world.clone() }), ..data.clone() };
         for missing in [4, 8, 12, 16] {
-            let mut bytes = none.to_bytes();
+            let mut bytes = none.to_bytes_v1();
             bytes.truncate(bytes.len() - missing);
             assert_eq!(SaveData::from_bytes(&bytes).ok().and_then(|b| b.world), none.world);
         }
@@ -989,10 +1431,52 @@ mod schedule_tests {
         let armed = SaveData { monsters: Some(vec![wolf.clone()]), ..busy };
         let back = SaveData::from_bytes(&armed.to_bytes()).ok();
         assert_eq!(back.and_then(|b| b.attack_modes), Some(vec![(3, 7)]));
-        let bytes = SaveData { attack_modes: None, ..armed }.to_bytes();
-        let back = SaveData::from_bytes(&bytes).ok();
+        let bytes_v1 = SaveData { attack_modes: None, ..armed }.to_bytes_v1();
+        let back = SaveData::from_bytes(&bytes_v1).ok();
         assert_eq!(back.and_then(|b| b.monsters), Some(vec![wolf.clone()]));
-        let old = SaveData::from_bytes(&bytes[..bytes.len() - 5]).ok();
+        let old = SaveData::from_bytes(&bytes_v1[..bytes_v1.len() - 5]).ok();
         assert_eq!(old.and_then(|b| b.monsters), Some(vec![SavedMonster { activity: 0, ..wolf }]));
+    }
+
+    #[test]
+    fn tlv_v2_sections_are_independent_and_skip_unknown() {
+        let world = WorldState { day: 5, eggs: vec![(0, 3, 7)], egg_data: vec![(0, 0x0102, 1)], ..Default::default() };
+        // 只設定 world 與 female，其餘 Optional 全為 None，在 RXSV2 仍必須完整保留。
+        let sparse = SaveData { female: true, world: Some(world.clone()), ..Default::default() };
+        let mut bytes = sparse.to_bytes();
+        assert!(bytes.starts_with(b"RXSV2"));
+        // 在結尾加上不認識的區段，讀檔必須安全略過。
+        bytes.extend(0x9999u16.to_le_bytes());
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend([1u8, 2, 3]);
+        let back = SaveData::from_bytes(&bytes).ok();
+        assert_eq!(back.as_ref().map(|b| (b.female, &b.world)), Some((true, &Some(world))));
+        // 確認 apply_world 也會還原 world.eggs 的 criteria 與 distance。
+        let mut map = WorldMap::default();
+        map.eggs.push(crate::egg::Egg {
+            tx: 0,
+            ty: 0,
+            tz: 0,
+            shape: 0,
+            frame: 0,
+            kind: 6,
+            criteria: 0,
+            distance: 0,
+            prob: 0,
+            nocturnal: false,
+            once: false,
+            hatched: false,
+            auto_reset: false,
+            data1: 0,
+            data2: 0,
+            data3: 0,
+            area: (0, 0, 0, 0),
+            removed: false,
+            changed: false,
+        });
+        if let Some(b) = back {
+            b.apply_world(&mut map);
+        }
+        assert_eq!((map.eggs[0].criteria, map.eggs[0].distance, map.eggs[0].data1), (3, 7, 0x0102));
     }
 }
