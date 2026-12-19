@@ -1863,7 +1863,7 @@ impl GameView {
                 (sl != NONE).then(|| (l.weapons.get(&s).copied().unwrap_or(0).max(l.armor.get(&s).copied().unwrap_or(0)) as i64, sl, s))
             })
             .collect();
-        cand.sort_by(|a, b| b.0.cmp(&a.0));
+        cand.sort_by_key(|a| std::cmp::Reverse(a.0));
         self.worn.clear();
         for (_, sl, s) in cand {
             let busy = |w: &[(u8, u16)], x: u8| w.iter().any(|e| e.0 == x);
@@ -4107,7 +4107,9 @@ impl GameView {
                 }
                 Home::Npc(n) => l.map.npcs[n].items = list.items,
                 Home::Cont(key) => {
-                    if !list.items.is_empty() {
+                    if list.items.is_empty() {
+                        l.map.contents.remove(&key);
+                    } else {
                         l.map.contents.insert(key, list.items);
                     }
                 }
@@ -5222,11 +5224,9 @@ impl GameView {
             let base = l.base_npcs;
             self.talk.update(cx, |t, _| t.forget_monsters(base));
         }
-        let Some((gflags, npc_flags)) = self.talk.update(cx, |t, _| t.export_state()) else {
-            return None;
-        };
+        let (gflags, npc_flags) = self.talk.update(cx, |t, _| t.export_state())?;
         let Ok(l) = &self.data else { return None };
-        let Some(a) = l.map.npcs.first() else { return None };
+        let a = l.map.npcs.first()?;
         let mut sd = SaveData {
             clock: self.clock,
             avatar: (a.cur.0, a.cur.1, a.tz),
@@ -5552,6 +5552,22 @@ impl GameView {
         }
         self.deaths.clear();
         self.revivals.clear();
+        self.specials.clear();
+        self.pending_attacks.clear();
+        self.walks.clear();
+        self.moves.clear();
+        self.runs.clear();
+        self.conjured.clear();
+        self.slept.clear();
+        self.time_stop = 0;
+        self.wizard_eye = 0;
+        self.lightning = 0;
+        self.quake = 0;
+        self.camera = None;
+        self.telekinesis = None;
+        self.dying = None;
+        self.battle = 0;
+        self.auto = Default::default();
         self.pushed = None;
         self.restore_tasks(sd.tasks.as_ref());
         self.drag = None;
@@ -5987,6 +6003,9 @@ impl GameView {
         let above = watched.map_or(avatar, |n| n.cur);
         let az = watched.or_else(|| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
+        if w <= 0 || h <= 0 {
+            return;
+        }
         // 跟著人時，樓層每高兩層畫面往左上捲一格，人才留在中央；鏡頭指著固定位置時不調。
         let raised = if watched.is_some() || self.camera.is_none() { az } else { 0 };
         let cam = follow_tile((ax, ay), raised);

@@ -195,6 +195,9 @@ impl Art {
 }
 
 fn blit(canvas: &mut [u8], f: &Frame, pal: &Palette, x: i32, y: i32) {
+    if f.width == 0 {
+        return;
+    }
     let (left, top) = (x - f.xleft, y - f.yabove);
     for (i, &p) in f.pixels.iter().enumerate() {
         if p == TRANSPARENT {

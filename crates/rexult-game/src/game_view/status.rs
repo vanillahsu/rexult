@@ -299,8 +299,8 @@ impl GameView {
         }
         // 聖者看穿戴欄，隊友看腳上那一格。
         let booted = if i == 0 {
-            // 穿戴記錄指的是該外形的第一件（蛇島的靴子靠影格分種類）。
-            self.worn.iter().filter_map(|w| self.inventory.iter().find(|it| it.shape == w.1)).any(|it| swamp_boots(self.is_si, it.shape, it.frame))
+            // 蛇島的靴子靠影格分種類：檢查所有與穿戴外形相符的背包物品。
+            self.worn.iter().any(|w| self.inventory.iter().any(|it| it.shape == w.1 && swamp_boots(self.is_si, it.shape, it.frame)))
         } else {
             self.npc_worn(&n.items).iter().filter_map(|&(_, k)| n.items.get(k)).any(|it| swamp_boots(self.is_si, it.shape, it.frame))
         };
@@ -352,6 +352,8 @@ impl GameView {
         }
         if i == 0 {
             self.close_all();
+        } else {
+            self.open.retain(|o| !matches!(o.r.root, Root::Npc(n) if n == num));
         }
         if monster {
             self.sync_monsters(cx);

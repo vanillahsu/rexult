@@ -204,6 +204,9 @@ impl Music {
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
         let channels = cfg.channels() as usize;
         let rate = cfg.sample_rate().0 as f64;
+        if channels == 0 || rate <= 0.0 {
+            return Err("輸出裝置回報無效的聲道數或取樣率".into());
+        }
         let step = RATE as f64 / rate;
         let (mut pos, mut last, mut cur) = (1.0f64, 0f32, 0f32);
         let mut pending: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
@@ -215,13 +218,13 @@ impl Music {
             for f in 0..frames {
                 while pos >= 1.0 {
                     if pending.is_empty() {
-                        if let Ok(mut p) = player.lock() {
+                        if let Ok(mut p) = player.try_lock() {
                             p.render(&mut chunk);
                         } else {
                             chunk.iter_mut().for_each(|s| *s = 0);
                         }
                         for effect in &effects {
-                            if let Ok(mut p) = effect.lock() {
+                            if let Ok(mut p) = effect.try_lock() {
                                 p.render(&mut over);
                                 chunk.iter_mut().zip(&over).for_each(|(s, &o)| *s = s.saturating_add(o));
                             }
@@ -239,7 +242,7 @@ impl Music {
                 }
             }
             for channel in &recorded {
-                if let Ok(mut playing) = channel.lock() {
+                if let Ok(mut playing) = channel.try_lock() {
                     if playing.as_mut().is_some_and(|s| !s.mix(out, channels, rate)) {
                         *playing = None;
                     }
@@ -249,8 +252,8 @@ impl Music {
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => {
                 // 除錯：REXULT_AUDIO_DUMP=檔名 會把交給喇叭的原始資料與每次回呼的時間記下來。
-                let mut dump = std::env::var("REXULT_AUDIO_DUMP").ok().and_then(|p| std::fs::File::create(p).ok());
-                let mut log = std::env::var("REXULT_AUDIO_DUMP").ok().and_then(|p| std::fs::File::create(format!("{p}.log")).ok());
+                let mut dump = std::env::var("REXULT_AUDIO_DUMP").ok().and_then(|p| std::fs::File::create(p).ok()).map(std::io::BufWriter::new);
+                let mut log = std::env::var("REXULT_AUDIO_DUMP").ok().and_then(|p| std::fs::File::create(format!("{p}.log")).ok()).map(std::io::BufWriter::new);
                 let t0 = std::time::Instant::now();
                 dev.build_output_stream(
                     &cfg.config(),
@@ -415,12 +418,12 @@ impl Music {
     /// 播放曲號 `track`（`ADLIBMUS.DAT` 的項目編號）；255 或不存在 = 停止。
     pub fn play(&mut self, track: i64, repeat: bool) {
         self.repeat = repeat;
-        if self.muted && track != 255 {
-            self.current = Some(track as usize);
-            return;
-        }
         if !(0..255).contains(&track) {
             self.stop();
+            return;
+        }
+        if self.muted {
+            self.current = Some(track as usize);
             return;
         }
         let t = track as usize;

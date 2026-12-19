@@ -260,11 +260,11 @@ impl World<'_> {
     fn object(&self) -> Option<(usize, usize)> {
         let Target::Obj { x, y, z, shape } = *self.target else { return None };
         let ci = chunk_of(x, y);
-        self.l.map.objects[ci].iter().position(|o| o.kind != ObjKind::Npc && (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape)).map(|i| (ci, i))
+        self.l.map.objects.get(ci)?.iter().position(|o| o.kind != ObjKind::Npc && (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape)).map(|i| (ci, i))
     }
 
     fn get(&self) -> Option<FixedObject> {
-        self.object().map(|(ci, i)| self.l.map.objects[ci][i])
+        self.object().and_then(|(ci, i)| self.l.map.objects.get(ci)?.get(i).copied())
     }
 
     /// 改世界物件；鍵（位置、shape）跟著更新。
@@ -281,7 +281,13 @@ impl World<'_> {
         // 換影格不影響碰撞表（和 `finish_object` 相同）。
         self.fx.collision |= ((a.solid && !a.door) || (b.solid && !b.door)) && (old.shape, old.tz) != (new.shape, new.tz);
         self.fx.changed = true;
-        self.l.map.objects[ci][i] = new;
+        let new_ci = chunk_of(new.tx, new.ty);
+        if new_ci != ci && new_ci < self.l.map.objects.len() {
+            self.l.map.objects[ci].remove(i);
+            self.l.map.objects[new_ci].push(new);
+        } else {
+            self.l.map.objects[ci][i] = new;
+        }
         self.l.map.rekey_contents(&[((old.tx, old.ty, old.tz, old.shape), (new.tx, new.ty, new.tz, new.shape))]);
         *self.target = Target::Obj { x: new.tx, y: new.ty, z: new.tz, shape: new.shape };
     }

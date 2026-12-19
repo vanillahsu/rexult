@@ -74,7 +74,7 @@ pub fn step_interval(dx: f32, dy: f32, view: (f32, f32), combat: bool) -> u64 {
     const FAST: u64 = 100;
     const COMBAT: u64 = 266;
     let short = view.0.min(view.1);
-    let half = short.min(200.0).max(short / 2.0) / 2.0;
+    let half = (short.min(200.0).max(short / 2.0) / 2.0).max(1.0);
     let section = dx.abs().max(dy.abs()) / half;
     if section > 1.0 {
         if combat {
