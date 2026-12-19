@@ -190,7 +190,7 @@ cargo run -p rexult-cli -- patch "<遊戲目錄>" translations/bg.zh-TW.json -o 
 - production code 不使用 `unwrap`、`expect`、`panic!`、`unreachable!`、`todo!`；workspace lint 設為 deny，改完請跑 `cargo clippy --workspace --all-targets`（`cargo build` 不會檢查）。測試與 examples 例外。
 
 ## 打包安裝檔
-安裝檔只含 `rexult-game` 執行檔、圖示與授權文字，**不含** Ultima VII 原版資料與 `translations/` 譯文（macOS 打包 script 會檢查，出現就中止）。版本號取自 `Cargo.toml` 的 `[workspace.package]`；預設圖示（金色 ankh）由 `packaging/make-icons.py` 產生，要換就覆蓋 `packaging/icons/rexult.png` 與 `rexult.ico`。輸出都在 `dist/`（已列入 `.gitignore`）。
+安裝檔只含 `rexult-game` 執行檔、圖示與授權文字，**不含** Ultima VII 原版資料與 `translations/` 譯文（macOS 打包 script 會檢查，出現就中止）。版本號取自 `Cargo.toml` 的 `[workspace.package]`；預設圖示（金色 ankh）由 `packaging/make-icons.py` 產生，要換就覆蓋 `packaging/icons/rexult.png` 與 `rexult.ico`。輸出都在 `dist/`（已列入 `.gitignore`）。目前開發機的 `dist/` 已有打好的 `rexult-0.1.0-macos-arm64.dmg`（版本 0.1.0、Apple Silicon、ad-hoc 簽章）；`dist/` 不在版本庫裡，別的機器要自己跑下面的 script 產生。
 
 **macOS（dmg）**：在 Mac 上執行 `packaging/macos/build-dmg.sh`（先 `cargo build --release -p rexult-game`，已編好可加 `--skip-build`，或用 `REXULT_BIN=路徑` 指定執行檔）。產出 `dist/rexult-<版本>-macos-<arch>.dmg`，內有 `rexult.app` 與 Applications 捷徑；預設 ad-hoc 簽章（`CODESIGN_IDENTITY` 可換成 Developer ID，公證要自己另做），第一次開啟需在「系統設定 → 隱私權與安全性」放行。App 直接執行 `rexult-game`：依序找命令列／`REXULT_GAME_DIR`、`/Library/Application Support/Exult`（含 `blackgate`／`serpentisle` 子資料夾）與先前選過的資料夾；缺哪一款，選單就多一格「選擇黑月之門的資料夾…」或「選擇蛇島的資料夾…」，跳出系統的選資料夾視窗，選對了會記在 rexult 資料夾的 `bg.game_dir`／`si.game_dir`，選到另一款或不是遊戲資料夾會說明原因。譯文要套用的話，把 `translations/` 放在 `rexult.app` 旁邊（與 `.app` 同一層資料夾）。
 
