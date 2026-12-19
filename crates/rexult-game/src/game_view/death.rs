@@ -85,7 +85,8 @@ impl GameView {
         // 沒有屍體外形的人（`resurrect_npc`）直接活過來。
         let shape = l.map.npcs.get(num).and_then(|n| body_of(kind, n.shape)).map(|b| b.0);
         let number = u8::try_from(num).unwrap_or(0);
-        let mut found: Option<(Vec<Item>, Option<(u16, u16, u8)>)> = None;
+        type CorpseLoot = (Vec<Item>, Option<(u16, u16, u8)>);
+        let mut found: Option<CorpseLoot> = None;
         // 有指定就拿那一具；地圖上原有的屍體可能有相同的 quality。沒指定才全世界找。
         let exact = |o: &FixedObject| body.is_none_or(|b| (o.tx as i64, o.ty as i64, o.tz as i64, o.shape) == b);
         for pass in [true, false] {

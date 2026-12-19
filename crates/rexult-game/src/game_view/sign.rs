@@ -14,7 +14,7 @@ pub(super) struct SignArt {
     /// 譯文裡的漢字原版字型畫不出來，需要時才載入系統字型。
     cjk: std::cell::OnceCell<Option<CjkFont>>,
     /// 目前這塊牌子畫好的字：`(內容, 倍率)` 相同就沿用。
-    cache: Option<((u16, Vec<String>, bool, u32), Vec<Line>)>,
+    cache: Option<(SignKey, Vec<Line>)>,
     /// 目前這本書畫好的各面。
     book_cache: Option<(BookKey, Vec<Spread>)>,
     /// 牌子下方的中文說明（[`sign_key`] → 說明）。
@@ -109,6 +109,7 @@ impl SignArt {
 type Spread = Vec<Line>;
 
 /// `(卷軸, 蛇形, 內容, 倍率)`。
+type SignKey = (u16, Vec<String>, bool, u32);
 type BookKey = (bool, bool, String, u32);
 
 impl SignArt {

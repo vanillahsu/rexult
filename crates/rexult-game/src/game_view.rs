@@ -507,6 +507,9 @@ fn viewport(aw: f32, ah: f32) -> (u32, f32, f32) {
     (scale, fit(aw, SCREEN.0), fit(ah, SCREEN.1))
 }
 
+type PendingEgg = (u16, (u16, u16, u8), u16, u8);
+type PickKey = (u8, bool, bool, u16, u16);
+
 pub struct GameView {
     data: Result<Loaded, String>,
     focus: FocusHandle,
@@ -722,7 +725,7 @@ pub struct GameView {
     swept_at: Option<(u16, u16)>,
     save_path: std::path::PathBuf,
     /// 這一步啟動、等 `step` 結束後再執行的 usecode 蛋。
-    pending_eggs: Vec<(u16, (u16, u16, u8), u16, u8)>,
+    pending_eggs: Vec<PendingEgg>,
     _sub: Subscription,
     /// 正在分步播放的 usecode script。
     pub(crate) scripts: Vec<scripts::Running>,
@@ -3159,7 +3162,7 @@ impl GameView {
         }
         let Ok(l) = &self.data else { return };
         // 和一般點擊同一套優先順序：高的、可移動的、有 usecode 的優先。
-        let mut hit: Option<(usize, (u8, bool, bool, u16, u16))> = None;
+        let mut hit: Option<(usize, PickKey)> = None;
         let has_uc = |s: u16| self.talk.read(cx).has_usecode(s);
         if let Some(sess) = &self.session {
             for (k, &(ci, j, kind)) in sess.map.iter().enumerate() {
@@ -4735,7 +4738,7 @@ impl GameView {
         use rexult_data::map::ObjKind;
         let (ax, ay) = self.avatar()?;
         let l = self.data.as_ref().ok()?;
-        let mut best: Option<((u8, bool, bool, u16, u16), usize, usize)> = None;
+        let mut best: Option<(PickKey, usize, usize)> = None;
         for ci in rexult_data::map::chunks_near(ax.into(), ay.into(), 16) {
             for (i, o) in l.map.objects[ci].iter().enumerate() {
                 if o.kind != ObjKind::Npc && skip != Some((ci, i)) && o.tz < self.lift_cutoff && l.renderer.object_hit(o, wx, wy) {
