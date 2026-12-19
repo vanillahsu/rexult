@@ -24,6 +24,9 @@ fn wav(data: &[u8]) -> Option<Voice> {
         match &[a, b, c, d] {
             b"fmt " => {
                 let &[1, 0, channels, 0, r0, r1, r2, r3, _, _, _, _, _, _, bits, 0] = body.first_chunk::<16>()? else { return None };
+                if channels == 0 {
+                    return None;
+                }
                 format = Some((usize::from(channels), u32::from_le_bytes([r0, r1, r2, r3]), bits));
             }
             b"data" => {

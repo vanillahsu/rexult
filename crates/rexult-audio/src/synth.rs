@@ -130,6 +130,7 @@ pub struct Player {
     acc: f64,
     loop_start: Option<usize>,
     repeat: bool,
+    due_buf: Vec<Msg>,
     pub playing: bool,
     /// 0.0–1.0 的主音量。
     pub gain: f32,
@@ -156,6 +157,7 @@ impl Player {
             acc: 0.0,
             loop_start: None,
             repeat: false,
+            due_buf: Vec::new(),
             playing: false,
             gain: 0.6,
             transpose: 0,
@@ -309,6 +311,11 @@ impl Player {
             Msg::On { ch, note, vel } => {
                 let ch = ch as usize;
                 if vel == 0 {
+                    for v in 0..9 {
+                        if self.voices[v].ch == ch as i8 && self.voices[v].note == note {
+                            self.end_voice(v);
+                        }
+                    }
                     return;
                 }
                 // 打擊樂（第 10 軌）：音色庫第 127 組以音高當索引；沒有該組或該音就不發聲（與 Exult 相同）。
@@ -322,7 +329,7 @@ impl Player {
                     }
                 }
                 for v in &mut self.voices {
-                    v.counter += 1;
+                    v.counter = v.counter.saturating_add(1);
                 }
                 let free = (0..9).filter(|&i| self.voices[i].ch == -1).max_by_key(|&i| self.voices[i].counter);
                 let v = free.unwrap_or_else(|| (0..9).max_by_key(|&i| self.voices[i].counter).unwrap_or(0));
@@ -430,7 +437,8 @@ impl Player {
     fn advance(&mut self) {
         let Some(song) = &self.song else { return };
         let events = &song.events;
-        let mut due = Vec::new();
+        let mut due = std::mem::take(&mut self.due_buf);
+        due.clear();
         let mut jump = None;
         let mut i = self.pos;
         while i < events.len() && events[i].tick as f64 <= self.time {
@@ -450,9 +458,10 @@ impl Player {
         let end = i >= events.len();
         let len = song.length();
         self.pos = i;
-        for m in due {
+        for m in due.drain(..) {
             self.handle(m);
         }
+        self.due_buf = due;
         if let Some(s) = jump {
             let t = self.song.as_ref().map_or(0, |x| x.events[s].tick);
             self.pos = s + 1;
@@ -488,7 +497,8 @@ impl Player {
                 self.effect_acc -= RATE as f64 / 60.0;
                 self.tick_effects();
             }
-            *s = (self.opl.sample() as f32 * self.gain) as i16;
+            let gain = if self.gain.is_finite() { self.gain.clamp(0.0, 1.0) } else { 0.0 };
+            *s = (self.opl.sample() as f32 * gain).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         }
     }
 }

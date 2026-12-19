@@ -262,6 +262,7 @@ impl Opl {
                     }
                 }
                 if o.att <= 0.0 {
+                    o.att = 0.0;
                     o.stage = Stage::Decay;
                 }
             }

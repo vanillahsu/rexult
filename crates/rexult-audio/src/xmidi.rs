@@ -84,16 +84,9 @@ impl Xmidi {
                 0x90 => {
                     let (Some(&note), Some(&vel)) = (body.get(p), body.get(p + 1)) else { break };
                     p += 2;
-                    let mut dur = 0u32;
-                    while let Some(&d) = body.get(p) {
-                        p += 1;
-                        dur = (dur << 7) | (d & 0x7f) as u32;
-                        if d & 0x80 == 0 {
-                            break;
-                        }
-                    }
+                    let Some(dur) = vlq(body, &mut p) else { break };
                     evs.push((time, 1, Msg::On { ch, note, vel }));
-                    evs.push((time + dur, 0, Msg::Off { ch, note }));
+                    evs.push((time.saturating_add(dur), 0, Msg::Off { ch, note }));
                 }
                 0x80 | 0xa0 => p += 2,
                 0xb0 => {
@@ -120,28 +113,14 @@ impl Xmidi {
                     if b == 0xff {
                         let Some(&ty) = body.get(p) else { break };
                         p += 1;
-                        let mut l = 0usize;
-                        while let Some(&d) = body.get(p) {
-                            p += 1;
-                            l = (l << 7) | (d & 0x7f) as usize;
-                            if d & 0x80 == 0 {
-                                break;
-                            }
-                        }
-                        p += l;
+                        let Some(l) = vlq(body, &mut p) else { break };
+                        p = p.saturating_add(l as usize);
                         if ty == 0x2f {
                             break;
                         }
                     } else {
-                        let mut l = 0usize;
-                        while let Some(&d) = body.get(p) {
-                            p += 1;
-                            l = (l << 7) | (d & 0x7f) as usize;
-                            if d & 0x80 == 0 {
-                                break;
-                            }
-                        }
-                        p += l;
+                        let Some(l) = vlq(body, &mut p) else { break };
+                        p = p.saturating_add(l as usize);
                     }
                 }
                 _ => {}
@@ -160,7 +139,7 @@ impl Xmidi {
 
 fn vlq(b: &[u8], p: &mut usize) -> Option<u32> {
     let mut v = 0u32;
-    loop {
+    for _ in 0..4 {
         let d = *b.get(*p)?;
         *p += 1;
         v = (v << 7) | (d & 0x7f) as u32;
@@ -168,6 +147,7 @@ fn vlq(b: &[u8], p: &mut usize) -> Option<u32> {
             return Some(v);
         }
     }
+    None
 }
 
 impl Xmidi {
@@ -186,12 +166,14 @@ impl Xmidi {
         let mut evs: Vec<(u64, u8, Msg)> = Vec::new();
         let mut tempos: Vec<(u64, u32)> = vec![(0, 500_000)];
         for _ in 0..ntracks {
-            if data.get(p..p + 4)? != b"MTrk" {
+            if data.get(p..p.checked_add(8)?)?.get(..4)? != b"MTrk" {
                 break;
             }
             let len = be32(&data[p + 4..]);
-            let body = data.get(p + 8..(p + 8 + len).min(data.len()))?;
-            p += 8 + len;
+            let start = p.checked_add(8)?;
+            let end = start.saturating_add(len).min(data.len());
+            let body = data.get(start..end)?;
+            p = start.saturating_add(len);
             let (mut q, mut t, mut running) = (0usize, 0u64, 0u8);
             while q < body.len() {
                 t += vlq(body, &mut q)? as u64;
