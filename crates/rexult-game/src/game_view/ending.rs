@@ -338,7 +338,9 @@ impl GameView {
             let area = if cue.fli.is_some() || cue.art.is_some() { area.bottom(px(self.view_h - top - h + 4.0 * k)) } else { area.top(px(self.view_h / 2.0 - 20.0 * k)) };
             layer = layer.child(area.child(text));
         }
-        window.request_animation_frame();
+        if cue.fli.is_some() || cue.ms > 0 || e.voice.is_some() {
+            window.request_animation_frame();
+        }
         Some(layer.into_any_element())
     }
 }

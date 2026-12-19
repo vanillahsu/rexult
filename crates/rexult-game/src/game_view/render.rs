@@ -1,0 +1,449 @@
+//! `GameView` 的 gpui `Render` 實作：畫面合成、鍵鼠輸入綁定、對話疊層與游標。
+
+use super::*;
+
+impl Render for GameView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !window.is_window_active() {
+            self.right.clear();
+            self.key_walk = None;
+        }
+        if let Some((out, cycles)) = self.talk.update(cx, |t, _| t.take_fade()) {
+            self.fade.set(out, cycles);
+        }
+        if self.fade.animating() {
+            window.request_animation_frame();
+        }
+        self.play_speech(cx);
+        let dark = self.fade.level();
+        let cursor = self.cursor_overlay(window.is_window_active(), cx);
+        if let Err(e) = &self.data {
+            return div().p_4().child(format!("載入遊戲資料失敗：{e}")).into_any_element();
+        }
+        {
+            // 依視窗大小決定畫面倍率與大小（全螢幕時放大）。
+            let vp = window.viewport_size();
+            let (aw, ah) = ((f32::from(vp.width) - 26.0).max(480.0), (f32::from(vp.height) - 96.0).max(320.0));
+            let (scale, vw, vh) = viewport(aw, ah);
+            if scale != self.scale || vw != self.view_w || vh != self.view_h {
+                self.scale = scale;
+                self.view_w = vw;
+                self.view_h = vh;
+                self.gump_art.set_scale(scale);
+                self.dirty = true;
+            }
+        }
+        if self.dirty || self.image.is_none() {
+            self.render_view();
+        }
+        if let Some(old) = self.stale.take() {
+            cx.drop_image(old, Some(window));
+        }
+        let naming = self.choosing && self.ending.is_none() && matches!(self.front.screen, front::Screen::NewGame);
+        if naming && !self.name_focused {
+            self.name_focused = true;
+            self.name_input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        // NPC 清單的搜尋框：打開時清空並取得焦點。
+        let searching = self.cheats.npcs;
+        if searching && !std::mem::replace(&mut self.search_focused, true) {
+            self.cheat_search.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
+        }
+        self.search_focused &= searching;
+        if !self.talking && !naming && !searching && !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        let theme = cx.theme();
+        let (border, muted) = (theme.border, theme.muted_foreground);
+        let talking = self.talking;
+        // 對話時收起視窗；等目標時留著，才點得到人像（Exult 也是）。
+        let gumps_ui = if talking && !self.talk.read(cx).targeting() { Vec::new() } else { self.build_gumps(cx) };
+        let clock = format!("{:02}:{:02}", self.clock / 60, self.clock % 60);
+
+        v_flex()
+            .size_full()
+            .p_3()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    // 開場畫面沒有工具列（留著位置，進遊戲時畫面大小不變）。
+                    .when(self.choosing, |d| d.invisible())
+                    .child(div().font_weight(FontWeight::BOLD).child(format!("遊戲時間 {clock}")))
+                    .child(div().text_sm().text_color(muted).child(self.status.clone()))
+                    .child(div().flex_1())
+                    .child(Button::new("save").label("存檔（F5）").on_click(cx.listener(|t, _, _, cx| t.save_game(cx))))
+                    .child(Button::new("load").label("讀檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
+                    .child(Button::new("music-prev").label("◀").on_click(cx.listener(|t, _, _, cx| {
+                        t.music.step(-1);
+                        cx.notify();
+                    })))
+                    .child(div().text_sm().child(match (self.music.current, self.music.status.is_empty()) {
+                        (Some(c), _) => format!("曲 {c}"),
+                        (None, true) => "無曲".to_string(),
+                        (None, false) => self.music.status.clone(),
+                    }))
+                    .child(Button::new("music-next").label("▶").on_click(cx.listener(|t, _, _, cx| {
+                        t.music.step(1);
+                        cx.notify();
+                    })))
+                    .child(Button::new("music").label(if self.music.muted { "音樂：關（M）" } else { "音樂：開（M）" }).on_click(cx.listener(|t, _, _, cx| {
+                        let m = !t.music.muted;
+                        t.music.set_muted(m);
+                        cx.notify();
+                    })))
+                    .child(Button::new("combat").label(if self.combat { "戰鬥：開（C）" } else { "戰鬥：關（C）" }).on_click(cx.listener(|t, _, _, cx| {
+                        t.combat = !t.combat;
+                        t.combat_paused = false;
+                        if t.combat {
+                            t.chat_with = None;
+                            t.stop_barges();
+                        }
+                        cx.notify();
+                    })))
+                    .child(div().text_sm().child(self.hp_text()))
+                    .child(Button::new("saves").label("存檔（O）").on_click(cx.listener(|t, _, _, cx| t.toggle_saves(cx))))
+                    .child(Button::new("help").label("說明（H）").on_click(cx.listener(|t, _, _, cx| {
+                        t.show_help = !t.show_help;
+                        cx.notify();
+                    })))
+                    .child(Button::new("stats").label("狀態（P）").on_click(cx.listener(|t, _, _, cx| {
+                        t.show_stats = !t.show_stats;
+                        cx.notify();
+                    })))
+                    .child(Button::new("spells").label("法術（S）").on_click(cx.listener(|t, _, _, cx| {
+                        t.toggle_spells(cx);
+                    })))
+                    .child(Button::new("inv").label(format!("背包（I）{}", self.pack_count())).on_click(cx.listener(|t, _, _, cx| {
+                        t.show_inventory = !t.show_inventory;
+                        cx.notify();
+                    })))
+                    .child(Button::new("talk").label("對話（空白鍵）").on_click(cx.listener(|t, _, _, cx| t.talk_nearby(cx)))),
+            )
+            .child(
+                div()
+                    .on_children_prepainted({
+                        let e = cx.entity();
+                        move |bs, _, cx| {
+                            if let Some(b) = bs.iter().find(|b| f32::from(b.size.width) > 100.0) {
+                                let b = *b;
+                                e.update(cx, |t, _| t.img_bounds = b);
+                            }
+                        }
+                    })
+                    .id("game-surface")
+                    .key_context("Game")
+                    .on_action(cx.listener(|t, _: &Quit, _, cx| {
+                        t.confirm_quit = true;
+                        cx.notify();
+                    }))
+                    .track_focus(&self.focus)
+                    .relative()
+                    .mx_auto()
+                    .w(px(self.view_w))
+                    .h(px(self.view_h))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(border)
+                    .bg(rgb(0x000000))
+                    .when_some(self.image.clone(), |d, im| d.child(img(im).w(px(self.view_w)).h(px(self.view_h))))
+                    .when(dark > 0.0, |d| d.child(div().absolute().top_0().left_0().w(px(self.view_w)).h(px(self.view_h)).bg(gpui::black().opacity(dark))))
+                    .child({
+                        let e = cx.entity();
+                        {
+                            let e2 = e.clone();
+                            canvas(
+                                move |b, _, cx| e.update(cx, |t, _| t.pre_bounds = b),
+                                move |b, _, window, cx| {
+                                    e2.update(cx, |t, _| t.surface_bounds = b);
+                                    let (em, eu, rm, ru) = (e2.clone(), e2.clone(), e2.clone(), e2.clone());
+                                    let (cm, cl) = (e2.clone(), e2.clone());
+                                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            cm.update(cx, |t, cx| t.cursor_moved(Some(ev.position), cx));
+                                        }
+                                    });
+                                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            cl.update(cx, |t, cx| t.cursor_moved(None, cx));
+                                        }
+                                    });
+                                    window.on_mouse_event(move |ev: &MouseMoveEvent, _, _, cx| em.update(cx, |t, cx| t.drag_move(ev.position, cx)));
+                                    // 右鍵走路看整個視窗的事件：移到 gump 上照走，放開一定收得到。
+                                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture {
+                                            rm.update(cx, |t, _| {
+                                                t.right.moved(ev.position, ev.pressed_button.is_none());
+                                                match (ev.pressed_button, &mut t.left_walk) {
+                                                    (Some(MouseButton::Left), Some(w)) => w.0 = ev.position,
+                                                    (_, w) => *w = None,
+                                                }
+                                            });
+                                        }
+                                    });
+                                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Right {
+                                            ru.update(cx, |t, cx| t.right_up(ev.position, cx));
+                                        }
+                                    });
+                                    window.on_mouse_event(move |ev: &MouseUpEvent, _, _, cx| {
+                                        if ev.button == MouseButton::Left {
+                                            eu.update(cx, |t, cx| {
+                                                t.drag_end(ev.position, cx);
+                                                // 按住走路時放開就停；只是點一下的照原路走到點上。
+                                                if t.left_walk.take().is_some_and(|(_, at)| at.elapsed() >= LEFT_HOLD) {
+                                                    t.path.clear();
+                                                }
+                                            });
+                                        }
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .size_full()
+                        }
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|t, ev: &MouseDownEvent, _, cx| {
+                            t.shift_down = ev.modifiers.shift;
+                            t.on_click(ev.position, ev.click_count, cx);
+                            // 點在地面上（沒拿起東西、也不是對話）才算按住走路。
+                            t.left_walk = (t.drag.is_none() && !t.talking && !t.path.is_empty()).then_some((ev.position, Instant::now()));
+                        }),
+                    )
+                    .on_mouse_down(MouseButton::Right, cx.listener(|t, ev: &MouseDownEvent, _, cx| t.right_down(ev.position, cx)))
+                    .on_key_up(cx.listener(|t, ev: &KeyUpEvent, _, _| {
+                        if arrow(ev.keystroke.key.as_str()).is_some_and(|d| t.key_walk == Some(d)) {
+                            t.key_walk = None;
+                        }
+                    }))
+                    .on_key_down(cx.listener(|t, ev: &KeyDownEvent, window, cx| {
+                        let k = ev.keystroke.key.as_str();
+                        if t.confirm_quit {
+                            match k {
+                                "y" | "enter" => {
+                                    t.quitting = true;
+                                    cx.quit();
+                                }
+                                "n" | "escape" => {
+                                    t.confirm_quit = false;
+                                    cx.notify();
+                                }
+                                _ => {}
+                            }
+                            return;
+                        }
+                        if k == "q" && ev.keystroke.modifiers.platform {
+                            t.confirm_quit = true;
+                            cx.notify();
+                            return;
+                        }
+                        if t.split.is_some() {
+                            match k {
+                                "escape" => t.finish_split(false, cx),
+                                "enter" => t.finish_split(true, cx),
+                                _ => {}
+                            }
+                            return;
+                        }
+                        if t.ending.is_some() {
+                            if matches!(k, "escape" | "space" | "enter") {
+                                t.skip_ending(cx);
+                            }
+                            return;
+                        }
+                        // 開場畫面的按鍵不往下傳（不然取名打 f 會切全螢幕）。
+                        if t.choosing {
+                            if t.saves_open() {
+                                if matches!(k, "escape" | "f9") {
+                                    t.close_saves();
+                                    cx.notify();
+                                }
+                                if k == "f9" {
+                                    t.load_game(cx);
+                                }
+                            } else {
+                                t.front_key(k, cx);
+                            }
+                            return;
+                        }
+                        // 要在全螢幕鍵之前：NPC 搜尋框裡打 f 不能切全螢幕。
+                        if t.cheats.showing() {
+                            t.cheat_key(k, cx);
+                            return;
+                        }
+                        if k == "f" && !ev.keystroke.modifiers.platform {
+                            window.toggle_fullscreen();
+                            return;
+                        }
+                        if t.talking {
+                            if !t.talk.read(cx).targeting() && t.talk.update(cx, |v, cx| v.key(k, cx)) {
+                                return;
+                            }
+                            if k == "escape" {
+                                if t.talk.read(cx).targeting() {
+                                    t.talk.update(cx, |v, _| v.provide_target(None, None));
+                                }
+                                t.talking = false;
+                                t.finish_object(cx);
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        if t.wizard_eye > 0 {
+                            match k {
+                                "left" => t.move_eye(-4, 0, cx),
+                                "right" => t.move_eye(4, 0, cx),
+                                "up" => t.move_eye(0, -4, cx),
+                                "down" => t.move_eye(0, 4, cx),
+                                "escape" => t.end_wizard_eye(cx),
+                                _ => {}
+                            }
+                            return;
+                        }
+                        match k {
+                            "left" | "right" | "up" | "down" => {
+                                // 系統的按鍵重複不用：步速固定，由 `avatar_tick` 接手。
+                                if let Some(d) = arrow(k).filter(|_| !ev.is_held) {
+                                    t.path.clear();
+                                    t.walk_key(d, cx);
+                                    t.key_walk = Some(d);
+                                    t.next_step = Instant::now() + Duration::from_millis(KEY_HOLD_MS);
+                                }
+                            }
+                            "space" if t.combat => {
+                                t.combat_paused = !t.combat_paused;
+                                t.status = if t.combat_paused { "戰鬥暫停（空白鍵繼續）" } else { "戰鬥繼續" }.into();
+                                cx.notify();
+                            }
+                            "space" | "enter" => t.talk_nearby(cx),
+                            "escape" => {
+                                t.close_all();
+                                cx.notify();
+                            }
+                            "s" if ev.keystroke.modifiers.control => t.save_game(cx),
+                            "r" if ev.keystroke.modifiers.control => t.load_game(cx),
+                            "w" => t.use_carried(keys::watch(t.is_si), cx),
+                            "x" => t.use_carried(keys::SEXTANT, cx),
+                            "b" => t.toggle_spells(cx),
+                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => t.show_member(k.parse::<usize>().map_or(0, |n| n - 1), cx),
+                            "o" => t.toggle_saves(cx),
+                            "f2" => t.toggle_cheats(cx),
+                            "h" if ev.keystroke.modifiers.control => t.toggle_cheats(cx),
+                            "f5" => t.save_game(cx),
+                            "f9" => t.load_game(cx),
+                            "v" => t.cycle_scaling(cx),
+                            "h" => {
+                                t.show_help = !t.show_help;
+                                cx.notify();
+                            }
+                            "p" | "z" => {
+                                t.show_stats = !t.show_stats;
+                                cx.notify();
+                            }
+                            "m" => {
+                                let m = !t.music.muted;
+                                t.music.set_muted(m);
+                                cx.notify();
+                            }
+                            "s" => {
+                                t.toggle_spells(cx);
+                            }
+                            "c" => {
+                                t.combat = !t.combat;
+                                t.combat_paused = false;
+                                if t.combat {
+                                    t.chat_with = None;
+                                    t.stop_barges();
+                                }
+                                cx.notify();
+                            }
+                            "i" => {
+                                t.show_inventory = !t.show_inventory;
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .when(self.show_help && !talking, |d| {
+                        let lines = [
+                            "操作說明（按 H 關閉）",
+                            "左鍵：點空地走過去；點人物看名字，雙擊對話",
+                            "左鍵雙擊物品：撿起、開箱、使用（門、開關…）",
+                            "右鍵：按住朝滑鼠方向走（越遠越快）；雙擊走到該處",
+                            "方向鍵：移動　空白鍵：與附近的人對話",
+                            "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
+                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位",
+                            "V：切換畫質（原始像素／銳利放大／平滑放大）　F2 或 Ctrl-H：作弊選單",
+                            "1–8：聖者與隊友的物品　B：法術書　Z：狀態　W：懷錶　X：六分儀　Ctrl-S/R：快速存讀檔",
+                        ];
+                        d.child(
+                            v_flex()
+                                .absolute()
+                                .top_2()
+                                .left_2()
+                                .p_2()
+                                .gap_1()
+                                .bg(cx.theme().background)
+                                .border_1()
+                                .border_color(border)
+                                .children(lines.into_iter().enumerate().map(|(i, t)| div().text_sm().when(i == 0, |d| d.font_weight(FontWeight::BOLD)).child(t))),
+                        )
+                    })
+                    .children(gumps_ui)
+                    .children(self.slider_ui(cx))
+                    .children(self.sign_ui(cx))
+                    .children(self.book_ui(cx))
+                    .children(self.picture_ui(cx))
+                    .children(self.ending_ui(window, cx))
+                    .children((self.choosing && self.ending.is_none()).then(|| self.front_ui(window, cx)))
+                    .children(self.saves_panel(cx))
+                    .children(self.cheat_ui(cx))
+                    .when(self.confirm_quit, |d| {
+                        d.child(
+                            div().id("quit-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(
+                                v_flex()
+                                    .gap_3()
+                                    .p_5()
+                                    .items_center()
+                                    .bg(rgb(0xe8dab0))
+                                    .border_2()
+                                    .border_color(rgb(0x6b4a1c))
+                                    .rounded_md()
+                                    .text_color(rgb(0x2b1a0a))
+                                    .child(div().text_xl().font_weight(FontWeight::BOLD).child("要離開遊戲嗎？"))
+                                    .child(
+                                        h_flex()
+                                            .gap_6()
+                                            .child(div().id("quit-yes").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("是（Y）").on_click(cx.listener(
+                                                |t, _, _, cx| {
+                                                    t.quitting = true;
+                                                    cx.quit();
+                                                },
+                                            )))
+                                            .child(div().id("quit-no").cursor_pointer().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child("否（N）").on_click(cx.listener(
+                                                |t, _, _, cx| {
+                                                    t.confirm_quit = false;
+                                                    cx.notify();
+                                                },
+                                            ))),
+                                    ),
+                            ),
+                        )
+                    })
+                    .when(talking && !self.talk.read(cx).targeting(), |d| {
+                        let size = self.view_bounds().size;
+                        let (width, height) = (f32::from(size.width), f32::from(size.height));
+                        self.talk.update(cx, |t, _| t.set_area_size(width, height));
+                        d.child(div().absolute().top_0().bottom_0().left_0().right_0().child(self.talk.clone()))
+                    })
+                    .children(cursor),
+            )
+            .into_any_element()
+    }
+}
