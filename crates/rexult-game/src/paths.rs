@@ -38,6 +38,27 @@ pub fn exult_user_data_dir() -> Option<PathBuf> {
     }
 }
 
+/// 記住某款遊戲（`bg`／`si`）資料夾的檔案。
+fn game_dir_file(code: &str) -> PathBuf {
+    data_dir().join(format!("{code}.game_dir"))
+}
+
+/// 上次在選取視窗為這款遊戲選的資料夾（資料夾還在才算）。
+pub fn saved_game_dir(code: &str) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(game_dir_file(code)).ok()?;
+    let dir = PathBuf::from(text.trim());
+    dir.is_dir().then_some(dir)
+}
+
+/// 記住這款遊戲的資料夾，下次啟動直接使用；寫不進去就算了（只是下次要再選）。
+pub fn save_game_dir(code: &str, dir: &std::path::Path) {
+    let file = game_dir_file(code);
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(file, dir.to_string_lossy().as_bytes());
+}
+
 /// 某款遊戲的存檔路徑（`bg.sav`／`si.sav`）。
 pub fn save_path(code: &str) -> PathBuf {
     data_dir().join(format!("{code}.sav"))

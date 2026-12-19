@@ -50,10 +50,11 @@ fn load_translation(game: &GameDir, path: Option<PathBuf>) -> (Option<Vec<u8>>, 
 fn main() {
     let requested = shell::requested_dir();
     let dir = requested.clone().unwrap_or_else(paths::default_game_dir);
-    let (games, chosen) = shell::find_games(&dir);
+    let (mut games, chosen) = shell::find_games(&dir);
+    shell::add_saved_games(&mut games);
     if games.is_empty() {
-        eprintln!("用法：rexult-game [遊戲目錄] [譯文檔.json]\n（或設定環境變數 REXULT_GAME_DIR）\n{} 底下找不到遊戲。", dir.display());
-        std::process::exit(2);
+        // 不離開：進畫面後讓使用者自己選資料夾。
+        eprintln!("用法：rexult-game [遊戲目錄] [譯文檔.json]\n（或設定環境變數 REXULT_GAME_DIR）\n{} 底下找不到遊戲，改由畫面選擇。", dir.display());
     }
     // 有指定目錄才直接進那一套，否則先挑。
     let start = chosen.filter(|_| requested.is_some());

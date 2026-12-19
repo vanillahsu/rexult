@@ -32,6 +32,25 @@ pub fn find_games(dir: &Path) -> (Vec<GameDir>, Option<GameKind>) {
     (games, kind)
 }
 
+/// 補上使用者先前在選取視窗為各款遊戲選好的資料夾（已經找到的不動）。
+pub fn add_saved_games(games: &mut Vec<GameDir>) {
+    for kind in [GameKind::BlackGate, GameKind::SerpentIsle] {
+        if games.iter().any(|g| g.kind == kind) {
+            continue;
+        }
+        let found = crate::paths::saved_game_dir(kind.code()).and_then(|d| GameDir::detect(d, None).ok()).filter(|g| g.kind == kind);
+        games.extend(found);
+    }
+    games.sort_by_key(|g| g.kind == GameKind::SerpentIsle);
+}
+
+fn kind_name(kind: GameKind) -> &'static str {
+    match kind {
+        GameKind::BlackGate => "黑月之門",
+        GameKind::SerpentIsle => "蛇島",
+    }
+}
+
 /// 遊戲譯文：`path` 指定譯文檔，沒指定就找 `translations/`。
 pub struct Texts {
     pub patch: Option<Vec<u8>>,
@@ -60,13 +79,15 @@ pub struct Shell {
     stage: Stage,
     selected: usize,
     focus: FocusHandle,
+    /// 選資料夾後找不到遊戲時顯示的說明。
+    notice: Option<String>,
 }
 
 impl Shell {
     pub fn new(games: Vec<GameDir>, start: Option<GameKind>, load: Loader, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let games: Vec<_> = games.into_iter().map(|g| (g, None)).collect();
         let only = (games.len() == 1).then(|| games.first().map(|g| g.0.kind)).flatten();
-        let mut shell = Self { games, load, stage: Stage::Pick, selected: 0, focus: cx.focus_handle() };
+        let mut shell = Self { games, load, stage: Stage::Pick, selected: 0, focus: cx.focus_handle(), notice: None };
         match start.or(only).and_then(|k| shell.games.iter().position(|g| g.0.kind == k)) {
             Some(i) => shell.play(i, window, cx),
             None => shell.show_picker(window, cx),
@@ -93,6 +114,10 @@ impl Shell {
 
     /// 開始第 `i` 套遊戲；超過清單就是「離開」。
     fn play(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(kind) = i.checked_sub(self.games.len()).and_then(|k| self.missing().get(k).copied()) {
+            self.choose_dir(kind, window, cx);
+            return;
+        }
         let Some((game, _)) = self.games.get(i) else {
             cx.quit();
             return;
@@ -115,9 +140,55 @@ impl Shell {
         cx.notify();
     }
 
+    /// 跳出系統的選資料夾視窗，選了就重新找遊戲。
+    fn choose_dir(&mut self, kind: GameKind, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(format!("選擇「{}」（{}）的遊戲資料夾", kind_name(kind), kind.title()).into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            this.update_in(cx, |t, window, cx| t.use_dir(kind, dir, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// 還沒找到的遊戲（選單會多一格讓使用者指定它的資料夾）。
+    fn missing(&self) -> Vec<GameKind> {
+        [GameKind::BlackGate, GameKind::SerpentIsle].into_iter().filter(|k| self.games.iter().all(|g| g.0.kind != *k)).collect()
+    }
+
+    /// 使用者為 `kind` 選了 `dir`；不是那一款就留在選單並說明。
+    fn use_dir(&mut self, kind: GameKind, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = kind_name(kind);
+        let found = GameDir::detect(&dir, None).ok();
+        let game = match found {
+            Some(g) if g.kind == kind => g,
+            Some(g) => {
+                self.notice = Some(format!("「{}」是{}的資料夾，不是{name}。請重新選擇{name}的資料夾。", dir.display(), kind_name(g.kind)));
+                cx.notify();
+                return;
+            }
+            None => {
+                self.notice = Some(format!("「{}」底下找不到遊戲。請選{name}含有 STATIC 的資料夾（或直接含 USECODE 的那層）。", dir.display()));
+                cx.notify();
+                return;
+            }
+        };
+        crate::paths::save_game_dir(kind.code(), &dir);
+        self.notice = None;
+        self.games.push((game, None));
+        self.games.sort_by_key(|g| g.0.kind == GameKind::SerpentIsle);
+        self.selected = 0;
+        self.show_picker(window, cx);
+    }
+
     fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // 最後一格是「離開」。
-        let n = self.games.len() + 1;
+        // 遊戲之後是各款缺少的遊戲的「選擇資料夾」，最後一格是「離開」。
+        let n = self.games.len() + self.missing().len() + 1;
         match key {
             "up" | "left" => self.selected = (self.selected + n - 1) % n,
             "down" | "right" | "tab" => self.selected = (self.selected + 1) % n,
@@ -167,18 +238,24 @@ impl Render for Shell {
             .on_action(|_: &game_view::Quit, _, cx| cx.quit())
             .on_key_down(cx.listener(|t, ev: &KeyDownEvent, window, cx| t.key(ev.keystroke.key.as_str(), window, cx)));
         for (i, (game, picture)) in self.games.iter().enumerate() {
-            let label = match game.kind {
-                GameKind::BlackGate => "黑月之門",
-                GameKind::SerpentIsle => "蛇島",
-            };
+            let label = kind_name(game.kind);
             let mut item = entry(i, cx);
             if let Some((image, w, h)) = picture {
                 item = item.child(img(image.clone()).w(px(*w)).h(px(*h)));
             }
             layer = layer.child(item.child(label));
         }
-        let quit = self.games.len();
-        layer.child(entry(quit, cx).child("離開")).into_any_element()
+        if self.games.is_empty() {
+            layer = layer.child(div().text_color(rgb(0xffe8a0)).child("找不到 Ultima VII 遊戲資料"));
+        }
+        if let Some(notice) = &self.notice {
+            layer = layer.child(div().max_w(px(640.)).text_color(rgb(0xe08070)).child(notice.clone()));
+        }
+        let missing = self.missing();
+        for (k, kind) in missing.iter().enumerate() {
+            layer = layer.child(entry(self.games.len() + k, cx).child(format!("選擇{}的資料夾…", kind_name(*kind))));
+        }
+        layer.child(entry(self.games.len() + missing.len(), cx).child("離開")).into_any_element()
     }
 }
 

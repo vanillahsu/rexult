@@ -25,8 +25,7 @@ trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/rexult.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/rexult-game"
-cp "$PKG/macos/launcher.sh" "$APP/Contents/MacOS/rexult-launcher"
-chmod +x "$APP/Contents/MacOS/rexult-game" "$APP/Contents/MacOS/rexult-launcher"
+chmod +x "$APP/Contents/MacOS/rexult-game"
 sed "s/@VERSION@/$VERSION/g" "$PKG/macos/Info.plist.in" > "$APP/Contents/Info.plist"
 cp "$ROOT/COPYING" "$APP/Contents/Resources/COPYING"
 
