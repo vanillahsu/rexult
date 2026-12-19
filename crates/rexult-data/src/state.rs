@@ -567,28 +567,26 @@ impl<'a> Cur<'a> {
     }
 }
 
-/// 讀 IREG 項目。`out` 為 `Some` 時收集頂層物件；容器內容物只消耗不收集。
-fn read_ireg(
-    c: &mut Cur,
-    (scx, scy): (usize, usize),
-    in_container: bool,
-    // 船的零件：清單像容器一樣以結束碼收尾，但東西本身放在世界裡（Exult `Barge_object::add`）。
-    aboard: bool,
-    infos: &ShapeInfos,
-    mut out: Option<&mut Vec<FixedObject>>,
-    mut eggs: Option<&mut Vec<crate::egg::Egg>>,
-    mut items: Option<&mut Vec<Item>>,
-    mut contents: Option<&mut Vec<(crate::map::ContainerKey, Vec<Item>)>>,
-    mut books: Option<&mut Vec<(crate::map::ContainerKey, [u8; 9])>>,
-    mut marks: Option<&mut Vec<PathMark>>,
-    mut stones: Option<&mut Vec<crate::save::Mark>>,
-    mut barges: Option<&mut Vec<crate::barge::Barge>>,
-    // 外層容器是別人的：裡面的一般物品跟著算（Exult 讀內容物時沿用容器的旗標）。
-    inside_owned: bool,
-    // 收下地上屬於別人的物品。
-    mut grounds: Option<&mut Vec<(u16, u16, u8, u16)>>,
-    skipped: &mut usize,
-) {
+/// `read_ireg` 的輸出收集器。
+#[derive(Default)]
+struct IregOut<'a> {
+    objects: Option<&'a mut Vec<FixedObject>>,
+    eggs: Option<&'a mut Vec<crate::egg::Egg>>,
+    items: Option<&'a mut Vec<Item>>,
+    contents: Option<&'a mut Vec<(crate::map::ContainerKey, Vec<Item>)>>,
+    books: Option<&'a mut Vec<(crate::map::ContainerKey, [u8; 9])>>,
+    marks: Option<&'a mut Vec<PathMark>>,
+    stones: Option<&'a mut Vec<crate::save::Mark>>,
+    barges: Option<&'a mut Vec<crate::barge::Barge>>,
+    grounds: Option<&'a mut Vec<(u16, u16, u8, u16)>>,
+}
+
+/// 讀 IREG 項目。`sink.objects` 為 `Some` 時收集頂層物件；容器內容物只消耗不收集。
+fn read_ireg(c: &mut Cur, (scx, scy): (usize, usize), mode: (bool, bool, bool), infos: &ShapeInfos, sink: &mut IregOut<'_>, skipped: &mut usize) {
+    // mode = (in_container, aboard, inside_owned)
+    // aboard：船的零件清單像容器一樣以結束碼收尾，但東西本身放在世界裡（Exult `Barge_object::add`）。
+    // inside_owned：外層容器是別人的，裡面的一般物品跟著算。
+    let (in_container, aboard, inside_owned) = mode;
     while let Some(entlen) = c.u8() {
         if entlen <= 1 {
             if in_container || aboard {
@@ -633,7 +631,7 @@ fn read_ireg(
         let class = infos.get(shape).class;
         // 607 = 巡邏路徑標記：Exult 也只在編輯模式才畫，遊戲中看不見也不擋路。
         if shape == PATH_MARK_SHAPE && !in_container {
-            if let Some(marks) = marks.as_deref_mut() {
+            if let Some(marks) = sink.marks.as_deref_mut() {
                 let (x, y) = (((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16);
                 let (z, quality) = if testlen == 12 || testlen == 13 {
                     (lift(e[9 + (testlen == 13) as usize]), e[7])
@@ -649,7 +647,7 @@ fn read_ireg(
         let (tz, children) = if class == 7 {
             // 蛋／陷阱／傳送門：不顯示、無內容物；頂層的蛋記下來。
             if !in_container {
-                if let Some(eggs) = eggs.as_deref_mut() {
+                if let Some(eggs) = sink.eggs.as_deref_mut() {
                     let (x, y) = (((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16);
                     let z = if testlen >= 12 { lift(e[9]) } else { lift(e[4]) };
                     if let Some(g) = crate::egg::Egg::parse(e, x, y, z, shape, frame, infos) {
@@ -706,29 +704,13 @@ fn read_ireg(
         };
         let mut kids = Vec::new();
         if children && class == 9 && !in_container {
-            read_ireg(
-                c,
-                (scx, scy),
-                false,
-                true,
-                infos,
-                out.as_deref_mut(),
-                eggs.as_deref_mut(),
-                None,
-                contents.as_deref_mut(),
-                books.as_deref_mut(),
-                marks.as_deref_mut(),
-                stones.as_deref_mut(),
-                barges.as_deref_mut(),
-                false,
-                grounds.as_deref_mut(),
-                skipped,
-            );
+            read_ireg(c, (scx, scy), (false, true, false), infos, sink, skipped);
         } else if children {
-            read_ireg(c, (scx, scy), true, false, infos, None, None, Some(&mut kids), None, None, None, stones.as_deref_mut(), None, owned, None, skipped);
+            let mut sub = IregOut { items: Some(&mut kids), stones: sink.stones.as_deref_mut(), ..Default::default() };
+            read_ireg(c, (scx, scy), (true, false, owned), infos, &mut sub, skipped);
         }
         if class == 9 && testlen == 12 && !in_container {
-            if let Some(barges) = barges.as_deref_mut() {
+            if let Some(barges) = sink.barges.as_deref_mut() {
                 let pos = (((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16, tz);
                 barges.push(crate::barge::Barge { pos, xtiles: e[4], ytiles: e[5], dir: (e[7] >> 1) & 3, moving: e[7] & 8 != 0 });
             }
@@ -736,7 +718,7 @@ fn read_ireg(
         // virtue stone（類別 11）：原版資料本來就記著目的地。
         if class == 11 && testlen == 12 {
             // 目的地全 0 = 還沒記過。
-            if let Some(stones) = stones.as_deref_mut().filter(|_| e[4..7] != [0; 3]) {
+            if let Some(stones) = sink.stones.as_deref_mut().filter(|_| e[4..7] != [0; 3]) {
                 let chunk = e[6] as u16;
                 stones.push((frame, ((chunk % 12) * 256 + e[4] as u16, (chunk / 12) * 256 + e[5] as u16, e[7])));
             }
@@ -748,24 +730,24 @@ fn read_ireg(
             c9
         });
         if !in_container {
-            if let (Some(c9), Some(books)) = (circles, books.as_deref_mut()) {
+            if let (Some(c9), Some(books)) = (circles, sink.books.as_deref_mut()) {
                 books.push(((((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16, tz, shape), c9));
             }
         }
         if in_container {
-            if let Some(items) = items.as_deref_mut() {
+            if let Some(items) = sink.items.as_deref_mut() {
                 items.push(Item { shape, frame, quantity, children: kids, circles, quality: stored_quality(class, shape, qbyte), owned, stowed: false, pos: Some((raw[0], raw[1])) });
             }
         } else if !kids.is_empty() {
-            if let Some(contents) = contents.as_deref_mut() {
+            if let Some(contents) = sink.contents.as_deref_mut() {
                 contents.push((((scx + cx) as u16 * 16 + tilex as u16, (scy + cy) as u16 * 16 + tiley as u16, tz, shape), kids));
             }
         }
         if !in_container {
-            if let Some(grounds) = grounds.as_deref_mut().filter(|_| owned) {
+            if let Some(grounds) = sink.grounds.as_deref_mut().filter(|_| owned) {
                 grounds.push((((scx + cx) * 16 + tilex) as u16, ((scy + cy) * 16 + tiley) as u16, tz, shape));
             }
-            if let Some(out) = out.as_deref_mut() {
+            if let Some(out) = sink.objects.as_deref_mut() {
                 out.push(FixedObject {
                     kind: ObjKind::Loose,
                     tx: ((scx + cx) * 16 + tilex) as u16,
@@ -878,7 +860,8 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
         if iflag1 != 0 && !unused {
             let mut items = Vec::new();
-            read_ireg(&mut c, (scx, scy), true, false, infos, None, None, Some(&mut items), None, None, None, None, None, false, None, skipped);
+            let mut sub = IregOut { items: Some(&mut items), ..Default::default() };
+            read_ireg(&mut c, (scx, scy), (true, false, false), infos, &mut sub, skipped);
             // 身上的東西不算別人的：原版資料裡聖者與隊友的裝備多半沒有 `okay_to_take`。
             disown(&mut items);
             if let Some(n) = npcs.last_mut() {
@@ -1074,24 +1057,18 @@ impl WorldMap {
             let Some(data) = files.get(&format!("u7ireg{sc:02x}")) else { continue };
             let mut out = Vec::new();
             let mut c = Cur { b: data, p: 0 };
-            read_ireg(
-                &mut c,
-                (16 * (sc % 12), 16 * (sc / 12)),
-                false,
-                false,
-                infos,
-                Some(&mut out),
-                Some(&mut eggs),
-                None,
-                Some(&mut contents),
-                Some(&mut books),
-                Some(&mut marks),
-                Some(&mut stones),
-                Some(&mut barges),
-                false,
-                Some(&mut grounds),
-                &mut rep.skipped_entries,
-            );
+            let mut sink = IregOut {
+                objects: Some(&mut out),
+                eggs: Some(&mut eggs),
+                contents: Some(&mut contents),
+                books: Some(&mut books),
+                marks: Some(&mut marks),
+                stones: Some(&mut stones),
+                barges: Some(&mut barges),
+                grounds: Some(&mut grounds),
+                ..Default::default()
+            };
+            read_ireg(&mut c, (16 * (sc % 12), 16 * (sc / 12)), (false, false, false), infos, &mut sink, &mut rep.skipped_entries);
             for o in out {
                 let (cx, cy) = (o.tx as usize / 16, o.ty as usize / 16);
                 if cx < CHUNKS_PER_SIDE && cy < CHUNKS_PER_SIDE {
