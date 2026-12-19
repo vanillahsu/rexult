@@ -158,6 +158,7 @@ impl WorldMap {
         let clamp = crate::map::wrap;
         let mut carried = Vec::new();
         let mut spellbooks = Vec::new();
+        let mut owned = Vec::new();
         for (c, k) in picked {
             let o = self.objects[c].remove(k);
             let (w, h, _) = infos.dims(o.shape, o.frame);
@@ -172,6 +173,9 @@ impl WorldMap {
             if let Some(book) = self.books.remove(&old_key) {
                 spellbooks.push((new_key, book));
             }
+            if self.owned.remove(&old_key) {
+                owned.push(new_key);
+            }
             moved.from.push(o);
             moved.to.push(new);
         }
@@ -181,6 +185,7 @@ impl WorldMap {
         self.cargo = self.barges.get(i).is_some_and(|b| b.moving).then(|| (i, moved.to.clone()));
         self.contents.extend(carried);
         self.books.extend(spellbooks);
+        self.owned.extend(owned);
         for k in riders {
             let n = &mut self.npcs[k];
             let (x, y, z) = place(n.cur.0 as i32, n.cur.1 as i32, n.tz as i32, (1, 1));
@@ -258,7 +263,7 @@ impl WorldMap {
         let (cx, cy) = b.center();
         let place = move |x: i32, y: i32, z: i32, (w, h): (i32, i32)| {
             let (rx, ry) = (crate::map::delta(cx, x), crate::map::delta(y, cy));
-            // 熱點在右下角：轉完後要換成原本另一個角。
+            // 熱點在右下角：轉完後要換成原本另一個角（配合 `center()` 的取整，與 Exult 一致）。
             match quads {
                 1 => (cx + ry + h, cy + rx, z),
                 2 => (cx - rx + w, cy + ry + h, z),
@@ -268,7 +273,7 @@ impl WorldMap {
         let (x, y, _) = place(b.pos.0 as i32, b.pos.1 as i32, 0, (b.xtiles as i32, b.ytiles as i32));
         let (xtiles, ytiles) = if quads % 2 == 1 { (b.ytiles, b.xtiles) } else { (b.xtiles, b.ytiles) };
         let to = Barge { pos: (crate::map::wrap(x), crate::map::wrap(y), b.pos.2), xtiles, ytiles, ..b };
-        if quads != 2 && !self.barge_fits(i, &to, col) {
+        if !self.barge_fits(i, &to, col) {
             return None;
         }
         Some(self.relocate_barge(i, infos, quads, &place))

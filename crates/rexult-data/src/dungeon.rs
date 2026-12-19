@@ -18,8 +18,8 @@ impl WorldMap {
     pub fn in_dungeon(&self, kind: GameKind, infos: &ShapeInfos, (x, y, z): (u16, u16, u8)) -> bool {
         let (cx, cy) = (x / 16, y / 16);
         // 物件座標是佔地的右下角，蓋到這格的可能放在東邊或南邊的 chunk。
-        let chunks = (cy..=cy + 1).flat_map(|b| (cx..=cx + 1).map(move |a| (a, b)));
-        chunks.filter(|&(a, b)| a < 192 && b < 192).any(|(a, b)| {
+        let chunks = (cy..=cy + 1).flat_map(|b| (cx..=cx + 1).map(move |a| (a % 192, b % 192)));
+        chunks.into_iter().any(|(a, b)| {
             self.objects.get(usize::from(b) * 192 + usize::from(a)).into_iter().flatten().any(|o| {
                 if o.tz <= z || !is_mountain_top(kind, o.shape) {
                     return false;
@@ -29,7 +29,7 @@ impl WorldMap {
                     return (a, b) == (cx, cy);
                 }
                 let (xs, ys, _) = infos.dims(o.shape, o.frame);
-                let covers = |v: u16, far: u16, tiles: i32| v <= far && i32::from(far - v) < tiles.max(1);
+                let covers = |v: u16, far: u16, tiles: i32| (0..tiles.max(1)).contains(&crate::map::delta(v.into(), far.into()));
                 covers(x, o.tx, xs) && covers(y, o.ty, ys)
             })
         })

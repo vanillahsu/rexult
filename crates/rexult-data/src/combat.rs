@@ -426,7 +426,7 @@ fn hostile(n: &Npc) -> bool {
 /// 敵方會打的對象：善良陣營的怪物與沒昏倒的隊友。其他善良 NPC（居民）不算。
 fn friendly(n: &Npc) -> bool {
     let charmed = has(n, CHARMED);
-    alive(n) && if n.follow { !n.knocked_out() && !charmed } else { n.monster && if charmed { n.alignment >= 2 } else { n.alignment == GOOD } }
+    alive(n) && if n.follow { !n.knocked_out() && !charmed } else { n.monster && if charmed { effective_alignment(n) >= 2 } else { n.alignment == GOOD } }
 }
 
 /// 戰鬥模式下聖者要打誰：原本指定的對象還在就繼續（可以是任何人），
@@ -688,7 +688,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         } else if n.path.is_empty() || n.path_goal.is_none_or(|g| distance(g, tpos) > 1) {
             if let Some(mut p) = field.col.find_path_to(pos, tpos, z as i32, tz as i32, 5_000) {
                 p.reverse();
-                p.remove(0);
+                if !p.is_empty() {
+                    p.remove(0);
+                }
                 n.path_goal = p.first().copied();
                 n.path = p;
             }

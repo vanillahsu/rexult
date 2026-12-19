@@ -54,9 +54,9 @@ fn find(map: &WorldMap, infos: &ShapeInfos, serpent_isle: bool, (x, y, z): (u16,
     let chunks = |v: u16| [v as usize / 16, (v as usize + 7) / 16];
     let [cx0, cx1] = chunks(x);
     let [cy0, cy1] = chunks(y);
-    for cy in cy0..=cy1.min(CHUNKS_PER_SIDE - 1) {
-        for cx in cx0..=cx1.min(CHUNKS_PER_SIDE - 1) {
-            let chunk = cy * CHUNKS_PER_SIDE + cx;
+    for cy in cy0..=cy1 {
+        for cx in cx0..=cx1 {
+            let chunk = (cy % CHUNKS_PER_SIDE) * CHUNKS_PER_SIDE + (cx % CHUNKS_PER_SIDE);
             for (i, o) in map.objects.get(chunk).into_iter().flatten().enumerate() {
                 let Some(field) = kind(serpent_isle, o.shape, o.frame).filter(|&f| only.is_none_or(|w| w == f)) else { continue };
                 let (xs, ys, _) = infos.dims(o.shape, o.frame);

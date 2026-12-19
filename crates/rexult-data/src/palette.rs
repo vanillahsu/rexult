@@ -71,8 +71,6 @@ mod tests {
         assert!(pal.cycled(24).0 == pal.0);
     }
 
-    use super::*;
-
     #[test]
     fn scales_six_bit() {
         let mut raw = vec![0u8; 768];

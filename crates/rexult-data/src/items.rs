@@ -233,7 +233,7 @@ pub fn path_after_remove(path: &[usize], list_path: &[usize], n: usize) -> Optio
 pub fn can_put(container: u16, content: &[Item], item: u16, volumes: &[u8]) -> bool {
     let vol = |s: u16| volumes.get(s as usize).copied().unwrap_or(0) as i64;
     let max = vol(container);
-    container != item && (max == 0 || content.iter().map(|i| vol(i.shape)).sum::<i64>() + vol(item) <= max)
+    container != item && (max == 0 || content.iter().filter(|i| !is_hidden(i.shape)).map(|i| vol(i.shape)).sum::<i64>() + vol(item) <= max)
 }
 
 /// 背包的外形。

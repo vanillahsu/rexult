@@ -53,7 +53,7 @@ impl Collision {
         for (list, add) in [(from, false), (to, true)] {
             for o in list {
                 let i = infos.get(o.shape);
-                if o.kind == ObjKind::Npc || !i.solid || i.door {
+                if o.kind == ObjKind::Npc || !i.solid || i.door || i.class == crate::barge::CLASS {
                     continue;
                 }
                 let (xs, ys, zs) = infos.dims(o.shape, o.frame);

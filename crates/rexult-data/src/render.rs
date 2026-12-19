@@ -99,9 +99,7 @@ fn cmp_ranges(f1: i32, t1: i32, f2: i32, t2: i32) -> (i32, bool) {
         (1, false)
     } else if f1 < f2 {
         (-1, true)
-    } else if f1 > f2 {
-        (1, true)
-    } else if t1 < t2 {
+    } else if f1 > f2 || t1 < t2 {
         (1, true)
     } else if t1 > t2 {
         (-1, true)
@@ -147,9 +145,7 @@ fn compare(a: &Placed, b: &Placed) -> i32 {
     if yover {
         if xover {
             return zcmp;
-        } else if zover {
-            return xcmp;
-        } else if zcmp == 0 || xcmp == zcmp {
+        } else if zover || zcmp == 0 || xcmp == zcmp {
             return xcmp;
         } else if a.ztop / 5 < b.zbot / 5 && b.occludes {
             return -1;

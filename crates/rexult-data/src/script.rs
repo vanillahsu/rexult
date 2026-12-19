@@ -177,9 +177,11 @@ impl Script {
                         }
                     } else {
                         if count != 255 {
-                            self.ops[at + 2] = Cell::Int(count - 1);
+                            if let Some(c) = self.ops.get_mut(at + 2) {
+                                *c = Cell::Int(count - 1);
+                            }
                         }
-                        i = (i + self.int(at + 1) - 1).max(-1);
+                        i = i.saturating_add(self.int(at + 1)).saturating_sub(1).max(-1);
                     }
                 }
                 0x24 | 0x2b => {
@@ -201,11 +203,11 @@ impl Script {
                 0x27..=0x29 => {
                     i += 1;
                     let n = self.int(at + 1).max(0) as u64;
-                    delay = n * match op {
+                    delay = n.saturating_mul(match op {
                         0x27 => 1,
                         0x28 => 25,
                         _ => 25 * 60,
-                    };
+                    });
                 }
                 0x2d => {
                     w.remove();
@@ -226,11 +228,12 @@ impl Script {
                 0x4d..=0x50 => {
                     let (f, n) = (w.frame(), w.num_frames());
                     if n > 0 {
+                        let (base, flip) = (f % 32, f & 32);
                         match op {
-                            0x4d if f % 32 < n - 1 => w.set_frame(f.saturating_add(1)),
-                            0x4e => w.set_frame(((f as u16 + 1) % n as u16) as u8),
-                            0x4f if f > 0 => w.set_frame(f - 1),
-                            0x50 => w.set_frame(((f as u16 + n as u16 - 1) % n as u16) as u8),
+                            0x4d if base < n - 1 => w.set_frame(flip | base.saturating_add(1)),
+                            0x4e => w.set_frame(flip | ((base as u16 + 1) % n as u16) as u8),
+                            0x4f if base > 0 => w.set_frame(flip | (base - 1)),
+                            0x50 => w.set_frame(flip | ((base as u16 + n as u16 - 1) % n as u16) as u8),
                             _ => {}
                         }
                     }
@@ -255,7 +258,9 @@ impl Script {
                     i += 1;
                     let mut song = self.int(at + 1);
                     let mut repeat = false;
-                    if !(0..=0xff).contains(&song) {
+                    if song < 0 {
+                        continue;
+                    } else if !(0..=0xff).contains(&song) {
                         repeat = song >> 8 != 0;
                         song &= 0xff;
                     } else if matches!(self.ops.get(at + 2), Some(Cell::Int(0 | 1))) {

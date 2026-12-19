@@ -96,9 +96,11 @@ pub fn read_equip(game: &GameDir) -> Result<Vec<Vec<Gear>>> {
     let data = std::fs::read(game.file("EQUIP.DAT")?)?;
     let Some((&count, rest)) = data.split_first() else { return Ok(Vec::new()) };
     Ok(rest
-        .chunks_exact(60)
+        .as_chunks::<60>()
+        .0
+        .iter()
         .take(count as usize)
-        .map(|r| r.chunks_exact(6).map(|e| Gear { shape: u16::from_le_bytes([e[0], e[1]]) & 0x3ff, probability: e[2], quantity: e[3] }).filter(|g| g.shape > 0).collect())
+        .map(|r| r.as_chunks::<6>().0.iter().map(|e| Gear { shape: u16::from_le_bytes([e[0], e[1]]) & 0x3ff, probability: e[2], quantity: e[3] }).filter(|g| g.shape > 0).collect())
         .collect())
 }
 
@@ -487,6 +489,9 @@ pub fn read_ammo_family(game: &GameDir) -> Result<HashMap<u16, u16>> {
     let Some(&count) = data.first() else { return Ok(out) };
     for i in 0..count as usize {
         let Some(e) = data.get(1 + i * 13..1 + (i + 1) * 13) else { break };
+        if e.last() == Some(&0xff) {
+            continue;
+        }
         out.insert(u16::from_le_bytes([e[0], e[1]]) & 0x3ff, u16::from_le_bytes([e[2], e[3]]));
     }
     Ok(out)

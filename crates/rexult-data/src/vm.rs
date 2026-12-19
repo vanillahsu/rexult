@@ -2680,9 +2680,9 @@ impl Vm {
                     let cur = if matches!(arr, Value::Array(_)) { arr.elem((next - 1).max(0) as usize) } else { arr.clone() };
                     if !values_eq(&cur, &locals[l3]) {
                         if cnt > old {
-                            next += 1;
+                            next = next.saturating_add(1);
                         } else {
-                            next -= 1;
+                            next = (next - 1).max(0);
                         }
                     }
                 }
@@ -2777,13 +2777,18 @@ impl Vm {
             0x62 => self.frames[fi].catch = None,
             0x40 => self.found_answer = true,
             0x42 | 0xc2 => {
-                let n = if op == 0xc2 { self.popi() as usize } else { u16op!() };
-                self.pushi(self.flag(n) as i64);
+                let n = if op == 0xc2 { self.popi() } else { u16op!() as i64 };
+                let v = usize::try_from(n).map_or(0, |i| self.flag(i) as i64);
+                self.pushi(v);
             }
             0x43 | 0xc3 => {
-                let n = if op == 0xc3 { self.popi() as usize } else { u16op!() };
+                let n = if op == 0xc3 { self.popi() } else { u16op!() as i64 };
                 let v = self.popi() != 0;
-                self.set_flag(n, v);
+                if let Ok(i) = usize::try_from(n) {
+                    if i <= 65_535 {
+                        self.set_flag(i, v);
+                    }
+                }
             }
             0x44 => {
                 need!(1);
@@ -2822,14 +2827,14 @@ impl Vm {
             }
             0x50 => {
                 let off = i16op!();
-                let v = if off < 0 { self.statics.get((-off) as usize).cloned() } else { self.fn_statics.get(&f.id).and_then(|s| s.get(off as usize)).cloned() };
+                let v = if off < 0 { self.statics.get(off.unsigned_abs() as usize).cloned() } else { self.fn_statics.get(&f.id).and_then(|s| s.get(off as usize)).cloned() };
                 self.push(v.unwrap_or(Value::Int(0)));
             }
             0x51 => {
                 let off = i16op!();
                 let v = self.pop();
                 if off < 0 {
-                    let i = (-off) as usize;
+                    let i = off.unsigned_abs() as usize;
                     if i >= self.statics.len() {
                         self.statics.resize(i + 1, Value::Undef);
                     }
@@ -3045,7 +3050,7 @@ impl Vm {
                 let arg = p(0);
                 let shape = match arg.elem0() {
                     Value::Int(v) => {
-                        let s = v.abs();
+                        let s = v.saturating_abs();
                         if s == 356 {
                             0
                         } else {
@@ -3074,7 +3079,7 @@ impl Vm {
             }
             "remove_npc_face" => {
                 let shape = match p(0).elem0() {
-                    Value::Int(v) => v.abs(),
+                    Value::Int(v) => v.saturating_abs(),
                     other => self.npc_of(&other).map_or(-1, |n| n as i64),
                 };
                 self.events.push(Event::RemoveFace { shape });

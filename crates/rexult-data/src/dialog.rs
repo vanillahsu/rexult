@@ -78,6 +78,9 @@ fn blit_canvas(dst: &mut Canvas, src: &Canvas, x: i32, y: i32) {
 }
 
 fn blit_frame(dst: &mut Canvas, f: &Frame, pal: &Palette, x: i32, y: i32) {
+    if f.width == 0 {
+        return;
+    }
     for (i, &p) in f.pixels.iter().enumerate() {
         if p == TRANSPARENT {
             continue;
