@@ -60,7 +60,7 @@ fn open_pack(game_dir: &Path, kind: GameKind) -> Option<Flex> {
     // Exult 的資料夾和遊戲資料夾放在一起，或在使用者自己的資料夾裡。
     let mut dirs: Vec<PathBuf> = vec![game_dir.to_path_buf(), game_dir.join("static"), game_dir.join("data")];
     dirs.extend(game_dir.parent().map(|d| d.join("data")));
-    dirs.extend(std::env::var_os("HOME").map(|h| Path::new(&h).join("Library/Application Support/Exult/data")));
+    dirs.extend(crate::paths::exult_user_data_dir());
     let path = find_pack(&dirs, &names)?;
     let pack = Flex::open(&path).ok()?;
     eprintln!("使用音效包 {}", path.display());

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 mod audio;
 mod game_view;
 mod mouse;
+mod paths;
 mod shell;
 
 /// 依序找：目前目錄、執行檔往上幾層（從 target/release 直接執行時能找到專案的 translations/）。
@@ -48,7 +49,7 @@ fn load_translation(game: &GameDir, path: Option<PathBuf>) -> (Option<Vec<u8>>, 
 
 fn main() {
     let requested = shell::requested_dir();
-    let dir = requested.clone().unwrap_or_else(|| "/Library/Application Support/Exult".into());
+    let dir = requested.clone().unwrap_or_else(paths::default_game_dir);
     let (games, chosen) = shell::find_games(&dir);
     if games.is_empty() {
         eprintln!("用法：rexult-game [遊戲目錄] [譯文檔.json]\n（或設定環境變數 REXULT_GAME_DIR）\n{} 底下找不到遊戲。", dir.display());

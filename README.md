@@ -131,7 +131,7 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
 - 畫質：遊戲畫面、gump、游標與臉孔即時放大，按 V 在「原始像素」「銳利放大」（Scale2x 規則，預設）「平滑放大」（xBR 規則，有透明處的圖仍用銳利）之間切換；中文字本來就用螢幕解析度畫。
 - 語音：usecode 的 `start_speech` 會念出 `U7SPEECH.SPC`／`SISPEECH.SPC` 的原版語音，同時顯示字幕（套用譯文時是中文）；M 鍵靜音時一併關掉。台詞不會等語音念完，提早按掉字幕、下一段語音會直接蓋過前一段。腳本裡的語音操作碼（0x56）黑門只有 0x63e、0x41a、0x334 三個函式用，三個都實機走到送出語音（0x63e 判決場景送第 21 號、0x334 的 quality 48 牌匾送第 26 號、0x41a 是入會典禮）；聽不到有沒有出聲，沒確認。細節見 [docs/black-gate-notes.md](docs/black-gate-notes.md)。
 - 音效：預設用遊戲的 AdLib 資料合成。若裝了 [Exult 的數位音效包](https://exult.info/download.html)（黑門 `sqsfxbg.flx` 或 `jmsfx.flx`，蛇島 `sqsfxsi.flx` 或 `jmsisfx.flx`），改播錄音；兩種都有時用 Roland MT-32 版（`sqsfx*`）。放在 Exult 的 `data` 資料夾或遊戲資料夾都找得到。只支援包內的 WAV／VOC。
-- 存檔：「存檔（F5）」「讀檔（F9）」寫到 `~/Library/Application Support/rexult/<bg|si>.sav`（自訂格式 `RXSV1`，與原版存檔無關）。內容有時間、主角、背包、usecode 旗標、所有非 NPC 物件、容器內容、蛋的狀態、物品歸屬，以及正在打鬥的人和他們的位置。進行中的 usecode `script` 與排隊的呼叫也會存，讀檔後接著播（走路中不能存檔）。蛋孵出的怪物劇情與法術看得到、打得到。
+- 存檔：「存檔（F5）」「讀檔（F9）」寫到 rexult 資料夾的 `<bg|si>.sav`（macOS `~/Library/Application Support/rexult`、Windows `%APPDATA%\rexult`、其他 `$XDG_DATA_HOME/rexult` 或 `~/.local/share/rexult`）（自訂格式 `RXSV1`，與原版存檔無關）。內容有時間、主角、背包、usecode 旗標、所有非 NPC 物件、容器內容、蛋的狀態、物品歸屬，以及正在打鬥的人和他們的位置。進行中的 usecode `script` 與排隊的呼叫也會存，讀檔後接著播（走路中不能存檔）。蛋孵出的怪物劇情與法術看得到、打得到。
 - 蛋（egg）：讀進 `u7iregNN` 的蛋，照 Exult 的 `is_active` 判斷啟動（主角靠近／踩上／離開、機率、夜間、一次性、自動重設）；傳送蛋會把主角傳到目的地（座標或品質編號對應的路徑蛋）。usecode 蛋以蛋當 item、事件 3 執行函式（黑門 553 個中 550 個能跑完）；其他種類（怪物、音效、天氣…）只讀不執行。
 - 碰撞：主角與 NPC 互相不穿過；NPC 前方有人會等，卡太久才硬走過去。地形資料裡的非平面圖磚（牆、樹、城牆、水邊）依 Exult 當作物件畫出並擋路；點擊會跳過被隱藏的屋頂，點屋頂會走到它底下的地面。
 
@@ -194,7 +194,7 @@ cargo run -p rexult-cli -- patch "<遊戲目錄>" translations/bg.zh-TW.json -o 
 
 **macOS（dmg）**：在 Mac 上執行 `packaging/macos/build-dmg.sh`（先 `cargo build --release -p rexult-game`，已編好可加 `--skip-build`，或用 `REXULT_BIN=路徑` 指定執行檔）。產出 `dist/rexult-<版本>-macos-<arch>.dmg`，內有 `rexult.app` 與 Applications 捷徑；預設 ad-hoc 簽章（`CODESIGN_IDENTITY` 可換成 Developer ID，公證要自己另做），第一次開啟需在「系統設定 → 隱私權與安全性」放行。App 的啟動器依序找 `REXULT_GAME_DIR`、上次選的資料夾（記在 `~/Library/Application Support/rexult/game_dir`）、`/Library/Application Support/Exult`，都沒有就跳出視窗請你選原版遊戲資料夾。譯文要套用的話，把 `translations/` 放在 `rexult.app` 旁邊（與 `.app` 同一層資料夾）。
 
-**Windows（Inno Setup .exe）**：在 Windows 上執行 `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1`（需要 Rust msvc 工具鏈與 [Inno Setup 6](https://jrsoftware.org/isinfo.php)），產出 `dist\rexult-<版本>-windows-x64-setup.exe`。選 Inno Setup 是因為單一 `.iss` 就能做出精靈（含選遊戲資料夾頁、繁中介面、免系統管理員的單人安裝），不必像 WiX 的 `.msi` 另寫 XML 與 UI 擴充；需要 `.msi`（企業派送）再另做。**這部分沒在 Windows 上實際建置或執行過**，而且遊戲本體目前的存檔路徑（`~/Library/Application Support/rexult`）、預設資料夾與 gpui 在 Windows 上的支援都還是 macOS 導向，Windows 版能否正常執行尚未驗證。
+**Windows（Inno Setup .exe）**：在 Windows 上執行 `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1`（需要 Rust msvc 工具鏈與 [Inno Setup 6](https://jrsoftware.org/isinfo.php)），產出 `dist\rexult-<版本>-windows-x64-setup.exe`。選 Inno Setup 是因為單一 `.iss` 就能做出精靈（含選遊戲資料夾頁、繁中介面、免系統管理員的單人安裝），不必像 WiX 的 `.msi` 另寫 XML 與 UI 擴充；需要 `.msi`（企業派送）再另做。**這部分沒在 Windows 上實際建置或執行過**，存檔與預設資料夾的路徑已改成跨平台（`crates/rexult-game/src/paths.rs`），但 gpui 在 Windows 上的支援與實際執行都尚未驗證。
 
 ## 路線
 shapes/調色盤 → 地圖與物件顯示 → NPC 與日程 → usecode VM（對話）→ NPC 走動與日程動作 → 引擎主迴圈（玩家控制、滑鼠、門）→ 樓梯／傳送／物品互動 → 物件 usecode、容器、背包、存檔 → 隊伍、戰鬥、怪物、魔法 → OPL 音樂 → 把譯文與 CJK 字型接進遊戲內文字。

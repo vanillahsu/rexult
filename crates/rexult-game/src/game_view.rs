@@ -1044,11 +1044,7 @@ impl GameView {
             idle: 0,
             rng: rexult_ui::talk_view::clock_seed(),
             session: None,
-            save_path: {
-                let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-                let code = if game.kind == rexult_data::game::GameKind::SerpentIsle { "si" } else { "bg" };
-                home.join("Library/Application Support/rexult").join(format!("{code}.sav"))
-            },
+            save_path: crate::paths::save_path(if game.kind == rexult_data::game::GameKind::SerpentIsle { "si" } else { "bg" }),
             pending_eggs: Vec::new(),
             scripts: Vec::new(),
             calls: Vec::new(),
