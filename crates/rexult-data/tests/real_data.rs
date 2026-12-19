@@ -1023,7 +1023,7 @@ fn music_eggs_near_start() {
 fn ready_dat_slots() {
     use rexult_data::monsters::{read_ready, slot};
     for game in ["blackgate", "serpentisle"] {
-        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
         let r = read_ready(&g).unwrap();
         let mut hist = [0u32; 16];
         for &s in r.values() {
@@ -1046,7 +1046,7 @@ fn ready_dat_slots() {
 fn ranged_weapons_and_ammo() {
     use rexult_data::monsters::{read_ammo_family, read_weapon_shots};
     for game in ["blackgate", "serpentisle"] {
-        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
         let shots = read_weapon_shots(&g).unwrap();
         let fam = read_ammo_family(&g).unwrap();
         let ranged: Vec<_> = shots.iter().filter(|(_, w)| w.uses == 3).collect();
@@ -1059,7 +1059,7 @@ fn ranged_weapons_and_ammo() {
 #[test]
 fn path_markers_are_not_world_objects() {
     for game in ["blackgate", "serpentisle"] {
-        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
         let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
         let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
         m.add_initial_state(&g, &infos).unwrap();
@@ -1071,7 +1071,7 @@ fn path_markers_are_not_world_objects() {
 #[test]
 fn avatar_spellbook_circles() {
     for game in ["blackgate", "serpentisle"] {
-        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
         let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
         let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
         m.add_initial_state(&g, &infos).unwrap();
@@ -1098,7 +1098,7 @@ fn avatar_spellbook_circles() {
 fn walls_block_but_town_is_walkable() {
     use rexult_data::walk::Collision;
     for game in ["blackgate", "serpentisle"] {
-        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
         let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
         let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
         m.add_initial_state(&g, &infos).unwrap();
@@ -1123,7 +1123,7 @@ fn walls_block_but_town_is_walkable() {
 fn schedule_spots_reachable() {
     use rexult_data::walk::Collision;
     for game in ["blackgate", "serpentisle"] {
-        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
         let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
         let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
         m.add_initial_state(&g, &infos).unwrap();
@@ -1164,7 +1164,7 @@ fn si_avatar_has_paperdoll() {
 #[test]
 fn avatar_nested_items() {
     for game in ["blackgate", "serpentisle"] {
-        let Ok(g) = GameDir::detect(&format!("/Library/Application Support/Exult/{game}"), None) else { continue };
+        let Ok(g) = GameDir::detect(format!("/Library/Application Support/Exult/{game}"), None) else { continue };
         let infos = rexult_data::map::ShapeInfos::load(&g).unwrap();
         let mut m = rexult_data::map::WorldMap::load(&g).unwrap();
         m.add_initial_state(&g, &infos).unwrap();
