@@ -189,6 +189,13 @@ cargo run -p rexult-cli -- patch "<遊戲目錄>" translations/bg.zh-TW.json -o 
 ## 開發規範
 - production code 不使用 `unwrap`、`expect`、`panic!`、`unreachable!`、`todo!`；workspace lint 設為 deny，改完請跑 `cargo clippy --workspace --all-targets`（`cargo build` 不會檢查）。測試與 examples 例外。
 
+## 打包安裝檔
+安裝檔只含 `rexult-game` 執行檔、圖示與授權文字，**不含** Ultima VII 原版資料與 `translations/` 譯文（macOS 打包 script 會檢查，出現就中止）。版本號取自 `Cargo.toml` 的 `[workspace.package]`；預設圖示（金色 ankh）由 `packaging/make-icons.py` 產生，要換就覆蓋 `packaging/icons/rexult.png` 與 `rexult.ico`。輸出都在 `dist/`（已列入 `.gitignore`）。
+
+**macOS（dmg）**：在 Mac 上執行 `packaging/macos/build-dmg.sh`（先 `cargo build --release -p rexult-game`，已編好可加 `--skip-build`，或用 `REXULT_BIN=路徑` 指定執行檔）。產出 `dist/rexult-<版本>-macos-<arch>.dmg`，內有 `rexult.app` 與 Applications 捷徑；預設 ad-hoc 簽章（`CODESIGN_IDENTITY` 可換成 Developer ID，公證要自己另做），第一次開啟需在「系統設定 → 隱私權與安全性」放行。App 的啟動器依序找 `REXULT_GAME_DIR`、上次選的資料夾（記在 `~/Library/Application Support/rexult/game_dir`）、`/Library/Application Support/Exult`，都沒有就跳出視窗請你選原版遊戲資料夾。譯文要套用的話，把 `translations/` 放在 `rexult.app` 旁邊（與 `.app` 同一層資料夾）。
+
+**Windows（Inno Setup .exe）**：在 Windows 上執行 `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1`（需要 Rust msvc 工具鏈與 [Inno Setup 6](https://jrsoftware.org/isinfo.php)），產出 `dist\rexult-<版本>-windows-x64-setup.exe`。選 Inno Setup 是因為單一 `.iss` 就能做出精靈（含選遊戲資料夾頁、繁中介面、免系統管理員的單人安裝），不必像 WiX 的 `.msi` 另寫 XML 與 UI 擴充；需要 `.msi`（企業派送）再另做。**這部分沒在 Windows 上實際建置或執行過**，而且遊戲本體目前的存檔路徑（`~/Library/Application Support/rexult`）、預設資料夾與 gpui 在 Windows 上的支援都還是 macOS 導向，Windows 版能否正常執行尚未驗證。
+
 ## 路線
 shapes/調色盤 → 地圖與物件顯示 → NPC 與日程 → usecode VM（對話）→ NPC 走動與日程動作 → 引擎主迴圈（玩家控制、滑鼠、門）→ 樓梯／傳送／物品互動 → 物件 usecode、容器、背包、存檔 → 隊伍、戰鬥、怪物、魔法 → OPL 音樂 → 把譯文與 CJK 字型接進遊戲內文字。
 
