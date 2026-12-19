@@ -664,6 +664,27 @@ fn monsters_can_be_found_and_hurt() {
 }
 
 #[test]
+fn find_nearby_takes_the_first_shape_of_an_array() {
+    let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+    let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+    vm.npcs.push(NpcInfo { shape: 721, pos: (10, 10, 0), ..Default::default() });
+    let rat = MonsterState { shape: 523, alignment: 2, schedule: 0, pos: (12, 10, 0), props: [8, 0, 0, 8, 0, 0, 0, 0, 0, 0], gone: false };
+    vm.sync_monsters(1, &[rat]);
+    let id = (0..0x200).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some("find_nearby")).unwrap_or_default();
+    // 引數由後往前推：遮罩、距離、shape、中心。Exult 把陣列形式的 shape 當第一項（銀種子的 0x760 就這樣呼叫）。
+    for shape in [Value::Array(vec![Value::Int(523)]), Value::Int(523)] {
+        for v in [Value::Int(0), Value::Int(5), shape, Value::Ptr(0)] {
+            vm.stack.push(v);
+        }
+        assert_eq!(vm.call_intrinsic(id, 4), Value::Array(vec![Value::Ptr(1)]));
+    }
+    for v in [Value::Int(0), Value::Int(5), Value::Array(vec![Value::Int(999)]), Value::Ptr(0)] {
+        vm.stack.push(v);
+    }
+    assert_eq!(vm.call_intrinsic(id, 4), Value::Array(vec![]), "別的 shape 找不到");
+}
+
+#[test]
 fn maps_projectiles_and_orrery() {
     let uc = one_function(0x500, b"", 0, 0, &[0x32]);
     let mut vm = Vm::new(GameKind::BlackGate, &uc);
