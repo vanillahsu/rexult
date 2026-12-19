@@ -238,6 +238,14 @@ impl WorldMap {
         })
     }
 
+    /// 轉向後新增的格子（新範圍扣掉舊範圍）有沒有擋路物件。Exult `okay_to_rotate` 用「走或游」都算的移動方式，水面、地形不擋，只看物件。
+    fn rotation_clear(&self, i: usize, to: &Barge, col: &Collision) -> bool {
+        let Some(b) = self.barges.get(i) else { return false };
+        let lift = b.pos.2 as i32;
+        let (x0, y0, x1, y1) = to.footprint();
+        (y0..=y1).all(|y| (x0..=x1).all(|x| b.contains(x, y) || !col.object_within(x, y, lift, lift + 4)))
+    }
+
     /// 往 `(dx, dy)` 走一格；被擋住回 `None`。
     pub fn step_barge(&mut self, i: usize, (dx, dy): (i32, i32), col: &Collision, infos: &ShapeInfos) -> Option<Moved> {
         let b = *self.barges.get(i)?;
@@ -273,7 +281,8 @@ impl WorldMap {
         let (x, y, _) = place(b.pos.0 as i32, b.pos.1 as i32, 0, (b.xtiles as i32, b.ytiles as i32));
         let (xtiles, ytiles) = if quads % 2 == 1 { (b.ytiles, b.xtiles) } else { (b.xtiles, b.ytiles) };
         let to = Barge { pos: (crate::map::wrap(x), crate::map::wrap(y), b.pos.2), xtiles, ytiles, ..b };
-        if !self.barge_fits(i, &to, col) {
+        // Exult：轉 90 度只看新增的那幾排格子有沒有擋路物件（不分水陸，也不准升降）；轉 180 度（`turn_around`）完全不檢查。
+        if quads != 2 && !self.rotation_clear(i, &to, col) {
             return None;
         }
         Some(self.relocate_barge(i, infos, quads, &place))
@@ -338,5 +347,32 @@ mod tests {
         assert!(map.step_barge(0, (1, 0), &Collision::empty(), &ShapeInfos::default()).is_some());
         assert!(map.rides(&FixedObject { tx: 11, ..deck }) && map.rides(&rider));
         assert!(!map.rides(&FixedObject { tx: 20, ..rider }));
+    }
+
+    /// Exult `okay_to_rotate`：轉 90 度只被新增格子上的擋路物件擋住，水面不擋；轉 180 度完全不檢查。
+    #[test]
+    fn rotation_only_cares_about_objects_and_half_turns_are_unchecked() {
+        let setup = || {
+            let mut map = WorldMap { objects: vec![Vec::new(); CHUNKS_PER_SIDE * CHUNKS_PER_SIDE], ..WorldMap::default() };
+            map.barges.push(Barge { pos: (30, 30, 0), xtiles: 2, ytiles: 6, dir: 0, moving: true });
+            map
+        };
+        let infos = ShapeInfos::default();
+        // 新增的格子是水面：照樣能轉。
+        let mut col = Collision::empty();
+        for y in 20..40 {
+            for x in 20..40 {
+                col.add_water(x, y);
+            }
+        }
+        assert!(setup().turn_barge(0, 1, &col, &infos).is_some());
+        // 新增的格子有擋路物件：90 度轉不動，180 度照轉。
+        let mut col = Collision::empty();
+        for (x, y) in [(25, 27), (26, 27), (27, 27), (28, 27), (29, 27), (30, 27)] {
+            col.add_solid(x, y, 0, 4);
+        }
+        let (mut a, mut b) = (setup(), setup());
+        assert!(a.turn_barge(0, 1, &col, &infos).is_none());
+        assert!(b.turn_barge(0, 2, &col, &infos).is_some());
     }
 }
