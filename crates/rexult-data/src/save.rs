@@ -21,7 +21,7 @@ pub struct SaveData {
     pub gflags: Vec<u8>,
     pub npc_flags: Vec<u64>,
     pub objects: Vec<FixedObject>,
-    pub contents: Vec<((u16, u16, u8, u16), Vec<Item>)>,
+    pub contents: Vec<(crate::map::ContainerKey, Vec<Item>)>,
     pub eggs_hatched: Vec<bool>,
     /// 穿戴狀態（欄位, shape）；舊存檔沒有這一段，就是 `None`。
     pub worn: Option<Vec<(u8, u16)>>,
@@ -35,7 +35,7 @@ pub struct SaveData {
     pub npc_items: Option<Vec<(u16, Vec<Item>)>>,
     /// 世界裡的法術書內容（舊存檔沒有，沿用資料檔的）。這段和 `female` 接在 `inventory_tree`
     /// 後面，所以要有 `npc_items` 與 `inventory_tree` 才會寫出去。
-    pub books: Option<Vec<((u16, u16, u8, u16), [u8; 9])>>,
+    pub books: Option<Vec<(crate::map::ContainerKey, [u8; 9])>>,
     pub female: bool,
     /// 聖者的名字（接在 `female` 後面）。
     pub name: Option<String>,

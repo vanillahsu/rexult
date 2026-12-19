@@ -146,7 +146,7 @@ fn schedules_and_initial_state() {
         for n in m.npcs.iter().filter(|n| !n.unused && n.shape != 0) {
             let lft = 4 * n.tz as i32;
             total += 1;
-            if m.npc_at_pixel(n.tx as i32 * 8 + 3 - lft, n.ty as i32 * 8 - 1 - lft) == Some(n.num as usize) {
+            if m.npc_at_pixel(n.tx as i32 * 8 + 3 - lft, n.ty as i32 * 8 - 1 - lft) == Some(n.num) {
                 hit += 1;
             }
         }
@@ -383,7 +383,7 @@ fn translated_dialogue_appears_in_vm() {
             said.push(t);
         }
     }
-    assert!(said.iter().any(|t| *t == target), "對話中沒有譯文：{said:?}");
+    assert!(said.contains(&target), "對話中沒有譯文：{said:?}");
 }
 
 #[test]
@@ -1343,7 +1343,7 @@ fn bucket_keeps_quality_name() {
     let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
     let it = &back.inventory_tree.unwrap()[0];
     let text = rexult_data::flex::Flex::open(g.file("TEXT.FLX").unwrap()).unwrap();
-    let get = |i: usize| text.get(i).map(|b| String::from_utf8_lossy(b.as_ref()).trim_end_matches('\0').to_string());
+    let get = |i: usize| text.get(i).map(|b| String::from_utf8_lossy(b).trim_end_matches('\0').to_string());
     let shape = get(810).unwrap();
     let misc = |i: usize| get(0x500 + i);
     let npc = |_: usize| None;
@@ -1446,9 +1446,9 @@ fn lamp_light_is_translucent() {
     let before = r.render(&m, view).rgba;
     m.objects[(2215 / 16) * 192 + 1087 / 16].push(FixedObject { kind: ObjKind::Loose, tx: 1087, ty: 2215, tz: 0, shape: 440, frame: 5, quality: 0, temporary: false });
     let after = r.render(&m, view).rgba;
-    let changed: Vec<&[u8]> = after.chunks_exact(4).zip(before.chunks_exact(4)).filter(|(a, b)| a != b).map(|(a, _)| a).collect();
+    let changed: Vec<&[u8; 4]> = after.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0).filter(|(a, b)| a != b).map(|(a, _)| a).collect();
     assert!(changed.len() > 200, "光暈要看得到：{}", changed.len());
-    let colors: std::collections::HashSet<&[u8]> = changed.iter().copied().collect();
+    let colors: std::collections::HashSet<&[u8; 4]> = changed.iter().copied().collect();
     assert!(colors.len() > 3, "不能是一整片單色：{}", colors.len());
 }
 
