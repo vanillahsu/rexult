@@ -312,6 +312,8 @@ pub struct WorldMap {
     pub table_dims: crate::waiter::Dims,
     /// 床單影格範圍（Exult `spread0`、`spread1`：黑門 3–16、蛇島 7–20）；奇數是鋪好的，偶數是睡亂的。
     pub bed_spread: (u8, u8),
+    /// 烘焙的麵團外形（Exult：黑門 658 影格 0–2；蛇島 863 影格 16–18）。
+    pub dough: (u16, u8),
     /// NPC 工作改變了擋路的東西（礦石敲開），碰撞資料要重算。
     pub reshaped: bool,
     /// 這一輪想執行「靠近」usecode（事件 0）的 NPC 索引，由 `roam_npcs` 填入、遊戲端取走。
@@ -456,6 +458,7 @@ impl WorldMap {
             eats: Default::default(),
             table_dims: Default::default(),
             bed_spread: (3, 16),
+            dough: (658, 0),
             reshaped: false,
             barkers: Vec::new(),
             eye: None,

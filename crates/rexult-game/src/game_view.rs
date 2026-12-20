@@ -781,6 +781,8 @@ pub struct GameView {
     item_calls: Vec<scripts::ItemCall>,
     /// 會特殊能力的怪物的計時（鍵是 NPC 編號）。
     specials: std::collections::HashMap<usize, monsters::Special>,
+    /// 怪物瞬移留下的火場：（外形, 位置, 剩下的 tick）。
+    fires: Vec<(u16, (u16, u16), u32)>,
     /// 正按著的方向鍵：放開前由 [`Self::avatar_tick`] 固定步速走。
     key_walk: Option<(i32, i32)>,
     /// 照隊形走過步、停下來時要站好的隊友。
@@ -1110,6 +1112,7 @@ impl GameView {
             calls: Vec::new(),
             item_calls: Vec::new(),
             specials: Default::default(),
+            fires: Vec::new(),
             key_walk: None,
             strode: Vec::new(),
             party_busy: Vec::new(),
@@ -5628,6 +5631,7 @@ impl GameView {
         self.calls.clear();
         self.item_calls.clear();
         self.specials.clear();
+        self.fires.clear();
         self.auto = Default::default();
         self.mark_scripted();
         let Ok(l) = &mut self.data else { return };
@@ -5842,6 +5846,7 @@ impl GameView {
         self.deaths.clear();
         self.revivals.clear();
         self.specials.clear();
+        self.fires.clear();
         self.pending_attacks.clear();
         self.walks.clear();
         self.moves.clear();

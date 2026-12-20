@@ -1096,6 +1096,7 @@ impl WorldMap {
         self.table_dims = [971, 633, 847, 890, 964, 333, 1018, 1003, 1000, 283, 407].into_iter().map(|s| (s, infos.dims(s, 0))).collect();
         self.podium_shapes = if game.kind == crate::game::GameKind::BlackGate { vec![697] } else { vec![697, 776] };
         self.bed_spread = if game.kind == crate::game::GameKind::BlackGate { (3, 16) } else { (7, 20) };
+        self.dough = if game.kind == crate::game::GameKind::BlackGate { (658, 0) } else { (863, 16) };
 
         self.forge_tops = [739, 991].map(|shape| {
             let (x, y, z) = infos.dims(shape, 0);
@@ -1958,7 +1959,9 @@ impl WorldMap {
             if matches!(kind, 18 | 21) {
                 let mut progress = roam.forge;
                 // 器具不齊就原地伸手。
-                let tick = crate::craft::step(n, &mut progress, center, &mut self.objects, col, closed, rand).unwrap_or(forge::Tick { pause: 8, swinging: true, bowing: false });
+                let mut ware = crate::craft::Ware { dough: self.dough, dims: &self.table_dims, changed: false, rand: &mut *rand };
+                let tick = crate::craft::step(n, &mut progress, center, &mut self.objects, col, closed, &mut ware).unwrap_or(forge::Tick { pause: 8, swinging: true, bowing: false });
+                self.reshaped |= ware.changed;
                 if let Some(roam) = &mut n.roam {
                     (roam.forge, roam.pause, roam.swinging, roam.bowing) = (progress, tick.pause, tick.swinging, tick.bowing);
                 }
@@ -2552,6 +2555,19 @@ impl WorldMap {
     }
 
     /// 依各 NPC 的 `cur` 重建地圖上的 NPC 物件。
+    /// 在 `at` 放一個暫時物件（走遠後會被清掉）。
+    pub fn add_temporary(&mut self, shape: u16, frame: u8, at: (u16, u16, u8)) {
+        waiter::add(&mut self.objects, shape, frame, at);
+        self.reshaped = true;
+    }
+
+    /// 拿掉 `add_temporary` 放的物件。
+    pub fn remove_temporary(&mut self, shape: u16, at: (u16, u16)) -> bool {
+        let gone = waiter::remove(&mut self.objects, shape, at);
+        self.reshaped |= gone;
+        gone
+    }
+
     pub fn sync_npc_objects(&mut self) -> usize {
         for list in &mut self.objects {
             list.retain(|o| o.kind != ObjKind::Npc);

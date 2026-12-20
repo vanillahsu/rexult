@@ -1,11 +1,13 @@
 //! 烘焙與實驗室（Exult `Bake_schedule`、`Lab_schedule` 的簡化版）：在器具之間走動、彎腰、伸手，
-//! 攪坩堝、翻書、拿麵粉。不做麵團、麵包和藥水（那要增刪物品，牽涉歸屬）。
+//! 攪坩堝、翻書、拿麵粉。烘焙的人會在工作桌上揉出麵團、放進烤爐烤成食物（377），再擺到展示桌上，擺滿四個就收掉重擺；
+//! 都是暫時物件，不經過手上（Exult 是先拿在手上走過去）。不做藥水。
 
 use std::collections::HashSet;
 
 use crate::forge::{self, Forge, Tick};
 use crate::map::FixedObject;
-use crate::state::{facing_toward, nearby, Npc};
+use crate::state::{chunk_index, facing_toward, nearby, Npc};
+use crate::waiter::{add, remove, Dims};
 use crate::walk::Collision;
 
 const BAKE: u8 = 18;
@@ -30,20 +32,12 @@ fn wanted(kind: u8, step: u8, o: &FixedObject) -> bool {
 }
 
 /// 站定之後做下一步。附近什麼器具都沒有回傳 `None`。
-pub(crate) fn step(
-    n: &mut Npc,
-    progress: &mut Forge,
-    center: (u16, u16),
-    objects: &mut [Vec<FixedObject>],
-    col: &Collision,
-    closed: &HashSet<(u16, u16)>,
-    rand: &mut dyn FnMut(u32) -> u32,
-) -> Option<Tick> {
+pub(crate) fn step(n: &mut Npc, progress: &mut Forge, center: (u16, u16), objects: &mut [Vec<FixedObject>], col: &Collision, closed: &HashSet<(u16, u16)>, ware: &mut Ware<'_, '_>) -> Option<Tick> {
     let kind = n.action.unwrap_or(BAKE);
     let bake = kind == BAKE;
     // 實驗室第 0 步是挑下一件事。
     if !bake && progress.step == 0 {
-        progress.step = match rand(5) {
+        progress.step = match (ware.rand)(5) {
             0 => 2,
             1 | 2 => 1,
             _ => 4,
@@ -84,20 +78,23 @@ pub(crate) fn step(
             tick(4, false, true)
         }
         (true, 1) => {
+            ware.changed |= knead(objects, ware, target);
             progress.step = 2;
             tick(10, true, false)
         }
         (true, 2) => {
+            ware.changed |= into_oven(objects, ware.dough, center, target, &mut *ware.rand);
             progress.step = 3;
             tick(6, false, true)
         }
         (true, _) => {
+            ware.changed |= display(objects, ware, center, target);
             progress.step = 0;
             tick(8, true, false)
         }
         (false, 1) => {
-            forge::set_frame(objects, target, CAULDRON, rand(5) as u8);
-            progress.step = if rand(3) == 0 { 4 } else { 0 };
+            forge::set_frame(objects, target, CAULDRON, (ware.rand)(5) as u8);
+            progress.step = if (ware.rand)(3) == 0 { 4 } else { 0 };
             tick(6, false, true)
         }
         (false, 2 | 3) => {
@@ -106,11 +103,136 @@ pub(crate) fn step(
                 forge::set_frame(objects, target, shape, frame - frame % 3 + u8::from(done == 3));
             }
             progress.step = if done == 2 { 3 } else { 0 };
-            tick(if done == 2 { 20 + rand(20) as u8 } else { 3 }, false, false)
+            tick(if done == 2 { 20 + (ware.rand)(20) as u8 } else { 3 }, false, false)
         }
         (false, _) => {
             progress.step = 0;
             tick(8, true, false)
         }
+    }
+}
+
+/// 烘焙要的資料：麵團的外形（黑門 658；蛇島 863 影格 16–18）與桌子的尺寸。
+pub struct Ware<'a, 'r> {
+    pub dough: (u16, u8),
+    pub dims: &'a Dims,
+    /// 這一步動到了物件（要重算）。
+    pub changed: bool,
+    pub rand: &'r mut dyn FnMut(u32) -> u32,
+}
+
+const FOOD: u16 = 377;
+/// 展示桌上最多擺幾個。
+const SHELF: usize = 4;
+
+/// 桌面的高度（桌子的 z 加上它的高）；查不到尺寸用 2。
+fn top_of(objects: &[Vec<FixedObject>], ware: &Ware<'_, '_>, at: (u16, u16)) -> (u8, i32, i32) {
+    let Some(o) = objects.get(chunk_index(at.0, at.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == at)) else { return (2, 1, 1) };
+    let (w, h, top) = ware.dims.get(&o.shape).copied().unwrap_or((1, 1, 2));
+    (o.tz.saturating_add(top.clamp(0, 255) as u8), w.max(1), h.max(1))
+}
+
+fn is_dough(ware: &Ware<'_, '_>, o: &FixedObject) -> bool {
+    o.temporary && o.shape == ware.dough.0 && (ware.dough.1..=ware.dough.1 + 2).contains(&o.frame)
+}
+
+/// 工作桌：沒有麵團就放一塊；有了就揉一下（影格 +1，最多 +2）。
+fn knead(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, table: (u16, u16)) -> bool {
+    let (z, ..) = top_of(objects, ware, table);
+    let Some(list) = objects.get_mut(chunk_index(table.0, table.1)) else { return false };
+    if let Some(d) = list.iter_mut().find(|o| (o.tx, o.ty) == table && is_dough(ware, o)) {
+        if d.frame < ware.dough.1 + 2 {
+            d.frame += 1;
+            return true;
+        }
+        return false;
+    }
+    add(objects, ware.dough.0, ware.dough.1, (table.0, table.1, z));
+    true
+}
+
+/// 烤爐：附近揉好的麵團放進去烤成食物（影格 0–6），留在烤爐上。
+fn into_oven(objects: &mut [Vec<FixedObject>], dough: (u16, u8), center: (u16, u16), oven: (u16, u16), rand: &mut dyn FnMut(u32) -> u32) -> bool {
+    let is_ready = |o: &FixedObject| o.temporary && o.shape == dough.0 && o.frame == dough.1 + 2;
+    let Some(&found) = nearby(objects, center, is_ready).first() else { return false };
+    let ready = nearby(objects, oven, |o| o.shape == FOOD && o.temporary);
+    if !ready.is_empty() {
+        return false;
+    }
+    remove(objects, dough.0, found);
+    let z = objects.get(chunk_index(oven.0, oven.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == oven)).map_or(0, |o| o.tz.saturating_add(3));
+    add(objects, FOOD, rand(7) as u8, (oven.0, oven.1, z));
+    true
+}
+
+/// 展示桌：把烤好的食物擺上去；擺滿了就全收掉（Exult `clear_display`）。
+fn display(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, center: (u16, u16), table: (u16, u16)) -> bool {
+    let (z, w, h) = top_of(objects, ware, table);
+    let on_table = |o: &FixedObject| o.shape == FOOD && o.temporary && (table.0 as i32 - o.tx as i32).abs() < w && (table.1 as i32 - o.ty as i32).abs() < h;
+    let shown = nearby(objects, table, on_table);
+    if shown.len() >= SHELF {
+        let mut gone = false;
+        for at in shown {
+            gone |= remove(objects, FOOD, at);
+        }
+        return gone;
+    }
+    // 烤爐上的食物：不在展示桌上的、離器具圈最近的一個。
+    let Some(&baked) = nearby(objects, center, |o| o.shape == FOOD && o.temporary && !on_table(o)).first() else { return false };
+    let k = shown.len() as i32;
+    let spot = (crate::map::wrap(table.0 as i32 - k % w), crate::map::wrap(table.1 as i32 - (k / w) % h));
+    let frame = objects.get(chunk_index(baked.0, baked.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == baked && o.shape == FOOD)).map_or(0, |o| o.frame);
+    remove(objects, FOOD, baked);
+    add(objects, FOOD, frame, (spot.0, spot.1, z));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::{ObjKind, WorldMap};
+    use crate::monsters::MonsterInfo;
+
+    /// 麵粉、工作桌、烤爐與展示桌齊全的廚房：烘焙的人揉出麵團、烤成食物、擺上展示桌，擺滿四個就收掉。
+    #[test]
+    fn a_baker_kneads_bakes_and_displays_then_clears_the_shelf() {
+        let mut m = WorldMap { objects: vec![Vec::new(); 192 * 192], ..Default::default() };
+        let put = |m: &mut WorldMap, shape: u16, frame: u8, at: (u16, u16)| {
+            m.objects[chunk_index(at.0, at.1)].push(FixedObject { kind: ObjKind::Loose, tx: at.0, ty: at.1, tz: 0, shape, frame, quality: 0, temporary: false })
+        };
+        put(&mut m, 863, 0, (100, 100));
+        put(&mut m, 1018, 0, (103, 100));
+        put(&mut m, 831, 0, (106, 100));
+        put(&mut m, 633, 0, (109, 100));
+        let who = m.spawn_monster(String::new(), 721, 0, (104, 102, 0), 1, &MonsterInfo::default());
+        m.npcs[who].action = Some(BAKE);
+        let dims: Dims = std::collections::HashMap::from([(1018, (1, 1, 2)), (633, (2, 1, 2))]);
+        let mut seed = 3u32;
+        let mut rand = move |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % n.max(1)
+        };
+        let mut ware = Ware { dough: (658, 0), dims: &dims, changed: false, rand: &mut rand };
+        let (col, closed) = (Collision::open(), HashSet::new());
+        let mut progress = Forge::default();
+        let count = |m: &WorldMap, shape: u16| m.objects.iter().flatten().filter(|o| o.shape == shape).count();
+        let (mut dough, mut shelved, mut cleared) = (false, 0usize, false);
+        for _ in 0..4000 {
+            let mut n = m.npcs[who].clone();
+            let _ = step(&mut n, &mut progress, (104, 102), &mut m.objects, &col, &closed, &mut ware);
+            // 不走路：路徑一設好就直接到。
+            if let Some(g) = n.path_goal.filter(|_| !n.path.is_empty()) {
+                n.cur = g;
+                n.path.clear();
+            }
+            m.npcs[who] = n;
+            dough |= count(&m, 658) > 0;
+            let now = m.objects.iter().flatten().filter(|o| o.shape == FOOD && o.tx <= 109 && o.tx >= 108).count();
+            cleared |= shelved >= SHELF && now < shelved;
+            shelved = shelved.max(now);
+        }
+        assert!(dough, "揉出過麵團");
+        assert!((1..=SHELF).contains(&shelved), "展示桌上擺過食物但不超過 {SHELF}：{shelved}");
+        assert!(cleared || shelved < SHELF);
     }
 }

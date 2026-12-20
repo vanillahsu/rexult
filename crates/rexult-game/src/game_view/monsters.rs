@@ -2,6 +2,7 @@
 
 use super::{scripts::Call, GameView, Loaded};
 use gpui_kit::Context;
+use rexult_data::effects::Sprite;
 use rexult_data::game::GameKind;
 use rexult_data::monsters::{abilities, monster_gear, MonsterInfo};
 use rexult_data::text::display_name;
@@ -202,6 +203,17 @@ impl GameView {
     pub(super) fn wear_off(&mut self) {
         let Ok(l) = &mut self.data else { return };
         let mut appeared = false;
+        let mut fading = false;
+        self.fires.retain_mut(|(shape, at, left)| {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                fading |= l.map.remove_temporary(*shape, *at);
+            }
+            *left > 0
+        });
+        if fading {
+            self.dirty = true;
+        }
         for (i, n) in l.map.npcs.iter_mut().enumerate().skip(1) {
             let Some(s) = self.specials.get_mut(&i) else { continue };
             s.teleport_wait = s.teleport_wait.saturating_sub(1);
@@ -217,6 +229,18 @@ impl GameView {
             l.map.sync_npc_objects();
             self.dirty = true;
         }
+    }
+
+    /// 瞬移的怪物在原地留下的火場；不怕火的永遠燒（Exult `Fire_field_effect`）。壽命到了由 [`Self::wear_off`] 收掉。
+    fn leave_fire(&mut self, i: usize, at: (u16, u16), z: u8, int: u32) {
+        let shape = if self.is_si { 561 } else { 895 };
+        let Ok(l) = &mut self.data else { return };
+        let safe = l.map.npcs.get(i).is_some_and(|n| l.monsters.get(&n.shape).is_some_and(|m| m.immune & 2 != 0));
+        l.map.add_temporary(shape, 0, (at.0, at.1, z));
+        // Exult 的一個計時點是 3–5 秒；這裡的 tick 是 0.25 秒。
+        let life = if safe || int == 0 { 40_000 } else { (self.rand(int) + int + 10) * 16 };
+        self.fires.push((shape, at, life));
+        self.dirty = true;
     }
 
     /// 戰鬥中的怪物試著用特殊能力；用了就回傳 true（這一輪不做別的）。
@@ -246,6 +270,9 @@ impl GameView {
             if rexult_data::map::delta(src.0, spot.0.into()).abs().max(rexult_data::map::delta(src.1, spot.1.into()).abs()) > 7 && self.rand(2) != 0 {
                 return false;
             }
+            // Exult `Combat_schedule::teleport`：原地留下一塊火場、怪異的聲音，到了新地方冒出星星。
+            self.leave_fire(i, (src.0 as u16, src.1 as u16), z, int);
+            self.music.sfx(43);
             if let Ok(l) = &mut self.data {
                 if let Some(n) = l.map.npcs.get_mut(i) {
                     n.cur = (spot.0, spot.1);
@@ -256,6 +283,7 @@ impl GameView {
                 l.map.sync_npc_objects();
             }
             self.dirty = true;
+            self.add_effect(Sprite { follow: Some(i), ..Sprite::once(7, (spot.0.into(), spot.1.into(), spot.2.into())) });
             return true;
         }
         // 隱形與召喚：大約每秒一次出手機會，機率依智力。
@@ -272,6 +300,8 @@ impl GameView {
                 l.map.sync_npc_objects();
             }
             self.dirty = true;
+            self.music.sfx(44);
+            self.add_effect(Sprite { follow: Some(i), ..Sprite::once(12, (src.0, src.1, z.into())) });
             return true;
         }
         if can.summon && sight && self.rand(600) < int {

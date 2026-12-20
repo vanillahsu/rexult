@@ -155,6 +155,13 @@ impl GameView {
                 let dir = direction(rexult_data::map::delta(n.cur.0.into(), at.0.into()), rexult_data::map::delta(n.cur.1.into(), at.1.into()));
                 n.facing = [0, 48, 48, 16, 16, 32, 32, 0][dir as usize & 7];
                 n.stand(&|s, f| r.has_frame(s, f));
+                // 沒在打架就改成盯人（Exult 把目擊者換成 hound 日程，直到下一個時段）。
+                if !matches!(n.action, Some(0 | 9)) {
+                    n.action = Some(9);
+                    n.roam = None;
+                    n.path.clear();
+                    n.path_goal = None;
+                }
                 l.map.sync_npc_objects();
             }
         }
