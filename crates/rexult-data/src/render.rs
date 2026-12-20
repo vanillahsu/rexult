@@ -61,7 +61,7 @@ pub struct Billboard {
     pub rgba: Vec<u8>,
     /// 外形整個落在它佔的長方體（寬、深、高，世界像素）的斜投影裡（牆、屋頂、方塊）：
     /// 3D 時畫成真正的盒子，圖貼在頂面與南、東兩面。
-    pub solid: Option<(f32, f32, f32)>,
+    pub solid: Option<(f32, f32, f32, u8)>,
 }
 
 /// 物件畫上去時順便寫高度圖：`base` 是整個物件的離地高度（lift × 4），`rise` 是從腳底到頂端再升的像素，
@@ -643,20 +643,38 @@ impl MapRenderer {
                         }
                     }
                     // 長方體的斜投影：點 (x, y, z)（相對腳底右下角）落在 (x - z, y - z)。
+                    // 每個不透明像素可能是頂面、南面或東面上的點；找最少的面蓋住 97% 以上的像素。
                     let (bw, bd, bh) = (((p.xright - p.xleft + 1) * 8 - 1) as f32, ((p.ynear - p.yfar + 1) * 8 - 1) as f32, (4 * p.zs) as f32);
-                    let (mut opaque, mut outside) = (0u32, 0u32);
-                    for (i, &c) in f.pixels.iter().enumerate() {
-                        if c == TRANSPARENT {
-                            continue;
-                        }
-                        opaque += 1;
-                        let (dx, dy) = ((i as u32 % f.width) as f32 - f.xleft as f32, (i as u32 / f.width) as f32 - f.yabove as f32);
-                        let (lo, hi) = ((-dx - bw).max(-dy - bd).max(0.0), (-dx).min(-dy).min(bh));
-                        if lo > hi + 1.0 {
-                            outside += 1;
-                        }
-                    }
-                    let solid = (o.kind == ObjKind::Fixed && opaque > 0 && outside * 50 <= opaque && (bw + 1.0) * (bd + 1.0) >= 64.0).then_some((bw, bd, bh));
+                    let within = |v: f32, lo: f32, hi: f32| v >= lo - 1.0 && v <= hi + 1.0;
+                    // 每個影格格子可能落在哪些面上；`opaque` 的才算被圖佔住。
+                    let cells: Vec<(u8, bool)> = f
+                        .pixels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &c)| {
+                            let (dx, dy) = ((i as u32 % f.width) as f32 - f.xleft as f32, (i as u32 / f.width) as f32 - f.yabove as f32);
+                            let mut m = 0u8;
+                            if within(dx + bh, -bw, 0.0) && within(dy + bh, -bd, 0.0) {
+                                m |= 1; // 頂面
+                            }
+                            if within(-dy, 0.0, bh) && within(dx - dy, -bw, 0.0) {
+                                m |= 2; // 南面
+                            }
+                            if within(-dx, 0.0, bh) && within(dy - dx, -bd, 0.0) {
+                                m |= 4; // 東面
+                            }
+                            (m, c != TRANSPARENT)
+                        })
+                        .collect();
+                    let opaque = cells.iter().filter(|c| c.1).count();
+                    // 蓋住 97% 以上的像素，而且圖要把這些面的投影區填得夠滿（門、窗板這種薄片不會被當成整個盒子）。
+                    let fits = |mask: u8| {
+                        let covered = cells.iter().filter(|c| c.1 && c.0 & mask != 0).count();
+                        let area = cells.iter().filter(|c| c.0 & mask != 0).count();
+                        covered * 100 >= opaque * 97 && covered * 100 >= area * 55
+                    };
+                    let mask = [1u8, 2, 4, 3, 5, 6, 7].into_iter().find(|&m| fits(m));
+                    let solid = mask.filter(|_| o.kind != ObjKind::Npc && opaque > 0).map(|m| (bw, bd, bh, m));
                     out.push(Billboard { x: hx as f32, y: hy as f32, z: 4.0 * o.tz as f32, width: f.width, height: f.height, xleft: f.xleft, yabove: f.yabove, rgba, solid });
                 }
             }
