@@ -139,6 +139,8 @@ pub struct Npc {
     pub action: Option<u8>,
     /// 顯示位置覆寫（睡在床上時對齊床）：tile x、y、lift。
     pub draw: Option<(u16, u16, u8)>,
+    /// 睡著的那張床的被單（tile x、y、z、shape）；起床時要把床鋪好（Exult `Sleep_schedule::ending`）。
+    pub bed: Option<(u16, u16, u8, u16)>,
     /// 玩家（或劇情）選的攻擊方式（[`crate::combat::mode`]）。
     pub attack_mode: u8,
     /// 亂挑對手的攻擊方式目前盯上的那一個。
@@ -856,6 +858,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             items: Vec::new(),
             action: None,
             draw: None,
+            bed: None,
         });
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
         if iflag1 != 0 && !unused {
@@ -1040,6 +1043,7 @@ impl WorldMap {
             crate::game::GameKind::BlackGate => vec![696, 1011, 363, 312],
             crate::game::GameKind::SerpentIsle => vec![696, 1011],
         };
+        self.bed_spread = if game.kind == crate::game::GameKind::BlackGate { (3, 16) } else { (7, 20) };
 
         self.forge_tops = [739, 991].map(|shape| {
             let (x, y, z) = infos.dims(shape, 0);
@@ -1356,6 +1360,7 @@ impl WorldMap {
     pub fn request_paths(&mut self, slot: u8) -> Vec<crate::walk::PathRequest> {
         let mut out = Vec::new();
         let mut cooled = Vec::new();
+        let mut waking = Vec::new();
         for (idx, n) in self.npcs.iter_mut().enumerate() {
             if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.monster || n.scripted {
                 continue;
@@ -1391,12 +1396,21 @@ impl WorldMap {
             }
             n.roam = None;
             n.path_goal = Some(goal);
+            // 換成不是睡覺的日程才起床；要打架的人沒空鋪床。
+            if n.draw.is_some() && kind != Some(14) && kind != Some(0) {
+                if let Some(bed) = n.bed.take() {
+                    waking.push((idx, bed));
+                }
+            }
             n.action = kind;
             n.draw = None;
             n.path.clear();
             if n.cur != goal {
                 out.push(crate::walk::PathRequest { idx, from: n.cur, goal, z: n.tz as i32 });
             }
+        }
+        for (idx, bed) in waking {
+            self.make_bed(idx, bed);
         }
         for center in cooled {
             forge::cool(&mut self.objects, center);
@@ -2010,6 +2024,7 @@ impl WorldMap {
     pub fn assign_beds(&mut self, infos: &ShapeInfos, has_frame: &dyn Fn(u16, u8) -> bool) -> usize {
         let mut taken: std::collections::HashSet<(u16, u16)> = self.npcs.iter().filter_map(|n| n.draw.map(|d| (d.0, d.1))).collect();
         let mut done = 0;
+        let mut unmake = Vec::new();
         let mut npcs = std::mem::take(&mut self.npcs);
         for n in &mut npcs {
             if n.unused || n.shape == 0 || n.action != Some(14) || n.draw.is_some() || n.path_goal.is_some_and(|g| g != n.cur) {
@@ -2034,17 +2049,33 @@ impl WorldMap {
                 }
             }
             if let Some((_, bed)) = best {
-                let (xs, ys, zs) = infos.dims(bed.shape, bed.frame);
-                // 與 Exult 一樣躺在床的錨點格（床的 +x、+y 端），高度在床面上；
-                // 床的短邊朝向另一軸，所以只有長邊方向的中央偏移 (長-1)/2 格。
-                let _ = (xs, ys);
-                let pos = (bed.tx, bed.ty, bed.tz + zs.max(1) as u8);
+                let (_, _, zs) = infos.dims(bed.shape, bed.frame);
+                // Exult：真正躺上去的是床上的床單（同 shape、1 格內、影格在床單範圍、同一層）。
+                let (lo, hi) = self.bed_spread;
+                let sheet = crate::map::chunks_near(bed.tx as i32, bed.ty as i32, 1).flat_map(|ci| self.objects[ci].iter()).find(|o| {
+                    o.kind != ObjKind::Npc
+                        && o.shape == bed.shape
+                        && (lo..=hi).contains(&o.frame)
+                        && o.tz as i32 / 5 == bed.tz as i32 / 5
+                        && crate::map::delta(o.tx.into(), bed.tx.into()).abs() <= 1
+                        && crate::map::delta(o.ty.into(), bed.ty.into()).abs() <= 1
+                });
+                let top = sheet.copied().unwrap_or(bed);
+                // 小個子（孩童）往床頭偏一點，不被被單蓋住（Exult `calculate_bed_offset`）。
+                let delta = if n.monster { 0 } else { (infos.dims(n.shape, n.frame).2 - 4).min(0) };
+                let pos = (top.tx.wrapping_add_signed(delta as i16), top.ty.wrapping_add_signed(delta as i16), bed.tz + zs.max(1) as u8);
                 let want = if bed.shape == 696 || bed.shape == 363 { 32 } else { 0 };
                 // 該方向沒有睡姿影格時試其他方向；都沒有就不對齊（維持原樣）。
                 let Some(face) = [want, 0, 16, 32, 48].into_iter().find(|f| has_frame(n.shape, f + 13)) else {
                     continue;
                 };
                 taken.insert((bed.tx, bed.ty));
+                taken.insert((top.tx, top.ty));
+                // 躺上去就把鋪好（奇數）的床睡亂：影格加一。
+                if sheet.is_some() && top.frame < hi && top.frame % 2 == 1 {
+                    unmake.push(top);
+                }
+                n.bed = Some((top.tx, top.ty, top.tz, top.shape));
                 n.facing = face;
                 n.frame = face + 13;
                 n.draw = Some(pos);
@@ -2052,8 +2083,47 @@ impl WorldMap {
             }
         }
         self.npcs = npcs;
+        for o in unmake {
+            self.set_bed_frame((o.tx, o.ty, o.tz, o.shape), o.frame + 1);
+        }
         self.sync_npc_objects();
         done
+    }
+
+    /// 改床單的影格。
+    fn set_bed_frame(&mut self, (x, y, z, shape): (u16, u16, u8, u16), frame: u8) {
+        let ci = (y as usize / 16) * 192 + x as usize / 16;
+        let (lo, hi) = self.bed_spread;
+        if let Some(o) = self.objects.get_mut(ci).and_then(|v| v.iter_mut().find(|o| o.kind != ObjKind::Npc && (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape) && (lo..=hi).contains(&o.frame))) {
+            o.frame = frame;
+        }
+    }
+
+    /// 起床後把床鋪好（Exult `Sleep_schedule::ending`）：床上還有別人就不鋪。
+    fn make_bed(&mut self, idx: usize, bed: (u16, u16, u8, u16)) {
+        if !self.npcs.iter().enumerate().any(|(i, n)| i != idx && n.bed == Some(bed) && n.draw.is_some()) {
+            self.tidy_bed(bed);
+        }
+    }
+
+    /// 睡亂的（偶數）床單影格減一。
+    pub fn tidy_bed(&mut self, bed: (u16, u16, u8, u16)) {
+        let (lo, hi) = self.bed_spread;
+        let ci = (bed.1 as usize / 16) * 192 + bed.0 as usize / 16;
+        let frame = self.objects.get(ci).and_then(|v| v.iter().find(|o| o.kind != ObjKind::Npc && (o.tx, o.ty, o.tz, o.shape) == bed && (lo..=hi).contains(&o.frame))).map(|o| o.frame);
+        if let Some(f) = frame.filter(|&f| f % 2 == 0) {
+            self.set_bed_frame(bed, f - 1);
+        }
+    }
+
+    /// 躺上去：鋪好的（奇數）床單影格加一，睡亂它。回傳有沒有動到。
+    pub fn rumple_bed(&mut self, bed: (u16, u16, u8, u16)) -> bool {
+        let (lo, hi) = self.bed_spread;
+        let ci = (bed.1 as usize / 16) * 192 + bed.0 as usize / 16;
+        let frame = self.objects.get(ci).and_then(|v| v.iter().find(|o| o.kind != ObjKind::Npc && (o.tx, o.ty, o.tz, o.shape) == bed && (lo..=hi).contains(&o.frame))).map(|o| o.frame);
+        let Some(f) = frame.filter(|&f| f < hi && f % 2 == 1) else { return false };
+        self.set_bed_frame(bed, f + 1);
+        true
     }
 
     /// 床與椅子一起處理。回傳本次新對齊的人數。
@@ -2308,6 +2378,7 @@ impl WorldMap {
             items: Vec::new(),
             action: None,
             draw: None,
+            bed: None,
         });
         num
     }
@@ -2695,5 +2766,35 @@ mod walk_frame_tests {
         assert_eq!(frames(&mut npc, 6), [1, 0, 2, 0, 1, 0]);
         npc.stand(&|_, _| true);
         assert_eq!(frames(&mut npc, 1), [1], "停下後第一步就跨出去");
+    }
+}
+
+#[cfg(test)]
+mod bed_tests {
+    use super::*;
+    use crate::map::ShapeInfos;
+    use crate::monsters::MonsterInfo;
+
+    fn sheet(m: &WorldMap) -> u8 {
+        m.objects.iter().flatten().find(|o| o.shape == 696 && o.frame >= 3).map_or(0, |o| o.frame)
+    }
+
+    /// 睡著把床單睡亂（影格加一變偶數），起床換日程時鋪回去；床上還有別人就不鋪。
+    #[test]
+    fn a_sleeper_rumples_the_bed_and_makes_it_on_waking() {
+        let mut m = WorldMap { bed_shapes: vec![696], bed_spread: (3, 16), objects: vec![Vec::new(); 192 * 192], ..Default::default() };
+        let ci = (100 / 16) * 192 + 100 / 16;
+        let obj = |shape, frame| FixedObject { kind: ObjKind::Fixed, tx: 100, ty: 100, tz: 0, shape, frame, quality: 0, temporary: false };
+        m.objects[ci].push(obj(696, 0));
+        m.objects[ci].push(obj(696, 5));
+        let who = m.spawn_monster(String::new(), 721, 0, (98, 100, 0), 0, &MonsterInfo::default());
+        m.npcs[who].action = Some(14);
+        assert_eq!(m.assign_beds(&ShapeInfos::default(), &|_, _| true), 1);
+        assert_eq!(sheet(&m), 6, "躺上去：奇數的鋪好影格變成偶數");
+        assert_eq!(m.npcs[who].bed, Some((100, 100, 0, 696)));
+        m.make_bed(who, (100, 100, 0, 696));
+        assert_eq!(sheet(&m), 5, "起床：鋪回去");
+        m.make_bed(who, (100, 100, 0, 696));
+        assert_eq!(sheet(&m), 5, "鋪好的不會再動");
     }
 }

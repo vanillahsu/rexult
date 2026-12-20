@@ -15,6 +15,8 @@ const STUCK_TICKS: u16 = 40;
 pub(super) struct Nap {
     /// 上床前站的位置。
     from: (u16, u16, u8),
+    /// 睡的那張床的被單，起床時鋪回去。
+    bed: (u16, u16, u8, u16),
     idle: u16,
 }
 
@@ -71,7 +73,9 @@ impl GameView {
         a.draw = Some((at.0, at.1, top));
         l.map.sync_npc_objects();
         self.path.clear();
-        self.napping = Some(Nap { from, idle: 0 });
+        let bed = (at.0, at.1, at.2, shape);
+        l.map.rumple_bed(bed);
+        self.napping = Some(Nap { from, bed, idle: 0 });
         self.calls.push(Call { function: SLEEP_USECODE, at, shape, frame, event: 1, npc: None });
         self.dirty = true;
     }
@@ -80,6 +84,7 @@ impl GameView {
     pub(super) fn get_up(&mut self) {
         let Some(nap) = self.napping.take() else { return };
         let Ok(l) = &mut self.data else { return };
+        l.map.tidy_bed(nap.bed);
         let r = &l.renderer;
         let Some(a) = l.map.npcs.first_mut() else { return };
         a.cur = (nap.from.0, nap.from.1);
