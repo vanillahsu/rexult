@@ -35,6 +35,36 @@ impl GameView {
         cx.notify();
     }
 
+    /// 光環鈕（`GUMPS.VGA` 7，按下去是第二個影格）：戴上之後隊友優先打圍攻這個人的敵人；隊上只有一個人戴得到。
+    pub(super) fn halo_button(&mut self, num: usize, (ax, ay): (f32, f32), (ox, oy): (f32, f32), cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let k = self.scale as f32;
+        let on = self.data.as_ref().ok()?.map.npcs.iter().find(|n| n.num == num && !n.unused)?.protected;
+        let (im, w, h, xl, ya) = self.gump_art.get(true, 7, u8::from(on))?;
+        let button = div()
+            .id(("halo", num * 16 + self.cur_win.num()))
+            .absolute()
+            .left(px(ox + ax * k - xl))
+            .top(px(oy + ay * k - ya))
+            .w(px(w))
+            .h(px(h))
+            .cursor_pointer()
+            .child(img(im).w(px(w)).h(px(h)))
+            .on_click(cx.listener(move |t, _, _, cx| {
+                t.set_halo(num, !on);
+                t.status = if on { "光環：取消" } else { "光環：隊友會優先保護他" }.into();
+                cx.notify();
+            }));
+        Some(button.into_any_element())
+    }
+
+    /// 戴上或拿下光環；戴上時別人的要拿掉（Exult `Halo_button::activate`）。
+    pub(super) fn set_halo(&mut self, num: usize, on: bool) {
+        let Ok(l) = &mut self.data else { return };
+        for n in l.map.npcs.iter_mut() {
+            n.protected = on && n.num == num && !n.unused;
+        }
+    }
+
     /// `L`（蛇島）：戰鬥數值視窗開關。
     pub(super) fn toggle_cstats(&mut self, cx: &mut Context<Self>) {
         if self.is_si {
@@ -170,6 +200,7 @@ impl GameView {
             kids.push(num_at(health.to_string(), col - 1.0, ROW_Y[2]));
             let _ = mode;
             kids.extend(self.mode_button_xy(num, (col + 1.0, ROW_Y[3]), (ox, oy), cx));
+            kids.extend(self.halo_button(num, (col, ROW_Y[4]), (ox, oy), cx));
         }
         if let Some(a) = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()) {
             let (magic, mana) = (a.props[6], a.props[5]);

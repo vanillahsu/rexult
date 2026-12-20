@@ -61,6 +61,8 @@ pub struct SaveData {
     pub world: Option<WorldState>,
     /// 聖者法術書的書籤（法術編號 0–71）；舊存檔沒有。
     pub spell_bookmark: Option<u8>,
+    /// 戴光環的人（NPC 編號）；舊存檔沒有。
+    pub protected: Option<u16>,
     /// 筆記本；舊存檔沒有。
     pub notebook: Option<Vec<crate::notebook::Note>>,
 }
@@ -531,6 +533,7 @@ const TAG_ATTACK_MODES: u16 = 0x0012;
 const TAG_WORLD: u16 = 0x0013;
 const TAG_BOOKMARK: u16 = 0x0014;
 const TAG_NOTEBOOK: u16 = 0x0015;
+const TAG_PROTECTED: u16 = 0x0016;
 
 fn write_section(out: &mut Vec<u8>, tag: u16, f: impl FnOnce(&mut W)) {
     let mut body = W(Vec::new());
@@ -801,6 +804,9 @@ impl SaveData {
         }
         if let Some(mark) = self.spell_bookmark {
             write_section(&mut out, TAG_BOOKMARK, |w| w.u8(mark));
+        }
+        if let Some(num) = self.protected {
+            write_section(&mut out, TAG_PROTECTED, |w| w.u16(num));
         }
         out
     }
@@ -1156,6 +1162,7 @@ impl SaveData {
                     s.notebook = Some(v);
                     Some(())
                 })(),
+                TAG_PROTECTED => r.u16().map(|n| s.protected = Some(n)),
                 TAG_BOOKMARK => r.u8().map(|m| s.spell_bookmark = Some(m).filter(|&m| m < 72)),
                 // 不認識的區段依長度略過，保留向前相容。
                 _ => Some(()),
@@ -1430,6 +1437,13 @@ mod schedule_tests {
         let saved = SaveData { notebook: Some(notes.clone()), ..Default::default() };
         assert_eq!(SaveData::from_bytes(&saved.to_bytes()).ok().and_then(|b| b.notebook), Some(notes));
         assert_eq!(SaveData::from_bytes(&SaveData::default().to_bytes()).ok().and_then(|b| b.notebook), None);
+    }
+
+    #[test]
+    fn the_halo_round_trips() {
+        let marked = SaveData { protected: Some(3), ..Default::default() };
+        assert_eq!(SaveData::from_bytes(&marked.to_bytes()).ok().and_then(|b| b.protected), Some(3));
+        assert_eq!(SaveData::from_bytes(&SaveData::default().to_bytes()).ok().and_then(|b| b.protected), None);
     }
 
     #[test]

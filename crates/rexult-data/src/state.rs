@@ -148,6 +148,8 @@ pub struct Npc {
     pub cast_age: u8,
     /// 施法影格的外形（預設 859；usecode 可以指定別的）。
     pub cast_shape: u16,
+    /// 光環：戰鬥中隊友優先打圍攻這個人的敵人（Exult `combat_protected`）。隊上只有一個。
+    pub protected: bool,
     /// 睡著的那張床的被單（tile x、y、z、shape）；起床時要把床鋪好（Exult `Sleep_schedule::ending`）。
     pub bed: Option<(u16, u16, u8, u16)>,
     /// 玩家（或劇情）選的攻擊方式（[`crate::combat::mode`]）。
@@ -902,6 +904,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             cast: 0,
             cast_age: 0,
             cast_shape: CASTING_SHAPE,
+            protected: false,
             bed: None,
         });
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
@@ -2746,6 +2749,7 @@ impl WorldMap {
             cast: 0,
             cast_age: 0,
             cast_shape: CASTING_SHAPE,
+            protected: false,
             bed: None,
         });
         num

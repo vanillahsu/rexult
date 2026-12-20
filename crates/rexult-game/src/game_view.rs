@@ -198,6 +198,8 @@ const JAWBONE_GUMP: u16 = 56;
 const TOOTH_GUMP: u16 = 57;
 const TOOTH_X: [i32; 19] = [34, 32, 31, 31, 28, 31, 27, 31, 40, 50, 57, 63, 72, 70, 75, 82, 83, 87, 0];
 const TOOTH_Y: [i32; 19] = [19, 30, 37, 44, 52, 57, 66, 77, 82, 84, 80, 71, 69, 61, 50, 42, 36, 32, 0];
+/// 黑門人物視窗上光環鈕的位置（Exult `Actor_gump`）。
+const HALO_BG: (f32, f32) = (47.0, 110.0);
 const KEY_COMBAT_STEP_MS: u64 = 266;
 /// 按著 Shift 走的步速（Exult 的中速）。
 const KEY_MEDIUM_STEP_MS: u64 = 200;
@@ -2893,6 +2895,9 @@ impl GameView {
                         .into_any_element(),
                 );
                 kids.extend(self.mode_button(num, origin, cx));
+                if !self.is_si {
+                    kids.extend(self.halo_button(num, HALO_BG, origin, cx));
+                }
                 out.push((Win::Npc, root.children(kids).into_any_element()));
             }
             let rest: Vec<usize> = (0..items.len()).filter(|n| !shown.contains(n) && !is_hidden(items[*n].shape)).collect();
@@ -3222,6 +3227,9 @@ impl GameView {
                     .into_any_element(),
             );
             kids.extend(self.mode_button(0, origin, cx));
+            if !self.is_si {
+                kids.extend(self.halo_button(0, HALO_BG, origin, cx));
+            }
             out.push((Win::Actor, root.children(kids).into_any_element()));
         }
         // 背包 gump（主角 gump 左邊）：其餘的物品。
@@ -5476,6 +5484,7 @@ impl GameView {
             tasks: Some(self.saved_tasks()),
             weather: Some(self.weather),
             spell_bookmark: self.spell_bookmark,
+            protected: l.map.npcs.iter().find(|n| n.protected && !n.unused).map(|n| n.num as u16),
             notebook: Some(self.notebook.notes.clone()),
             attack_modes: Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, self.talk.read(cx).attack_mode(n.num))).filter(|m| m.1 != 0).collect()),
             female: self.female,
@@ -5689,6 +5698,11 @@ impl GameView {
         }
         self.weather = sd.weather.unwrap_or((0, 0));
         self.spell_bookmark = sd.spell_bookmark;
+        if let Ok(l) = &mut self.data {
+            for n in l.map.npcs.iter_mut() {
+                n.protected = sd.protected.is_some_and(|p| usize::from(p) == n.num) && !n.unused;
+            }
+        }
         self.notebook.notes = sd.notebook.clone().unwrap_or_default();
         self.notes_new = false;
         self.spell_page = self.spell_bookmark.map_or(0, |b| usize::from(b / 8));

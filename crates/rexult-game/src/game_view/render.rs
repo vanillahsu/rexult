@@ -278,7 +278,9 @@ impl Render for GameView {
                             t.cheat_key(k, cx);
                             return;
                         }
-                        if k == "f4" || (k == "enter" && ev.keystroke.modifiers.alt) {
+                        let m = &ev.keystroke.modifiers;
+                        // F4 在 macOS 被系統佔走，所以另外接 Cmd-Ctrl-F（macOS 的全螢幕慣例）。
+                        if k == "f4" || (k == "enter" && m.alt) || (k == "f" && m.platform && m.control) {
                             window.toggle_fullscreen();
                             return;
                         }
@@ -400,7 +402,7 @@ impl Render for GameView {
                             "空白鍵：與附近的人對話（戰鬥中是暫停）　C：戰鬥模式　T：點選目標　K：用鑰匙（蛇島是鑰匙圈）",
                             "I／1–8：聖者與隊友的物品　B：法術書　Z：狀態　R：隊伍頭像　L：戰鬥數值（蛇島）　N：筆記本",
                             "F：吃東西　G：算盤　W：懷錶　X：六分儀　M：地圖　P：開鎖器　O：月亮之球（黑門）　J：下顎骨（蛇島）",
-                            "S：存檔欄位　Ctrl-S／Ctrl-R 或 F5／F9：快速存讀檔　F4：全螢幕　V：畫質　Shift-V：音樂與語音開關",
+                            "S：存檔欄位　Ctrl-S／Ctrl-R 或 F5／F9：快速存讀檔　Cmd-Ctrl-F／Alt-Enter：全螢幕　V：畫質　Shift-V：音樂與語音開關",
                             "F2 或 Ctrl-H：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　F3：傳送地圖",
                         ];
                         d.child(

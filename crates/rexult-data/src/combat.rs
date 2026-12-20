@@ -433,6 +433,9 @@ fn friendly(n: &Npc) -> bool {
 
 /// 戰鬥模式下聖者要打誰：原本指定的對象還在就繼續（可以是任何人），
 /// 否則照他的攻擊方式挑附近看得見的敵人；手動和逃跑不自己找。
+/// 光環找圍攻者的範圍（Exult：四個 chunk）。
+const PROTECT_REACH: i32 = 64;
+
 pub fn avatar_target(npcs: &[Npc], current: Option<usize>, roll: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
     let a = npcs.first()?;
     let near = |n: &Npc| distance(n.cur, a.cur) <= RANGE && (n.tz as i32 - a.tz as i32).abs() <= 3;
@@ -539,7 +542,13 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         }
         // 盯上的打到底（Exult 的 target）：還活著、醒著、在附近就不換。
         let kept = npcs.get(i).and_then(|me| me.picked).and_then(|p| foes.iter().find(|f| f.1 == p && f.0 <= RANGE && npcs.get(p).is_some_and(|t| !t.knocked_out())).copied());
-        let nearest = kept.or_else(|| match npcs.get(i).filter(|n| n.follow) {
+        // 光環（Exult `find_protected_attacker`）：隊友先打 64 格內圍攻被保護者的最近的敵人。
+        let guard = npcs
+            .get(i)
+            .filter(|me| me.follow)
+            .and_then(|_| npcs.iter().position(|p| p.protected && !p.unused && (p.follow || p.num == 0)))
+            .and_then(|p| foes.iter().filter(|f| f.1 != p && f.0 < PROTECT_REACH && npcs.get(f.1).is_some_and(|t| t.picked == Some(p))).min().copied());
+        let nearest = guard.or(kept).or_else(|| match npcs.get(i).filter(|n| n.follow) {
             Some(me) => choose(npcs, me, &foes, roll).and_then(|c| foes.iter().find(|f| f.1 == c).copied()),
             None => foes.iter().min().copied(),
         });
