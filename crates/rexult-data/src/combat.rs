@@ -170,6 +170,8 @@ pub struct Swing {
     pub to: (u16, u16),
     /// 是射擊或投擲。
     pub shooting: bool,
+    /// 決鬥的切磋（不傷人，也不算開戰）。
+    pub duel: bool,
 }
 
 #[derive(Debug, Default)]
@@ -562,6 +564,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             ),
             _ => None,
         };
+        // 決鬥（Exult `Duel_schedule`）：兩個都在決鬥日程、互相指定對方，只是切磋，不傷人。
+        let dueling = npcs.get(i).is_some_and(|m| m.action == Some(27)) && target.is_some() && target == forced && target.and_then(|t| npcs.get(t)).is_some_and(|v| v.action == Some(27));
         let Some(n) = npcs.get_mut(i) else { continue };
         let Some(t) = target else {
             // 附近沒有敵人：召喚物原地待著，隊友照常跟隨。
@@ -571,7 +575,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             }
             continue;
         };
-        n.action = None;
+        if !dueling {
+            n.action = None;
+        }
         n.picked = Some(t);
         // 重傷的逃跑（Exult `approach_foe`）：選了逃跑、或只剩不到 3 點（死戰與打不死的除外）。
         let cant_die = field.monsters.get(&n.shape).is_some_and(|m| m.cant_die);
@@ -604,7 +610,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             }
             continue;
         }
-        out.engaged |= foe || forced.is_some();
+        out.engaged |= foe || forced.is_some() && !dueling;
         if foe {
             out.casters.push(i);
         } else if n.follow {
@@ -638,7 +644,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let bow = weapon_shape.is_some_and(|w| needs_ammo(field.shots, w) && has_ammo(&gear, w, field.shots, field.ammo_family));
         // 射得到（射程內、中間沒有牆）就站定了射。
         let shot = (d > 1 || bow).then(|| ranged_attack(n.monster.then_some(n.shape), &gear, field.shots, field.weapons, field.ammo_family)).flatten().filter(|s| {
-            d <= (s.range as i32).min(RANGE) && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
+            !dueling
+                && d <= (s.range as i32).min(RANGE)
+                && field.col.clear_line((pos.0 as i32, pos.1 as i32), (tpos.0 as i32, tpos.1 as i32), z as i32, &|x, y| field.closed.contains(&(x as u16, y as u16)))
         });
         let mut damage = 0;
         // 打中時附帶的能力。
@@ -655,9 +663,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             n.path_goal = None;
             if n.swing == 0 {
                 n.swing = swing_ticks(dexterity);
-                out.swings.push(Swing { npc: i, weapon: weapon_shape, to: tpos, shooting: false });
+                out.swings.push(Swing { npc: i, weapon: weapon_shape, to: tpos, shooting: false, duel: dueling });
                 used = (weapon_shape, None);
-                if let Some(dealt) = strike(hit_bonus(field.hit_flags, [weapon_shape]), skill, defence, strength, points(weapon_shape), prot, roll) {
+                if let Some(dealt) = strike(hit_bonus(field.hit_flags, [weapon_shape]), skill, defence, strength, points(weapon_shape), prot, roll).filter(|_| !dueling) {
                     damage = dealt;
                     hit = Some(power_of(weapon_shape));
                 }
@@ -672,7 +680,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 let extra = ammo.and_then(|s| field.ammo_damage.get(&s)).map_or(0, |&w| i64::from(w));
                 let dealt = strike(hit_bonus(field.hit_flags, [Some(shot.weapon), ammo]), skill + ranged_bonus(uses, d), defence, strength, points(Some(shot.weapon)) + extra, prot, roll);
                 damage = dealt.unwrap_or(0);
-                out.swings.push(Swing { npc: i, weapon: Some(shot.weapon), to: tpos, shooting: true });
+                out.swings.push(Swing { npc: i, weapon: Some(shot.weapon), to: tpos, shooting: true, duel: dueling });
                 out.bolts.push(Bolt { shooter: i, to: tpos, weapon: shot.weapon, ammo });
                 hit = dealt.map(|_| power_of(Some(shot.weapon)) | power_of(ammo));
                 used = (Some(shot.weapon), ammo);
@@ -705,7 +713,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
                 }
             }
         }
-        if let Some(weapon) = weapon.filter(|&w| field.explosive.contains_key(&w) || ammo.is_some_and(|a| field.explosive.contains_key(&a))) {
+        if let Some(weapon) = weapon.filter(|&w| !dueling && field.explosive.contains_key(&w) || ammo.is_some_and(|a| field.explosive.contains_key(&a))) {
             out.blasts.push(Detonation { at: (tpos.0, tpos.1, tz), weapon, ammo, strength });
             continue;
         }
@@ -1144,7 +1152,7 @@ mod affliction_tests {
             explosive: &Default::default(),
             party_fights: false,
         };
-        let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
         assert_eq!((out.hurt, out.swings.len(), out.casters.len()), (0, 0, 0));
         assert!(map.npcs[m].immobile());
         map.npcs[m].monster = false;
@@ -1184,7 +1192,7 @@ mod affliction_tests {
             explosive: &explosive,
             party_fights: false,
         };
-        let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
         assert_eq!(out.hurt, 0);
         assert_eq!(out.blasts, vec![Detonation { at: (100, 100, 0), weapon: 500, ammo: None, strength: 10 }]);
     }
@@ -1252,7 +1260,7 @@ mod mode_tests {
             explosive: &Default::default(),
             party_fights: true,
         };
-        let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
         assert!(out.busy.contains(&3), "不會被拉回去跟隨");
         let friend = &map.npcs[3];
         assert!(friend.path.first().is_some_and(|&to| distance(to, (102, 100)) > 1), "離對手更遠");
@@ -1292,12 +1300,78 @@ mod mode_tests {
                 explosive: &Default::default(),
                 party_fights: true,
             };
-            let out = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+            let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
             let swing = out.swings.iter().find(|s| s.npc == 1).map(|s| (s.weapon, s.shooting));
             let left = map.npcs[1].items.iter().filter(|i| i.shape == 722).map(|i| i.quantity).sum::<u16>();
             (swing, out.bolts.len(), left)
         };
         assert_eq!(fight(3), (Some((Some(597), true)), 1, 2), "貼身照射");
         assert_eq!(fight(0), (Some((Some(599), false)), 0, 0), "沒箭改用劍");
+    }
+}
+
+#[cfg(test)]
+mod duel_tests {
+    use super::*;
+    use crate::map::WorldMap;
+    use crate::monsters::MonsterInfo;
+
+    /// 兩個互相指定的決鬥者：揮了很多下、誰也沒受傷、不算開戰；對方不在決鬥日程就是真打。
+    fn bout(second_duels: bool) -> (Vec<i64>, usize, bool, Option<u8>) {
+        let mut map = WorldMap::default();
+        let info = MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &info);
+        map.spawn_monster(String::new(), 529, 0, (101, 100, 0), 1, &info);
+        map.spawn_monster(String::new(), 529, 0, (102, 100, 0), 1, &info);
+        for n in &mut map.npcs {
+            n.props[0] = 30;
+            n.props[3] = 30;
+        }
+        (map.npcs[1].action, map.npcs[1].opponent) = (Some(27), Some(2));
+        (map.npcs[2].action, map.npcs[2].opponent) = (second_duels.then_some(27), Some(1));
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family) = Default::default();
+        let weapons = HashMap::from([(529, 6)]);
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ready: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
+            powers: &Default::default(),
+            explosive: &Default::default(),
+            party_fights: false,
+        };
+        let (mut swings, mut engaged) = (0, false);
+        for _ in 0..60 {
+            let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
+            swings += out.swings.iter().filter(|s| s.duel).count();
+            engaged |= out.engaged;
+        }
+        (map.npcs.iter().map(|n| n.props[3]).collect(), swings, engaged, map.npcs[1].action)
+    }
+
+    #[test]
+    fn duellists_only_play_fight() {
+        let (hp, swings, engaged, action) = bout(true);
+        assert_eq!(hp, vec![30, 30, 30]);
+        assert!(swings >= 4, "{swings}");
+        assert!(!engaged, "切磋不放戰鬥音樂");
+        assert_eq!(action, Some(27), "日程沒被打斷");
+    }
+
+    #[test]
+    fn a_duellist_whose_foe_is_not_duelling_fights_for_real() {
+        let (hp, swings, ..) = bout(false);
+        assert_eq!(swings, 0);
+        assert!(hp[1] < 30 || hp[2] < 30, "{hp:?}");
     }
 }

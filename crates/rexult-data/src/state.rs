@@ -1428,6 +1428,10 @@ impl WorldMap {
                     waking.push((idx, bed));
                 }
             }
+            // 決鬥的對手不再是對手了（打完或換了日程）。
+            if n.action == Some(27) && kind != Some(27) {
+                n.opponent = None;
+            }
             n.action = kind;
             n.draw = None;
             n.path.clear();
@@ -1574,6 +1578,7 @@ impl WorldMap {
         const EARSHOT: i32 = 10;
         self.barkers.clear();
         self.seek_foes(col, closed);
+        self.seek_duelists();
         // 玩遊戲的孩子彼此追逐。
         let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
         for (i, n) in self.npcs.iter_mut().enumerate() {
@@ -1581,7 +1586,7 @@ impl WorldMap {
                 continue;
             }
             // 打起來的巡邏者交給戰鬥處理，打完才接著走。
-            if n.action == Some(29) && n.opponent.is_some() {
+            if matches!(n.action, Some(27 | 29)) && n.opponent.is_some() {
                 continue;
             }
             let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 26 | 27 | 28 | 29 | 31)) else {
@@ -2003,6 +2008,64 @@ impl WorldMap {
                 n.opponent = foe;
                 n.path.clear();
                 n.path_goal = None;
+            }
+        }
+    }
+
+    /// 決鬥日程（Exult `Duel_schedule::find_opponents`）：24 格內另一位也在決鬥、還沒有對手的人，互相指定對方切磋；
+    /// 對方不再決鬥了就放掉。
+    fn seek_duelists(&mut self) {
+        const SIGHT: i32 = 24;
+        let ready = |n: &Npc| !n.unused && n.shape != 0 && !n.scripted && !n.knocked_out() && n.action == Some(27);
+        let linked: Vec<usize> = self.duel_swings.keys().copied().collect();
+        for i in linked {
+            let partner = self.npcs.get(i).and_then(|n| n.opponent);
+            let alive = self.npcs.get(i).is_some_and(ready) && partner.is_some_and(|j| self.npcs.get(j).is_some_and(ready));
+            if !alive {
+                self.duel_swings.remove(&i);
+                if let Some(n) = self.npcs.get_mut(i).filter(|n| n.action == Some(27)) {
+                    n.opponent = None;
+                }
+            }
+        }
+        for i in 0..self.npcs.len() {
+            let free = |n: &Npc| ready(n) && n.opponent.is_none() && n.roam.is_none_or(|r| r.pause == 0);
+            let Some(me) = self.npcs.get(i).filter(|n| free(n)) else { continue };
+            let mine = (me.cur, me.tz);
+            let foe = self
+                .npcs
+                .iter()
+                .enumerate()
+                .filter(|&(j, t)| j != i && free(t) && t.tz / 5 == mine.1 / 5 && crate::map::dist(t.cur, mine.0) <= SIGHT)
+                .min_by_key(|&(j, t)| (crate::map::dist(t.cur, mine.0), j))
+                .map(|(j, _)| j);
+            if let Some(j) = foe {
+                for (a, b) in [(i, j), (j, i)] {
+                    if let Some(n) = self.npcs.get_mut(a) {
+                        n.opponent = Some(b);
+                        n.path.clear();
+                        n.path_goal = None;
+                    }
+                    self.duel_swings.insert(a, 0);
+                }
+            }
+        }
+    }
+
+    /// 決鬥的人出了一招；滿 8 招就分開，各自歇 `pause` 個 tick 再找對手（Exult 走開再回來）。
+    pub fn duel_swung(&mut self, who: usize, pause: u8) {
+        let swings = self.duel_swings.entry(who).or_insert(0);
+        *swings += 1;
+        if !(*swings).is_multiple_of(8) {
+            return;
+        }
+        let partner = self.npcs.get(who).and_then(|n| n.opponent);
+        for i in std::iter::once(who).chain(partner) {
+            self.duel_swings.remove(&i);
+            let Some(n) = self.npcs.get_mut(i) else { continue };
+            n.opponent = None;
+            if let Some(roam) = &mut n.roam {
+                roam.pause = pause;
             }
         }
     }
@@ -2891,5 +2954,39 @@ mod hall_tests {
         let left: Vec<_> = objects.iter().flatten().map(|o| (o.shape, o.tx)).collect();
         assert_eq!(left.len(), 2);
         assert!(left.contains(&(377, 55)) && left.contains(&(400, 50)));
+    }
+}
+
+#[cfg(test)]
+mod duel_pairing_tests {
+    use super::*;
+    use crate::monsters::MonsterInfo;
+
+    fn duelist(m: &mut WorldMap, at: (u16, u16, u8)) -> usize {
+        let i = m.spawn_monster(String::new(), 721, 0, at, 1, &MonsterInfo::default());
+        m.npcs[i].action = Some(27);
+        i
+    }
+
+    /// 24 格內還沒有對手的決鬥者兩兩配對；滿 8 招分開、歇一陣子；換了日程對手就放掉。
+    #[test]
+    fn duellists_pair_up_spar_eight_times_and_part() {
+        let mut m = WorldMap::default();
+        let (a, b, c) = (duelist(&mut m, (100, 100, 0)), duelist(&mut m, (105, 100, 0)), duelist(&mut m, (400, 100, 0)));
+        m.seek_duelists();
+        assert_eq!((m.npcs[a].opponent, m.npcs[b].opponent, m.npcs[c].opponent), (Some(b), Some(a), None));
+        for _ in 0..7 {
+            m.duel_swung(a, 40);
+        }
+        assert_eq!(m.npcs[a].opponent, Some(b), "7 招還在打");
+        m.duel_swung(a, 40);
+        assert_eq!((m.npcs[a].opponent, m.npcs[b].opponent), (None, None), "第 8 招兩個一起分開");
+        assert!(m.duel_swings.is_empty());
+        // 一個換了日程，另一個的對手就放掉。
+        m.seek_duelists();
+        assert_eq!(m.npcs[a].opponent, Some(b));
+        m.npcs[a].action = Some(11);
+        m.seek_duelists();
+        assert_eq!((m.npcs[a].opponent.is_some(), m.npcs[b].opponent), (true, None), "離開日程的人由換日程那一步放掉；留下的馬上放掉");
     }
 }

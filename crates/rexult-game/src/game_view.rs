@@ -2327,7 +2327,13 @@ impl GameView {
         let ours = |i: usize| i == 0 || self.data.as_ref().is_ok_and(|l| l.map.npcs.get(i).is_some_and(|n| n.follow));
         let hit = out.wounds.iter().any(|&(victim, ..)| ours(victim)) || out.struck.iter().any(|&(victim, ..)| ours(victim));
         self.battle_music(out.engaged, hit, cx);
-        let attackers: Vec<usize> = out.swings.iter().map(|s| s.npc).collect();
+        let attackers: Vec<usize> = out.swings.iter().filter(|s| !s.duel).map(|s| s.npc).collect();
+        for s in out.swings.iter().filter(|s| s.duel) {
+            let pause = 30 + self.rand(40) as u8;
+            if let Ok(l) = &mut self.data {
+                l.map.duel_swung(s.npc, pause);
+            }
+        }
         self.battle_cries(&attackers, &out.fled);
         self.seared.extend(out.seared.iter().copied());
         for &(victim, attacker, weapon, _) in &out.struck {

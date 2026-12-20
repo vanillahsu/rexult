@@ -230,6 +230,8 @@ pub struct WorldMap {
     pub bed_shapes: Vec<u16>,
     /// 傳教用的講台（Exult `Preach_schedule`：黑門 697，蛇島另有橫放的 776）。
     pub podium_shapes: Vec<u16>,
+    /// 正在決鬥的人 → 這一回合已經出了幾招（Exult `Duel_schedule::attacks`，滿 8 招分開）。
+    pub duel_swings: std::collections::HashMap<usize, u8>,
     /// 床單影格範圍（Exult `spread0`、`spread1`：黑門 3–16、蛇島 7–20）；奇數是鋪好的，偶數是睡亂的。
     pub bed_spread: (u8, u8),
     /// NPC 工作改變了擋路的東西（礦石敲開），碰撞資料要重算。
@@ -363,6 +365,7 @@ impl WorldMap {
             anim_tick: 0,
             bed_shapes: Vec::new(),
             podium_shapes: Vec::new(),
+            duel_swings: Default::default(),
             bed_spread: (3, 16),
             reshaped: false,
             barkers: Vec::new(),
