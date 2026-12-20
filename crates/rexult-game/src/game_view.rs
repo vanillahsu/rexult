@@ -543,7 +543,7 @@ pub struct GameView {
     dirty: bool,
     /// 深度圖光影（按 L 切換；預設關，畫面維持原版樣子）。
     shadows: bool,
-    /// 真透視 3D 畫面（原型，F3 切換）。
+    /// 真透視 3D 畫面（原型，K 切換）。
     view3d: bool,
     /// 3D 畫面最後一次用的鏡頭（點擊要換回世界座標）。
     cam3d: Option<rexult_data::view3d::Camera>,
