@@ -27,3 +27,10 @@ digest
 key r
 wait 500
 digest
+key alt-left
+digest
+key home
+digest
+key alt-=
+key alt--
+digest

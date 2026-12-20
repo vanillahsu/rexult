@@ -3,7 +3,7 @@
 use super::*;
 
 /// 頭像列的樣子：關、靠左直排、靠下橫排（Exult 還有更多種，這裡取最常用的兩種）。
-const FACE_MODES: u8 = 3;
+const FACE_MODES: u8 = 5;
 /// 戰鬥數值視窗的座標（Exult `CombatStats_gump`）：欄位起點、欄距、各列的 y。
 const COL_X: f32 = 110.0;
 const COL_DX: f32 = 29.0;
@@ -28,8 +28,10 @@ impl GameView {
         self.face_stats = (self.face_stats + 1) % FACE_MODES;
         self.status = match self.face_stats {
             0 => "隊伍頭像：關",
-            1 => "隊伍頭像：靠左",
-            _ => "隊伍頭像：靠下",
+            1 => "隊伍頭像：上方靠左",
+            2 => "隊伍頭像：上方置中",
+            3 => "隊伍頭像：上方靠右",
+            _ => "隊伍頭像：左側直排",
         }
         .into();
         cx.notify();
@@ -151,9 +153,17 @@ impl GameView {
         let k = self.scale as f32;
         let (cw, chh) = (40.0 * k + 4.0 * k, 35.0 * k + 12.0 * k);
         let nums = self.party_nums(8);
+        let count = nums.len();
         let mut out = Vec::new();
         for (i, num) in nums.into_iter().enumerate() {
-            let at = if self.face_stats == 1 { (4.0 * k, 4.0 * k + i as f32 * chh) } else { (4.0 * k + i as f32 * cw, self.view_h - chh) };
+            // Exult 的四種排法：上方靠左、上方置中、上方靠右（由右往左排）、左側直排（垂直置中）。
+            let total = count as f32;
+            let at = match self.face_stats {
+                1 => (4.0 * k + i as f32 * cw, 2.0 * k),
+                2 => ((self.view_w - total * cw) / 2.0 + i as f32 * cw, 2.0 * k),
+                3 => (self.view_w - (i as f32 + 1.0) * cw - 4.0 * k, 2.0 * k),
+                _ => (4.0 * k, (self.view_h - total * chh) / 2.0 + i as f32 * chh),
+            };
             out.extend(self.face_cell(num, at, cx));
         }
         out

@@ -24,7 +24,7 @@ impl Render for GameView {
             // 依視窗大小決定畫面倍率與大小（全螢幕時放大）。
             let vp = window.viewport_size();
             let (aw, ah) = ((f32::from(vp.width) - 26.0).max(480.0), (f32::from(vp.height) - 96.0).max(320.0));
-            let (scale, vw, vh) = viewport(aw, ah);
+            let (scale, vw, vh) = viewport(aw, ah, self.zoom);
             if scale != self.scale || vw != self.view_w || vh != self.view_h {
                 self.scale = scale;
                 self.view_w = vw;
@@ -311,6 +311,17 @@ impl Render for GameView {
                             return;
                         }
                         match k {
+                            // Exult：Alt 加方向鍵把畫面捲 16 格，Home 回到聖者身上。
+                            "left" | "right" | "up" | "down" if ev.keystroke.modifiers.alt => {
+                                if let Some((dx, dy)) = arrow(k) {
+                                    t.move_eye(dx * 16, dy * 16, cx);
+                                }
+                            }
+                            "home" if t.wizard_eye == 0 => {
+                                t.camera = None;
+                                t.dirty = true;
+                                cx.notify();
+                            }
                             "left" | "right" | "up" | "down" => {
                                 // 系統的按鍵重複不用：步速固定，由 `avatar_tick` 接手。
                                 if let Some(d) = arrow(k).filter(|_| !ev.is_held) {
@@ -351,12 +362,15 @@ impl Render for GameView {
                                 cx.notify();
                             }
                             "e" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat_ending(cx),
+                            // Exult：加減倍率（mac 沒有小鍵盤，用 Cmd 加減）。
+                            "+" | "=" | "-" | "_" if ev.keystroke.modifiers.platform => t.change_zoom(matches!(k, "+" | "="), cx),
                             // Exult：Alt 加減亮度。
                             "+" | "=" | "-" | "_" if ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.control => t.change_gamma(matches!(k, "+" | "="), cx),
                             // Exult：Ctrl-G 換性別。
                             "g" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.set_gender(!t.female, cx),
                             "m" if ev.keystroke.modifiers.control => t.cheat("6", cx),
                             "t" if ev.keystroke.modifiers.control => t.cheat("7", cx),
+                            "f3" if ev.keystroke.modifiers.shift => t.write_minimap(cx),
                             "f3" => t.cheat("8", cx),
                             "h" if ev.keystroke.modifiers.control => t.toggle_cheats(cx),
                             "f2" => t.toggle_cheats(cx),

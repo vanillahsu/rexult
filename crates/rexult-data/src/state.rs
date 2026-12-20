@@ -150,6 +150,8 @@ pub struct Npc {
     pub cast_shape: u16,
     /// 光環：戰鬥中隊友優先打圍攻這個人的敵人（Exult `combat_protected`）。隊上只有一個。
     pub protected: bool,
+    /// 吃飽了離開座位：這個日程剩下的時間不再坐回去（Exult `Eat_schedule` 的 wander 狀態）。
+    pub stood_up: bool,
     /// 睡著的那張床的被單（tile x、y、z、shape）；起床時要把床鋪好（Exult `Sleep_schedule::ending`）。
     pub bed: Option<(u16, u16, u8, u16)>,
     /// 玩家（或劇情）選的攻擊方式（[`crate::combat::mode`]）。
@@ -905,6 +907,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             cast_age: 0,
             cast_shape: CASTING_SHAPE,
             protected: false,
+            stood_up: false,
             bed: None,
         });
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
@@ -1475,6 +1478,7 @@ impl WorldMap {
             }
             n.action = kind;
             n.draw = None;
+            n.stood_up = false;
             n.path.clear();
             if n.cur != goal {
                 out.push(crate::walk::PathRequest { idx, from: n.cur, goal, z: n.tz as i32 });
@@ -1686,6 +1690,11 @@ impl WorldMap {
                 let mut scene = eat::Scene { objects: &mut self.objects, dims: &self.table_dims, rand, reshaped: false };
                 eat::step(n, &mut eat, &mut scene);
                 self.reshaped |= scene.reshaped;
+                // 吃飽了就起身走動，不再坐回去。
+                if eat.finished() {
+                    n.draw = None;
+                    n.stood_up = true;
+                }
                 self.eats.insert(i, eat);
                 continue;
             }
@@ -2311,6 +2320,8 @@ impl WorldMap {
         let idle = matches!(kind, 6 | 8 | 13 | 17 | 18 | 21 | 23 | 28) && n.roam.is_some_and(|r| !r.swinging);
         let f = if matches!(kind, 13 | 18 | 21) && n.roam.is_some_and(|r| r.bowing) {
             n.facing + 11
+        } else if kind == 5 && n.stood_up {
+            n.facing
         } else if kind == 30 && n.draw.is_none() {
             // 辦公的人站起來走動、在桌邊伸手（沒坐著就不擺坐姿）。
             n.facing + if n.roam.is_some_and(|r| r.swinging) { 5 } else { 0 }
@@ -2479,7 +2490,7 @@ impl WorldMap {
         let mut npcs = std::mem::take(&mut self.npcs);
         for n in &mut npcs {
             let sits = n.action.and_then(pose_for) == Some(10);
-            if n.unused || n.shape == 0 || !sits || n.draw.is_some() || n.path_goal.is_some_and(|g| g != n.cur) {
+            if n.unused || n.shape == 0 || !sits || n.stood_up || n.draw.is_some() || n.path_goal.is_some_and(|g| g != n.cur) {
                 continue;
             }
             let (cx0, cy0) = (n.cur.0 as i32 / 16, n.cur.1 as i32 / 16);
@@ -2750,6 +2761,7 @@ impl WorldMap {
             cast_age: 0,
             cast_shape: CASTING_SHAPE,
             protected: false,
+            stood_up: false,
             bed: None,
         });
         num

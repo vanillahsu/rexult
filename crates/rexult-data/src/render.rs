@@ -294,6 +294,32 @@ impl MapRenderer {
         f.get(idx)
     }
 
+    /// 整張地圖的縮圖（Exult `write_minimap`）：每個 chunk 一個像素，取它 256 格地形平面圖磚的平均色。
+    pub fn minimap(&self, map: &WorldMap) -> Canvas {
+        let side = crate::map::CHUNKS_PER_SIDE;
+        let mut out = Canvas::new(side as u32, side as u32);
+        for cy in 0..side {
+            for cx in 0..side {
+                let (mut sum, mut n) = ([0u32; 3], 0u32);
+                for ty in cy * 16..cy * 16 + 16 {
+                    for tx in cx * 16..cx * 16 + 16 {
+                        let Some(f) = self.terrain_flat(map, tx, ty) else { continue };
+                        for &p in f.pixels.iter().filter(|&&p| p != TRANSPARENT) {
+                            let rgb = self.palette.rgb(p as u8);
+                            (0..3).for_each(|k| sum[k] += u32::from(rgb[k]));
+                            n += 1;
+                        }
+                    }
+                }
+                let at = (cy * side + cx) * 4;
+                if let (Some(px), true) = (out.rgba.get_mut(at..at + 4), n > 0) {
+                    px.copy_from_slice(&[(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]);
+                }
+            }
+        }
+        out
+    }
+
     /// 地形格要畫的平面圖磚。
     ///
     /// 與 Exult 相同：地形資料裡的 RLE（非平面）shape 不會被當成地形畫出，

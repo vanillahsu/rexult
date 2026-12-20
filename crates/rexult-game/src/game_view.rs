@@ -520,10 +520,12 @@ const SI_DID_FIRST_SCENE: usize = 0x03;
 
 /// 可用區域 `aw`×`ah` 要用的倍率與畫面大小。視野不超過原版的 40×25 格：
 /// 看得更遠會露出原版畫面外的東西（蛇島開場旁邊另一份場景的冰牆）。
-fn viewport(aw: f32, ah: f32) -> (u32, f32, f32) {
-    let scale = ((aw / SCREEN.0).min(ah / SCREEN.1).floor() as u32).clamp(2, 8);
+fn viewport(aw: f32, ah: f32, zoom: i32) -> (u32, f32, f32) {
+    let fitting = ((aw / SCREEN.0).min(ah / SCREEN.1).floor() as u32).clamp(2, 8);
+    // 玩家用 Cmd 加減調的倍率：放太大時畫面照樣不超出視窗（至少留一格）。
+    let scale = (fitting as i32 + zoom).clamp(2, 8) as u32;
     let step = (8 * scale) as f32;
-    let fit = |avail: f32, max: f32| (avail.min(max * scale as f32) / step).floor() * step;
+    let fit = |avail: f32, max: f32| ((avail.min(max * scale as f32) / step).floor() * step).max(step);
     (scale, fit(aw, SCREEN.0), fit(ah, SCREEN.1))
 }
 
@@ -594,6 +596,8 @@ pub struct GameView {
     pickpocket: bool,
     /// 亮度（Exult 的 gamma，1.0 為原樣；Alt 加減調整）。
     gamma: f32,
+    /// 倍率增減（Cmd 加減；Exult 的 scaleval）。
+    zoom: i32,
     /// 下一次畫完世界要存成圖（Ctrl-Alt-S）。
     screenshot: bool,
     /// 按了 `T`／`K` 等下一次點擊。
@@ -1004,6 +1008,7 @@ impl GameView {
             face_stats: 0,
             pickpocket: false,
             gamma: 1.0,
+            zoom: 0,
             screenshot: false,
             pick: None,
             key_slow: false,
@@ -2591,6 +2596,21 @@ impl GameView {
         self.talk.update(cx, |t, _| t.refresh_images());
         self.status = format!("畫質：{}", mode.name()).into();
         self.dirty = true;
+        cx.notify();
+    }
+
+    /// Shift-F3：整張地圖縮成 192×192 的圖存檔（Exult `write_minimap`）。
+    pub(super) fn write_minimap(&mut self, cx: &mut Context<Self>) {
+        let Ok(l) = &self.data else { return };
+        let c = l.renderer.minimap(&l.map);
+        self.status = save_screenshot(&c, "minimap").replace("截圖", "小地圖").into();
+        cx.notify();
+    }
+
+    /// Cmd 加減：放大縮小畫面（Exult `increase_scaleval`），範圍由視窗大小與 2–8 倍決定。
+    pub(super) fn change_zoom(&mut self, up: bool, cx: &mut Context<Self>) {
+        self.zoom = (self.zoom + if up { 1 } else { -1 }).clamp(-6, 6);
+        self.status = format!("倍率調整：{:+}", self.zoom).into();
         cx.notify();
     }
 
@@ -6237,7 +6257,7 @@ impl GameView {
     }
 
     /// 視線移動 `(dx, dy)` 格。
-    fn move_eye(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
+    pub(super) fn move_eye(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
         let Some(avatar) = self.avatar() else { return };
         let at = self.camera.map_or(avatar, |c| c.1);
         let clamp = rexult_data::map::wrap;
@@ -6412,7 +6432,7 @@ impl GameView {
             }
         }
         if std::mem::take(&mut self.screenshot) {
-            self.status = save_screenshot(&c).into();
+            self.status = save_screenshot(&c, "exult").into();
         }
         self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale));
         self.dirty = false;
@@ -6420,9 +6440,9 @@ impl GameView {
 }
 
 /// 把世界畫面存成 `exultNNN.png`（Exult 的 `make_screenshot`，放在 rexult 資料夾）；回傳要顯示的訊息。
-fn save_screenshot(c: &rexult_data::font::Canvas) -> String {
+fn save_screenshot(c: &rexult_data::font::Canvas, prefix: &str) -> String {
     let dir = crate::paths::data_dir();
-    let Some(path) = (0..1000).map(|i| dir.join(format!("exult{i:03}.png"))).find(|p| !p.exists()) else { return "截圖失敗：檔名用完了".into() };
+    let Some(path) = (0..1000).map(|i| dir.join(format!("{prefix}{i:03}.png"))).find(|p| !p.exists()) else { return "截圖失敗：檔名用完了".into() };
     let write = || -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(&dir)?;
         let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&path)?), c.width, c.height);
@@ -6482,11 +6502,11 @@ mod viewport_tests {
     #[test]
     fn never_shows_more_than_the_original_screen() {
         for (w, h) in [(480.0, 320.0), (1214.0, 684.0), (1894.0, 984.0), (2534.0, 1344.0), (3000.0, 700.0)] {
-            let (scale, vw, vh) = viewport(w, h);
+            let (scale, vw, vh) = viewport(w, h, 0);
             let cell = (8 * scale) as f32;
             assert!(vw <= w && vh <= h && vw / cell <= 40.0 && vh / cell <= 25.0, "{w}x{h}: {scale} {vw}x{vh}");
         }
         // 預設視窗：三倍、剛好原版的 40×25 格。
-        assert_eq!(viewport(1214.0, 684.0), (3, 960.0, 600.0));
+        assert_eq!(viewport(1214.0, 684.0, 0), (3, 960.0, 600.0));
     }
 }

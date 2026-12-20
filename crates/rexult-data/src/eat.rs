@@ -43,6 +43,13 @@ fn closest_food(objects: &[Vec<FixedObject>], at: (u16, u16)) -> Option<(u16, u1
     nearby(objects, at, |o| o.shape == FOOD).into_iter().filter(|&p| crate::map::dist(p, at) <= REACH).min_by_key(|&p| crate::map::dist(p, at))
 }
 
+impl Eat {
+    /// 吃飽、盤子也收了。
+    pub fn finished(&self) -> bool {
+        self.state == State::Done
+    }
+}
+
 /// 坐著的人每個 tick 呼叫一次。
 pub(crate) fn step(n: &Npc, e: &mut Eat, scene: &mut Scene) {
     if e.timer > 0 {
