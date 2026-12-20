@@ -2972,3 +2972,59 @@ fn arrest_usecode_names_the_jails() {
         assert!(far.contains(&jail), "{far:?}");
     }
 }
+
+/// 旅店的服務生：有人用餐時，會把食物端到客人桌上（沒有盤子就先擺一個）。
+#[test]
+fn waiters_set_plates_and_serve_food_to_diners() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let has = |_: u16, _: u8| true;
+        // 找一個時段，同一家店裡有服務生（23）和用餐的客人（26）。
+        let probe = |slot: u8| {
+            let mut m = WorldMap::load(&g).unwrap();
+            m.add_initial_state(&g, &infos).unwrap();
+            m.place_npcs(Some(slot));
+            let waiters: Vec<usize> = (1..m.npcs.len()).filter(|&i| !m.npcs[i].unused && m.npcs[i].entry_at(Some(slot)).is_some_and(|e| e.kind == 23)).collect();
+            let diners: Vec<usize> = (1..m.npcs.len()).filter(|&i| !m.npcs[i].unused && m.npcs[i].entry_at(Some(slot)).is_some_and(|e| e.kind == 26)).collect();
+            let pair = waiters.iter().find_map(|&w| diners.iter().find(|&&d| rexult_data::map::dist(m.npcs[w].cur, m.npcs[d].cur) <= 20).map(|&d| (w, d)));
+            pair.map(|(w, _)| (slot, w))
+        };
+        let Some((slot, waiter)) = (0..8u8).find_map(probe) else { continue };
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        m.place_npcs(Some(slot));
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        m.settle_heights(&col);
+        let closed = m.closed_door_tiles(&infos);
+        for i in 1..m.npcs.len() {
+            let kind = m.npcs[i].entry_at(Some(slot)).map(|e| e.kind).filter(|k| matches!(k, 23 | 26));
+            if let Some(kind) = kind {
+                m.npcs[i].set_activity(kind, &has);
+            }
+        }
+        m.assign_seats(&has);
+        // 開局桌上已經擺好食物；先清掉客人旁邊的，模擬他們吃完了。
+        let seats: Vec<(u16, u16)> = m.npcs.iter().filter(|n| n.action == Some(26)).map(|n| n.cur).collect();
+        for list in m.objects.iter_mut() {
+            list.retain(|o| !(matches!(o.shape, 377 | 717) && seats.iter().any(|&s| rexult_data::map::dist((o.tx, o.ty), s) <= 3)));
+        }
+        let at = m.npcs[waiter].cur;
+        let mut seed = 11u32;
+        let mut rand = move |n: u32| {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) % n.max(1)
+        };
+        let count = |m: &WorldMap, shape: u16| m.objects.iter().flatten().filter(|o| o.shape == shape && o.temporary).count();
+        let (mut plates, mut foods) = (0, 0);
+        for _ in 0..3000 {
+            m.roam_npcs(&col, &closed, at, &mut rand);
+            m.advance_npcs(1, &col, &has);
+            plates = plates.max(count(&m, 717));
+            foods = foods.max(count(&m, 377));
+        }
+        eprintln!("{}: 時段 {slot} 服務生 {waiter}：盤子 {plates}、食物 {foods}", g.kind.code());
+        assert!(foods > 0, "{}", g.kind.code());
+    }
+}

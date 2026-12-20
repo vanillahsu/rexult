@@ -14,6 +14,7 @@ use crate::forge::{self, Forge};
 use crate::game::GameDir;
 use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE, PATH_MARK_SHAPE};
 use crate::patrol::{self, PathMark, Patrol};
+use crate::waiter;
 use crate::{fmt_err, Result};
 use std::collections::HashMap;
 
@@ -478,6 +479,7 @@ pub fn anim_for(kind: u8, npc: u8) -> Option<(&'static [u8], bool)> {
         }),
         6 | 8 | 13 => Some((SWING, false)),             // 耕作、採礦、打鐵
         21 | 18 => Some((&[0, 0, 5, 0], false)),        // 實驗室、烘焙：不時伸手
+        23 => Some((&[3, 4, 3, 4, 0], false)),          // 服務生：備料、擺盤的動作（Exult 的 ready／raise1）
         28 => Some((&[8, 9, 0, 8, 8, 9, 0, 9], false)), // 傳教：雙手揮舞（Exult 的 exhort）
         25 => Some((&[14, 15], false)),                 // 兒童遊戲
         17 => Some((&[14, 14, 15, 15], false)),         // 吃草：低頭
@@ -1068,6 +1070,7 @@ impl WorldMap {
             crate::game::GameKind::BlackGate => vec![696, 1011, 363, 312],
             crate::game::GameKind::SerpentIsle => vec![696, 1011],
         };
+        self.table_dims = [971, 633, 847, 890, 964, 333, 1018, 1003].into_iter().map(|s| (s, infos.dims(s, 0))).collect();
         self.podium_shapes = if game.kind == crate::game::GameKind::BlackGate { vec![697] } else { vec![697, 776] };
         self.bed_spread = if game.kind == crate::game::GameKind::BlackGate { (3, 16) } else { (7, 20) };
 
@@ -1432,6 +1435,9 @@ impl WorldMap {
             if n.action == Some(27) && kind != Some(27) {
                 n.opponent = None;
             }
+            if n.action == Some(23) && kind != Some(23) {
+                self.waiters.remove(&idx);
+            }
             n.action = kind;
             n.draw = None;
             n.path.clear();
@@ -1580,6 +1586,26 @@ impl WorldMap {
         self.seek_foes(col, closed);
         self.seek_duelists();
         // 玩遊戲的孩子彼此追逐。
+        // 旅店用餐（Exult `Eat_at_inn_schedule`）：坐在桌邊的人，2 格內的食物（377）每隔 5–17 秒有 1/5 機會被吃掉一份。
+        for (i, n) in self.npcs.iter().enumerate() {
+            let Some(seat) = n.draw.filter(|_| n.action == Some(26) && !n.unused) else {
+                self.meals.remove(&i);
+                continue;
+            };
+            let wait = self.meals.entry(i).or_insert_with(|| 25 + rand(60) as u8);
+            *wait = wait.saturating_sub(1);
+            if *wait == 0 {
+                *wait = 25 + rand(60) as u8;
+                if rand(5) == 0 && eat_food(&mut self.objects, (seat.0, seat.1)) {
+                    self.reshaped = true;
+                }
+            }
+        }
+        // 旅店的客人（坐著的看座位）與所有站著的人（服務生要用）。
+        let diners: Vec<(usize, (u16, u16), u8)> =
+            self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(26)).map(|(i, n)| (i, n.draw.map_or(n.cur, |d| (d.0, d.1)), n.tz)).collect();
+        let people: Vec<(u16, u16)> =
+            if self.npcs.iter().any(|n| n.action == Some(23)) { self.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| n.draw.map_or(n.cur, |d| (d.0, d.1))).collect() } else { Vec::new() };
         let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
         for (i, n) in self.npcs.iter_mut().enumerate() {
             if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() || n.immobile() || on_errand == Some(i) {
@@ -1589,7 +1615,7 @@ impl WorldMap {
             if matches!(n.action, Some(27 | 29)) && n.opponent.is_some() {
                 continue;
             }
-            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 26 | 27 | 28 | 29 | 31)) else {
+            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
                 n.roam = None;
                 continue;
             };
@@ -1847,12 +1873,16 @@ impl WorldMap {
                     }
                 }
             }
-            // 旅店用餐（Exult `Eat_at_inn_schedule`）：坐在桌邊，附近 2 格內的食物（377）每隔一陣子有 1/5 機會被吃掉。
-            if kind == 26 {
-                roam.pause = 25 + rand(60) as u8;
-                if rand(5) == 0 && eat_food(&mut self.objects, n.cur) {
-                    self.reshaped = true;
-                }
+            // 服務生（Exult `Waiter_schedule`）：點餐、擺盤、備料、上菜、收盤子；附近沒有桌子就站著等。
+            if kind == 23 {
+                let before = *roam;
+                let mut waiter = self.waiters.remove(&i).unwrap_or_default();
+                let mut scene = waiter::Scene { objects: &mut self.objects, col, closed, diners: &diners, people: &people, dims: &self.table_dims, rand, reshaped: false };
+                let tick = waiter::step(n, &mut waiter, &mut scene);
+                self.reshaped |= scene.reshaped;
+                self.waiters.insert(i, waiter);
+                let (pause, swinging) = tick.map_or((8 + rand(8) as u8, false), |t| (t.pause, t.swinging));
+                n.roam = Some(Roam { pause, swinging, ..before });
                 continue;
             }
             // 傳教（Exult `Preach_schedule`）：走到講台旁面向講台，不時揮舞雙手；附近沒有講台就像閒逛。
@@ -2093,7 +2123,7 @@ impl WorldMap {
         const DIRS: [u8; 4] = [0, 48, 16, 32];
         let Some(kind) = n.action else { return };
         // 耕作、採礦、吃草的只在停下來做事時播動作。
-        let idle = matches!(kind, 6 | 8 | 13 | 17 | 18 | 21 | 28) && n.roam.is_some_and(|r| !r.swinging);
+        let idle = matches!(kind, 6 | 8 | 13 | 17 | 18 | 21 | 23 | 28) && n.roam.is_some_and(|r| !r.swinging);
         let f = if matches!(kind, 13 | 18 | 21) && n.roam.is_some_and(|r| r.bowing) {
             n.facing + 11
         } else if idle {

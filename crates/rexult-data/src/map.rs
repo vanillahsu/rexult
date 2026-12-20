@@ -232,6 +232,11 @@ pub struct WorldMap {
     pub podium_shapes: Vec<u16>,
     /// 正在決鬥的人 → 這一回合已經出了幾招（Exult `Duel_schedule::attacks`，滿 8 招分開）。
     pub duel_swings: std::collections::HashMap<usize, u8>,
+    /// 服務生的工作進度與桌子的佔地（Exult `Waiter_schedule`）。
+    pub waiters: std::collections::HashMap<usize, crate::waiter::Waiter>,
+    /// 旅店用餐的人 → 離下次吃東西還有幾個 tick。
+    pub meals: std::collections::HashMap<usize, u8>,
+    pub table_dims: crate::waiter::Dims,
     /// 床單影格範圍（Exult `spread0`、`spread1`：黑門 3–16、蛇島 7–20）；奇數是鋪好的，偶數是睡亂的。
     pub bed_spread: (u8, u8),
     /// NPC 工作改變了擋路的東西（礦石敲開），碰撞資料要重算。
@@ -366,6 +371,9 @@ impl WorldMap {
             bed_shapes: Vec::new(),
             podium_shapes: Vec::new(),
             duel_swings: Default::default(),
+            waiters: Default::default(),
+            meals: Default::default(),
+            table_dims: Default::default(),
             bed_spread: (3, 16),
             reshaped: false,
             barkers: Vec::new(),
