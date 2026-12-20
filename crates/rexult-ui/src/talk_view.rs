@@ -1018,6 +1018,7 @@ impl TalkView {
                 | Event::RemoveArea { .. }
                 | Event::Polymorph { .. }
                 | Event::Opponent { .. }
+                | Event::BeginCasting { .. }
                 | Event::SetToAttack { .. }
                 | Event::Bolt { .. }
                 | Event::AttackAvatar

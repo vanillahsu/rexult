@@ -146,6 +146,8 @@ pub struct Npc {
     pub cast: u8,
     /// 施法顯示的計時：script 結束後再留幾個 tick。
     pub cast_age: u8,
+    /// 施法影格的外形（預設 859；usecode 可以指定別的）。
+    pub cast_shape: u16,
     /// 睡著的那張床的被單（tile x、y、z、shape）；起床時要把床鋪好（Exult `Sleep_schedule::ending`）。
     pub bed: Option<(u16, u16, u8, u16)>,
     /// 玩家（或劇情）選的攻擊方式（[`crate::combat::mode`]）。
@@ -897,6 +899,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             in_hand: None,
             cast: 0,
             cast_age: 0,
+            cast_shape: CASTING_SHAPE,
             bed: None,
         });
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
@@ -2448,7 +2451,7 @@ impl WorldMap {
                 _ => None,
             };
             n.in_hand = if n.cast == 2 {
-                Some(CASTING_SHAPE)
+                Some(n.cast_shape)
             } else if n.num == 0 {
                 avatar_hand
             } else if tool.is_some() {
@@ -2667,6 +2670,7 @@ impl WorldMap {
             in_hand: None,
             cast: 0,
             cast_age: 0,
+            cast_shape: CASTING_SHAPE,
             bed: None,
         });
         num

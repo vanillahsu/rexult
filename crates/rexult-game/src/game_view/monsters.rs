@@ -275,6 +275,9 @@ impl GameView {
             return true;
         }
         if can.summon && sight && self.rand(600) < int {
+            if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(i)) {
+                (n.cast, n.cast_age, n.cast_shape) = (1, 0, rexult_data::state::CASTING_SHAPE);
+            }
             self.calls.push(Call { function: SUMMON_SPELL, at: (src.0 as u16, src.1 as u16, z), shape, frame, event: 1, npc: Some(i) });
             return true;
         }

@@ -3979,7 +3979,7 @@ impl GameView {
         // 施法的樣子：第一步動作開始就在手上疊出施法影格，script 跑完再留一下（Exult `begin_casting`）。
         if let Ok(l) = &mut self.data {
             if let Some(a) = l.map.npcs.first_mut() {
-                (a.cast, a.cast_age) = (1, 0);
+                (a.cast, a.cast_age, a.cast_shape) = (1, 0, rexult_data::state::CASTING_SHAPE);
             }
         }
         self.run_function(0x640 + spell as u16, (x, y, z), (0, 0), 1, Caller::Npc(0), cx);

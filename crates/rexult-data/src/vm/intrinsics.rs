@@ -610,6 +610,13 @@ impl Vm {
                 }
                 Value::Undef
             }
+            "begin_casting_mode" => {
+                if let Some(n) = self.npc_of(&p(0)) {
+                    let shape = if parms.len() > 1 { p(1).int().clamp(0, 0x3ff) as u16 } else { 859 };
+                    self.events.push(Event::BeginCasting { npc: n, shape });
+                }
+                Value::Undef
+            }
             "set_opponent" => {
                 if let (Some(n), Some(t)) = (self.npc_of(&p(0)), self.npc_of(&p(1))) {
                     self.events.push(Event::Opponent { npc: n, target: t });

@@ -819,6 +819,12 @@ impl GameView {
                     }
                     continue;
                 }
+                Event::BeginCasting { npc, shape } => {
+                    if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(npc)) {
+                        (n.cast, n.cast_age, n.cast_shape) = (1, 0, shape);
+                    }
+                    continue;
+                }
                 Event::Opponent { npc, target } => {
                     if let Some(n) = self.data.as_mut().ok().and_then(|l| l.map.npcs.get_mut(npc)) {
                         n.opponent = Some(target);

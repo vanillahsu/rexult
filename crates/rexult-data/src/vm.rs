@@ -250,6 +250,11 @@ pub enum Event {
         npc: usize,
         shape: u16,
     },
+    /// 開始施法（`begin_casting_mode`）：之後第一個動作 script 起，手上疊出施法影格（外形 `shape`，預設 859）。
+    BeginCasting {
+        npc: usize,
+        shape: u16,
+    },
     /// 指定對手（`set_opponent`）。
     Opponent {
         npc: usize,

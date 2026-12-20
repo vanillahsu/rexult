@@ -827,3 +827,23 @@ fn only_flags_switched_on_are_reported_for_the_notebook() {
     vm.load_flags(&[1, 1, 1]);
     assert_eq!(vm.flags_set, vec![27]);
 }
+
+/// `begin_casting_mode`：預設用施法影格 859，帶第二個引數就用指定的外形；找不到的人不產生事件。
+#[test]
+fn begin_casting_mode_reports_the_caster_and_the_frames_to_show() {
+    let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+    let mut vm = Vm::new(GameKind::SerpentIsle, &uc);
+    vm.npcs.push(NpcInfo::default());
+    vm.npcs.push(NpcInfo::default());
+    let id = (0..0x400).find(|&i| GameKind::SerpentIsle.intrinsic_name(i) == Some("begin_casting_mode")).expect("intrinsic");
+    // 呼叫慣例：引數從最後一個開始推進堆疊（`parms[0]` 是最後推進的）。
+    vm.stack.push(Value::Int(-1));
+    vm.call_intrinsic(id, 1);
+    vm.stack.push(Value::Int(700));
+    vm.stack.push(Value::Int(-1));
+    vm.call_intrinsic(id, 2);
+    vm.stack.push(Value::Int(-99));
+    vm.call_intrinsic(id, 1);
+    let casts: Vec<(usize, u16)> = vm.events.iter().filter_map(|e| if let Event::BeginCasting { npc, shape } = e { Some((*npc, *shape)) } else { None }).collect();
+    assert_eq!(casts, vec![(1, 859), (1, 700)]);
+}
