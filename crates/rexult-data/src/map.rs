@@ -228,6 +228,8 @@ pub struct WorldMap {
     pub anim_tick: u32,
     /// 睡覺日程要找的床 shape（Exult `Sleep_schedule`；由 `add_initial_state` 依遊戲設定）。
     pub bed_shapes: Vec<u16>,
+    /// 傳教用的講台（Exult `Preach_schedule`：黑門 697，蛇島另有橫放的 776）。
+    pub podium_shapes: Vec<u16>,
     /// 床單影格範圍（Exult `spread0`、`spread1`：黑門 3–16、蛇島 7–20）；奇數是鋪好的，偶數是睡亂的。
     pub bed_spread: (u8, u8),
     /// NPC 工作改變了擋路的東西（礦石敲開），碰撞資料要重算。
@@ -360,6 +362,7 @@ impl WorldMap {
             polymorphed: Default::default(),
             anim_tick: 0,
             bed_shapes: Vec::new(),
+            podium_shapes: Vec::new(),
             bed_spread: (3, 16),
             reshaped: false,
             barkers: Vec::new(),

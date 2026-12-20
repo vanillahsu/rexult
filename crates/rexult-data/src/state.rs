@@ -252,7 +252,6 @@ pub fn pose_for(kind: u8) -> Option<u8> {
     match kind {
         14 => Some(13),                    // 睡覺
         5 | 16 | 26 | 30 | 19 => Some(10), // 吃飯、坐著、旅店用餐、辦公、縫紉
-        28 => Some(15),                    // 傳教
         _ => None,
     }
 }
@@ -291,6 +290,31 @@ fn workable(kind: u8, o: &FixedObject) -> bool {
 
 pub(crate) fn chunk_index(x: u16, y: u16) -> usize {
     (y as usize / 16) * 192 + x as usize / 16
+}
+
+/// Exult `Preach_schedule`：17 格內最近的講台，以及該站的位置（直放的 697 站東西側，橫放的 776 站南北側，
+/// 看影格 % 6 的奇偶）。回傳 `(站位, 講台位置)`。
+pub(crate) fn podium_stand(objects: &[Vec<FixedObject>], shapes: &[u16], from: (u16, u16)) -> Option<((u16, u16), (u16, u16))> {
+    const REACH: i32 = 17;
+    let cheb = |a: (u16, u16)| crate::map::dist(a, from);
+    let o = crate::map::chunks_near(from.0.into(), from.1.into(), REACH)
+        .filter_map(|i| objects.get(i))
+        .flatten()
+        .filter(|o| shapes.contains(&o.shape) && cheb((o.tx, o.ty)) <= REACH)
+        .min_by_key(|o| (cheb((o.tx, o.ty)), o.tx, o.ty))?;
+    let odd = o.frame % 6 % 2 == 1;
+    let (dx, dy): (i32, i32) = if o.shape == 776 { (0, if odd { 1 } else { -1 }) } else { (if odd { 1 } else { -1 }, 0) };
+    Some(((crate::map::wrap(i32::from(o.tx) + dx), crate::map::wrap(i32::from(o.ty) + dy)), (o.tx, o.ty)))
+}
+
+/// Exult `Eat_at_inn_schedule`：吃掉 2 格內最近的食物（shape 377）。回傳有沒有吃到。
+pub(crate) fn eat_food(objects: &mut [Vec<FixedObject>], from: (u16, u16)) -> bool {
+    const FOOD: u16 = 377;
+    let Some(at) = nearby(objects, from, |o| o.shape == FOOD).into_iter().find(|&p| crate::map::dist(p, from) <= 2) else { return false };
+    let Some(list) = objects.get_mut(chunk_index(at.0, at.1)) else { return false };
+    let Some(i) = list.iter().position(|o| (o.tx, o.ty) == at && o.shape == FOOD) else { return false };
+    list.remove(i);
+    true
 }
 
 /// Exult `find_closest` 的預設範圍。
@@ -452,11 +476,12 @@ pub fn anim_for(kind: u8, npc: u8) -> Option<(&'static [u8], bool)> {
             1 => (&[14, 15], false),      // 甩手
             _ => (SWING, false),          // 出拳
         }),
-        6 | 8 | 13 => Some((SWING, false)),      // 耕作、採礦、打鐵
-        21 | 18 => Some((&[0, 0, 5, 0], false)), // 實驗室、烘焙：不時伸手
-        25 => Some((&[14, 15], false)),          // 兒童遊戲
-        17 => Some((&[14, 14, 15, 15], false)),  // 吃草：低頭
-        7 => Some((&[0, 0, 0, 5], false)),       // 顧店：偶爾伸手
+        6 | 8 | 13 => Some((SWING, false)),             // 耕作、採礦、打鐵
+        21 | 18 => Some((&[0, 0, 5, 0], false)),        // 實驗室、烘焙：不時伸手
+        28 => Some((&[8, 9, 0, 8, 8, 9, 0, 9], false)), // 傳教：雙手揮舞（Exult 的 exhort）
+        25 => Some((&[14, 15], false)),                 // 兒童遊戲
+        17 => Some((&[14, 14, 15, 15], false)),         // 吃草：低頭
+        7 => Some((&[0, 0, 0, 5], false)),              // 顧店：偶爾伸手
         _ => None,
     }
 }
@@ -1043,6 +1068,7 @@ impl WorldMap {
             crate::game::GameKind::BlackGate => vec![696, 1011, 363, 312],
             crate::game::GameKind::SerpentIsle => vec![696, 1011],
         };
+        self.podium_shapes = if game.kind == crate::game::GameKind::BlackGate { vec![697] } else { vec![697, 776] };
         self.bed_spread = if game.kind == crate::game::GameKind::BlackGate { (3, 16) } else { (7, 20) };
 
         self.forge_tops = [739, 991].map(|shape| {
@@ -1558,7 +1584,7 @@ impl WorldMap {
             if n.action == Some(29) && n.opponent.is_some() {
                 continue;
             }
-            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
+            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 26 | 27 | 28 | 29 | 31)) else {
                 n.roam = None;
                 continue;
             };
@@ -1816,6 +1842,36 @@ impl WorldMap {
                     }
                 }
             }
+            // 旅店用餐（Exult `Eat_at_inn_schedule`）：坐在桌邊，附近 2 格內的食物（377）每隔一陣子有 1/5 機會被吃掉。
+            if kind == 26 {
+                roam.pause = 25 + rand(60) as u8;
+                if rand(5) == 0 && eat_food(&mut self.objects, n.cur) {
+                    self.reshaped = true;
+                }
+                continue;
+            }
+            // 傳教（Exult `Preach_schedule`）：走到講台旁面向講台，不時揮舞雙手；附近沒有講台就像閒逛。
+            if kind == 28 {
+                if let Some((stand, podium)) = podium_stand(&self.objects, &self.podium_shapes, n.cur) {
+                    if n.cur != stand {
+                        let path = col.find_path(n.cur, stand, n.tz as i32, 2_000).filter(|p| p.iter().all(|t| !closed.contains(t)) && walkable(col, n.tz, p));
+                        match path {
+                            Some(mut p) => {
+                                n.path_goal = Some(stand);
+                                p.reverse();
+                                n.path = p;
+                            }
+                            None => roam.pause = 25 + rand(25) as u8,
+                        }
+                        continue;
+                    }
+                    n.facing = facing_toward(n.cur, podium);
+                    // 一半機會只是站著；其餘有 2/3 揮舞雙手一陣子。
+                    roam.swinging = rand(2) == 0 && rand(3) != 0;
+                    roam.pause = if roam.swinging { 4 + rand(4) as u8 } else { 8 + rand(10) as u8 };
+                    continue;
+                }
+            }
             if kind == 29 && !roam.patrol.lost {
                 let mut progress = roam.patrol;
                 let (pause, paced) = patrol::step(n, &mut progress, col, &self.path_marks, rand);
@@ -1974,7 +2030,7 @@ impl WorldMap {
         const DIRS: [u8; 4] = [0, 48, 16, 32];
         let Some(kind) = n.action else { return };
         // 耕作、採礦、吃草的只在停下來做事時播動作。
-        let idle = matches!(kind, 6 | 8 | 13 | 17 | 18 | 21) && n.roam.is_some_and(|r| !r.swinging);
+        let idle = matches!(kind, 6 | 8 | 13 | 17 | 18 | 21 | 28) && n.roam.is_some_and(|r| !r.swinging);
         let f = if matches!(kind, 13 | 18 | 21) && n.roam.is_some_and(|r| r.bowing) {
             n.facing + 11
         } else if idle {
@@ -2796,5 +2852,44 @@ mod bed_tests {
         assert_eq!(sheet(&m), 5, "起床：鋪回去");
         m.make_bed(who, (100, 100, 0, 696));
         assert_eq!(sheet(&m), 5, "鋪好的不會再動");
+    }
+}
+
+#[cfg(test)]
+mod hall_tests {
+    use super::*;
+
+    fn put(objects: &mut [Vec<FixedObject>], shape: u16, frame: u8, at: (u16, u16)) {
+        objects[chunk_index(at.0, at.1)].push(FixedObject { kind: ObjKind::Fixed, tx: at.0, ty: at.1, tz: 0, shape, frame, quality: 0, temporary: false });
+    }
+
+    /// 直放的講台（697）站東西側、橫放的（776）站南北側，影格 % 6 偶數取小邊；17 格外的不算。
+    #[test]
+    fn the_preacher_stands_beside_the_nearest_podium() {
+        let mut objects = vec![Vec::new(); 192 * 192];
+        put(&mut objects, 697, 1, (100, 100));
+        put(&mut objects, 776, 2, (105, 100));
+        put(&mut objects, 697, 0, (140, 100));
+        assert_eq!(podium_stand(&objects, &[697], (101, 100)), Some(((101, 100), (100, 100))));
+        assert_eq!(podium_stand(&objects, &[697, 776], (106, 100)), Some(((105, 99), (105, 100))));
+        assert_eq!(podium_stand(&objects, &[697], (115, 100)), Some(((101, 100), (100, 100))), "17 格內");
+        assert_eq!(podium_stand(&objects, &[697], (118, 100)), None);
+        assert_eq!(podium_stand(&objects, &[], (100, 100)), None);
+    }
+
+    /// 旅店用餐的人只吃 2 格內的食物（377），一次一份，最近的先吃。
+    #[test]
+    fn a_diner_eats_the_nearest_food_within_two_tiles() {
+        let mut objects = vec![Vec::new(); 192 * 192];
+        put(&mut objects, 377, 0, (52, 50));
+        put(&mut objects, 377, 0, (51, 50));
+        put(&mut objects, 377, 0, (55, 50));
+        put(&mut objects, 400, 0, (50, 51));
+        assert!(eat_food(&mut objects, (50, 50)));
+        assert!(eat_food(&mut objects, (50, 50)));
+        assert!(!eat_food(&mut objects, (50, 50)), "剩下的在 5 格外");
+        let left: Vec<_> = objects.iter().flatten().map(|o| (o.shape, o.tx)).collect();
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&(377, 55)) && left.contains(&(400, 50)));
     }
 }
