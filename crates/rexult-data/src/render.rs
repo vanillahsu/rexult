@@ -30,30 +30,6 @@ pub struct MapRenderer {
     edges: [u8; 6],
     /// 這一格改用的整套調色盤（受傷閃紅）。
     pub instead: std::cell::RefCell<Option<Palette>>,
-    /// 要不要順便產生每像素高度圖（光影原型用；預設不產生）。
-    pub want_height: std::cell::Cell<bool>,
-    /// 上一次 [`Self::render_with`] 的高度圖：每像素「離地多少像素」，與畫面同大。
-    pub height: std::cell::RefCell<Vec<u8>>,
-    /// 只畫哪一部分（3D 模式：地面用貼圖，立起來的東西另外當立牌）。
-    pub part: std::cell::Cell<Part>,
-}
-
-/// [`MapRenderer::part`]。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Part {
-    /// 全部。
-    #[default]
-    All,
-    /// 只畫地形與貼地的東西（地毯、地板、血跡…），立起來的物件不畫。
-    Ground,
-    /// 只畫立起來的物件（沒有地形與貼地的東西），3D 重投影用。
-    Upright,
-}
-
-/// 物件畫上去時順便寫高度圖：`table` 是這個影格每個像素的離地高度（見 [`MapRenderer::height_table`]）。
-struct Depth<'a> {
-    buf: &'a mut [u8],
-    table: Vec<u8>,
 }
 
 /// 輪轉的調色盤區段（Exult `rotatecolours`）：水、岩漿、火光、魔法。
@@ -245,9 +221,6 @@ impl MapRenderer {
             slide: Default::default(),
             outlined: Default::default(),
             instead: Default::default(),
-            want_height: Default::default(),
-            part: Default::default(),
-            height: Default::default(),
         }
     }
 
@@ -388,11 +361,11 @@ impl MapRenderer {
     }
 
     /// `under` 是目前畫面的調色盤索引（[`TRANSPARENT`] = 還沒畫過）。
-    fn blit(&self, under: &mut [u16], size: (u32, u32), shape: u16, f: &Frame, at: (i32, i32), depth: Option<Depth>) {
-        self.paint(under, size, f, at, |p| self.xform_of(shape, p), depth);
+    fn blit(&self, under: &mut [u16], size: (u32, u32), shape: u16, f: &Frame, x0: i32, y0: i32) {
+        self.paint(under, size, f, (x0, y0), |p| self.xform_of(shape, p));
     }
 
-    fn paint<'a>(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), blend: impl Fn(u16) -> Option<&'a [u8; 256]>, mut depth: Option<Depth>) {
+    fn paint<'a>(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), blend: impl Fn(u16) -> Option<&'a [u8; 256]>) {
         for (i, &p) in f.pixels.iter().enumerate() {
             if p == TRANSPARENT {
                 continue;
@@ -405,12 +378,7 @@ impl MapRenderer {
             match blend(p) {
                 Some(t) if under[at] != TRANSPARENT => under[at] = t[under[at] as usize] as u16,
                 Some(_) => {}
-                None => {
-                    under[at] = p;
-                    if let Some(d) = depth.as_mut() {
-                        d.buf[at] = d.table.get(i).copied().unwrap_or(0);
-                    }
-                }
+                None => under[at] = p,
             }
         }
     }
@@ -424,11 +392,10 @@ impl MapRenderer {
     pub fn render_with(&self, map: &WorldMap, view: View, effects: &[crate::effects::Sprite]) -> Canvas {
         let (w, h) = ((view.w * 8).max(1) as u32, (view.h * 8).max(1) as u32);
         let mut under = vec![TRANSPARENT; (w * h) as usize];
-        let mut height = self.want_height.get().then(|| vec![0u8; (w * h) as usize]);
         let (ox, oy) = (view.tx * 8, view.ty * 8);
 
         // 1. 地形。
-        let terrain_on = view.layers & crate::map::TERRAIN_LAYER != 0 && self.part.get() != Part::Upright;
+        let terrain_on = view.layers & crate::map::TERRAIN_LAYER != 0;
         for ty in view.ty..view.ty + view.h {
             if !terrain_on {
                 break;
@@ -437,7 +404,7 @@ impl MapRenderer {
                 let (x, y) = (usize::from(wrap(tx)), usize::from(wrap(ty)));
                 if let Some(f) = self.terrain_flat(map, x, y) {
                     let shape = map.tile(x, y).map_or(0, |t| t.shape);
-                    self.blit(&mut under, (w, h), shape, f, (tx * 8 - ox, ty * 8 - oy), None);
+                    self.blit(&mut under, (w, h), shape, f, tx * 8 - ox, ty * 8 - oy);
                 }
             }
         }
@@ -456,8 +423,7 @@ impl MapRenderer {
                         continue;
                     }
                     if let Some(p) = self.place(o, shift) {
-                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 && !(self.part.get() == Part::Ground && p.zs > 0) && !(self.part.get() == Part::Upright && p.zs <= 0)
-                        {
+                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 {
                             objs.push(p);
                         }
                     }
@@ -542,11 +508,9 @@ impl MapRenderer {
                                 .enumerate()
                                 .map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) || edge.is_some_and(|c| p == u16::from(c)) { p } else { TRANSPARENT })
                                 .collect();
-                            let depth = height.as_deref_mut().map(|buf| Depth { buf, table: self.height_table(&objs[i], f) });
-                            self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at, depth);
+                            self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at.0, at.1);
                         } else {
-                            let depth = height.as_deref_mut().map(|buf| Depth { buf, table: self.height_table(&objs[i], f) });
-                            self.blit(&mut under, (w, h), o.shape, f, at, depth);
+                            self.blit(&mut under, (w, h), o.shape, f, at.0, at.1);
                         }
                     }
                 }
@@ -562,9 +526,9 @@ impl MapRenderer {
             // 特效的半透明像素一律混色（Exult 同樣如此）。
             let at = (px - f.xleft - ox, py - f.yabove - oy);
             if s.shape {
-                self.blit(&mut under, (w, h), s.num, f, at, None);
+                self.blit(&mut under, (w, h), s.num, f, at.0, at.1);
             } else {
-                self.paint(&mut under, (w, h), f, at, |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe), None);
+                self.paint(&mut under, (w, h), f, at, |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
             }
         }
         let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
@@ -578,61 +542,7 @@ impl MapRenderer {
             }
         }
         self.live.set(moving);
-        if let Some(hb) = height {
-            *self.height.borrow_mut() = hb;
-        }
         canvas
-    }
-
-    /// 物件每個像素的離地高度（世界像素，含物件本身的 lift）。
-    ///
-    /// 斜 45° 的原圖裡，點 `(x, y, z)` 畫在 `(x - z, y - z)`：所以相對腳底（錨點）的圖內位置 `(dx, dy)`
-    /// 在頂面上時高度是整個物件的高，在南面上是 `-dy`，在東面上是 `-dx`。物件的圖若落不進任何長方體
-    /// （人、樹…），當成一張立著的卡片：高度 `-dy`。
-    fn height_table(&self, p: &Placed, f: &Frame) -> Vec<u8> {
-        let base = 4 * p.obj.tz as i32;
-        let (bw, bd, bh) = (((p.xright - p.xleft + 1) * 8 - 1) as f32, ((p.ynear - p.yfar + 1) * 8 - 1) as f32, (4 * p.zs) as f32);
-        let within = |v: f32, lo: f32, hi: f32| v >= lo - 1.0 && v <= hi + 1.0;
-        let faces = |dx: f32, dy: f32| {
-            let mut m = 0u8;
-            if within(dx + bh, -bw, 0.0) && within(dy + bh, -bd, 0.0) {
-                m |= 1; // 頂面
-            }
-            if within(-dy, 0.0, bh) && within(dx - dy, -bw, 0.0) {
-                m |= 2; // 南面
-            }
-            if within(-dx, 0.0, bh) && within(dy - dx, -bd, 0.0) {
-                m |= 4; // 東面
-            }
-            m
-        };
-        let at = |i: usize| ((i as u32 % f.width) as f32 - f.xleft as f32, (i as u32 / f.width) as f32 - f.yabove as f32);
-        let cells: Vec<(u8, bool)> = f.pixels.iter().enumerate().map(|(i, &c)| (faces(at(i).0, at(i).1), c != TRANSPARENT)).collect();
-        let opaque = cells.iter().filter(|c| c.1).count();
-        // 最少的面蓋住 97% 以上的像素，而且圖把這些面的投影區填滿 55% 以上（薄片不會被當成整個盒子）。
-        let fits = |mask: u8| {
-            let covered = cells.iter().filter(|c| c.1 && c.0 & mask != 0).count();
-            let area = cells.iter().filter(|c| c.0 & mask != 0).count();
-            covered * 100 >= opaque * 97 && covered * 100 >= area * 55
-        };
-        let mask = if p.obj.kind == ObjKind::Npc || opaque == 0 { None } else { [1u8, 2, 4, 3, 5, 6].into_iter().find(|&m| fits(m)).or(Some(7)) };
-        (0..f.pixels.len())
-            .map(|i| {
-                let (dx, dy) = at(i);
-                let m = cells[i].0 & mask.unwrap_or(0);
-                let z = if m & 1 != 0 {
-                    bh
-                } else if m & 2 != 0 {
-                    -dy
-                } else if m & 4 != 0 {
-                    -dx
-                } else {
-                    // 立著的卡片：離腳底越遠越高，但不會高過物件本身（超出的部分當成頂面）。
-                    (-dy).min(bh)
-                };
-                (base as f32 + z.max(0.0)).clamp(0.0, 255.0) as u8
-            })
-            .collect()
     }
 
     /// 上次畫出的畫面需不需要跟著時間重畫。

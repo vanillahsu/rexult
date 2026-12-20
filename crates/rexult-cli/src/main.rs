@@ -26,7 +26,7 @@ rexult — Ultima VII（DOS）資料工具
                  把 FLEX 內第 <索引> 個 shape 的影格輸出成 PNG（檔名如 SHAPES.VGA、FACES.VGA）
   rexult text    <遊戲目錄> '<文字>' -o <圖.png> [--font N] [--cjk-font <字型檔>] [--scale N]
                  以原版點陣字型 + 漢字 TrueType 混排並輸出 PNG（--font 為 FONTS.VGA 內的字型編號，預設 0）
-  rexult map     <遊戲目錄> -o <圖.png> [--at x,y,寬,高] [--lift N] [--scale N] [--overview] [--time 0~7] [--no-state|--no-npc|--only-npc|--no-terrain] [--light] [--3d] [--pitch 度數]
+  rexult map     <遊戲目錄> -o <圖.png> [--at x,y,寬,高] [--lift N] [--scale N] [--overview] [--time 0~7] [--no-state|--no-npc|--only-npc|--no-terrain]
                  渲染世界地圖（tile 座標；--overview 輸出 3072×3072 全圖縮圖，--lift 隱藏屋頂）
   rexult talk    <遊戲目錄> <NPC編號> [--pick '答1,答2,bye'] [--usecode <補丁目錄內的 usecode>] [--hour H]
                  以 usecode 虛擬機與 NPC 對話（互動：輸入選項編號；--pick 以答案文字或編號自動回答，用完後選 bye）
@@ -58,11 +58,6 @@ struct Args {
     hour: Option<i64>,
     time: Option<u8>,
     layers: u8,
-    /// 套深度圖光影（原型）。
-    light: bool,
-    /// 真透視 3D（原型）與仰角。
-    view3d: bool,
-    pitch: f32,
 }
 
 fn parse_args() -> R<Args> {
@@ -86,9 +81,6 @@ fn parse_args() -> R<Args> {
         hour: None,
         time: None,
         layers: rexult_data::map::ALL_LAYERS,
-        light: false,
-        view3d: false,
-        pitch: 55.0,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -101,9 +93,6 @@ fn parse_args() -> R<Args> {
             }
             "--merge" => a.merge = true,
             "--overview" => a.overview = true,
-            "--light" => a.light = true,
-            "--3d" => a.view3d = true,
-            "--pitch" => a.pitch = it.next().ok_or("--pitch 需要度數")?.parse()?,
             "--no-state" => a.no_state = true,
             "--pick" => a.pick = Some(it.next().ok_or("--pick 需要答案清單")?),
             "--usecode" => a.usecode = Some(it.next().ok_or("--usecode 需要檔案")?.into()),
@@ -400,33 +389,7 @@ fn run() -> R<()> {
                 r.overview(&map)
             } else {
                 let [tx, ty, w, h] = a.view;
-                if a.view3d {
-                    // 3D：--at 的中心當鏡頭目標，輸出大小是 --at 範圍 × 8 × 3。
-                    let cam = rexult_data::view3d::Camera {
-                        target: (tx as f32 * 8.0 + w as f32 * 4.0, ty as f32 * 8.0 + h as f32 * 4.0),
-                        pitch: a.pitch.to_radians(),
-                        dist: 260.0,
-                        scale: 3.0,
-                        size: ((w * 24) as u32, (h * 24) as u32),
-                    };
-                    let view = View { tx, ty, w, h, lift_cutoff: a.lift, layers: a.layers };
-                    let c = rexult_data::view3d::render_world(&r, &map, view, &cam, rexult_data::view3d::Sun { len: 0.8, strength: 0.5 });
-                    eprintln!("渲染 {:.2}s", t1.elapsed().as_secs_f32());
-                    write_png(&out, &c.rgba, c.width, c.height, 1)?;
-                    eprintln!("{}×{} → {}", c.width, c.height, out.display());
-                    return Ok(());
-                }
-                r.want_height.set(a.light);
-                let mut c = r.render(&map, View { tx, ty, w, h, lift_cutoff: a.lift, layers: a.layers });
-                if a.light && std::env::var_os("LIGHT_DEBUG").is_some() {
-                    for (px, &hh) in c.rgba.chunks_mut(4).zip(r.height.borrow().iter()) {
-                        let v = (u32::from(hh) * 6).min(255) as u8;
-                        px.copy_from_slice(&[v, v, v, 255]);
-                    }
-                } else if a.light {
-                    rexult_data::lighting::shade(&mut c, &r.height.borrow(), Default::default());
-                }
-                c
+                r.render(&map, View { tx, ty, w, h, lift_cutoff: a.lift, layers: a.layers })
             };
             eprintln!("渲染 {:.2}s", t1.elapsed().as_secs_f32());
             write_png(&out, &c.rgba, c.width, c.height, a.scale)?;
