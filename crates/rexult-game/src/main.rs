@@ -69,7 +69,8 @@ fn main() {
         let (patch, names) = load_translation(game, custom.clone().filter(|_| Some(game.kind) == start));
         let signs = load_sign_captions(&find_file(&format!("translations/{}.signs.zh-TW.json", game.kind.code())));
         let voices = load_voice_captions(&find_file(&format!("translations/{}.voices.zh-TW.json", game.kind.code())));
-        shell::Texts { patch, names, signs, voices }
+        let autonotes = std::fs::read_to_string(find_file(&format!("translations/{}.autonotes.txt", game.kind.code()))).map(|t| rexult_data::notebook::parse_autonotes(&t)).unwrap_or_default();
+        shell::Texts { patch, names, signs, voices, autonotes }
     });
     rexult_ui::scale::set_mode(rexult_ui::scale::Mode::Sharp);
     gpui_kit::application().run(move |cx| {

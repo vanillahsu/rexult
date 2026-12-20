@@ -61,6 +61,8 @@ pub struct SaveData {
     pub world: Option<WorldState>,
     /// 聖者法術書的書籤（法術編號 0–71）；舊存檔沒有。
     pub spell_bookmark: Option<u8>,
+    /// 筆記本；舊存檔沒有。
+    pub notebook: Option<Vec<crate::notebook::Note>>,
 }
 
 /// 世界與劇情的其他狀態。
@@ -528,6 +530,7 @@ const TAG_TASKS: u16 = 0x0011;
 const TAG_ATTACK_MODES: u16 = 0x0012;
 const TAG_WORLD: u16 = 0x0013;
 const TAG_BOOKMARK: u16 = 0x0014;
+const TAG_NOTEBOOK: u16 = 0x0015;
 
 fn write_section(out: &mut Vec<u8>, tag: u16, f: impl FnOnce(&mut W)) {
     let mut body = W(Vec::new());
@@ -780,6 +783,21 @@ impl SaveData {
         }
         if let Some(world) = &self.world {
             write_section(&mut out, TAG_WORLD, |w| write_world(w, world));
+        }
+        if let Some(notes) = &self.notebook {
+            write_section(&mut out, TAG_NOTEBOOK, |w| {
+                w.u32(notes.len() as u32);
+                for n in notes {
+                    w.u32(n.day);
+                    w.u8(n.hour);
+                    w.u8(n.minute);
+                    w.u16(n.at.0);
+                    w.u16(n.at.1);
+                    w.u16(n.flag.unwrap_or(u16::MAX));
+                    w.u32(n.text.len() as u32);
+                    w.0.extend(n.text.as_bytes());
+                }
+            });
         }
         if let Some(mark) = self.spell_bookmark {
             write_section(&mut out, TAG_BOOKMARK, |w| w.u8(mark));
@@ -1127,6 +1145,17 @@ impl SaveData {
                     Some(())
                 })(),
                 TAG_WORLD => read_world(&mut r).map(|w| s.world = Some(w)),
+                TAG_NOTEBOOK => (|| {
+                    let mut v = Vec::new();
+                    for _ in 0..r.u32()? {
+                        let (day, hour, minute, at, flag) = (r.u32()?, r.u8()?, r.u8()?, (r.u16()?, r.u16()?), r.u16()?);
+                        let len = r.u32()? as usize;
+                        let text = String::from_utf8_lossy(r.take(len)?).into_owned();
+                        v.push(crate::notebook::Note { day, hour, minute, at, flag: Some(flag).filter(|&f| f != u16::MAX), text });
+                    }
+                    s.notebook = Some(v);
+                    Some(())
+                })(),
                 TAG_BOOKMARK => r.u8().map(|m| s.spell_bookmark = Some(m).filter(|&m| m < 72)),
                 // 不認識的區段依長度略過，保留向前相容。
                 _ => Some(()),
@@ -1390,6 +1419,17 @@ mod schedule_tests {
         // 沒有這一段的舊存檔照樣讀得回來。
         let old = SaveData { world: None, ..data };
         assert_eq!(SaveData::from_bytes(&old.to_bytes()).ok().map(|b| b.world), Some(None));
+    }
+
+    #[test]
+    fn notebook_round_trips() {
+        let notes = vec![
+            crate::notebook::Note { day: 3, hour: 13, minute: 5, at: (100, 200), flag: Some(27), text: "磨坊的線索".into() },
+            crate::notebook::Note { day: 4, hour: 0, minute: 0, at: (1, 2), flag: None, text: "line1\nline2".into() },
+        ];
+        let saved = SaveData { notebook: Some(notes.clone()), ..Default::default() };
+        assert_eq!(SaveData::from_bytes(&saved.to_bytes()).ok().and_then(|b| b.notebook), Some(notes));
+        assert_eq!(SaveData::from_bytes(&SaveData::default().to_bytes()).ok().and_then(|b| b.notebook), None);
     }
 
     #[test]

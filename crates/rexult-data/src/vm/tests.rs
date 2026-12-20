@@ -816,3 +816,14 @@ fn some_flags_are_worked_out_when_asked() {
     assert_eq!(vm.derived_flag(&food, FLAG_IN_DUNGEON), Some(false));
     assert_eq!(vm.derived_flag(&avatar, FLAG_OKAY_TO_TAKE), None);
 }
+
+/// 筆記本靠這份清單：只有「設起來」的旗標會記，熄掉或讀檔還原都不算。
+#[test]
+fn only_flags_switched_on_are_reported_for_the_notebook() {
+    let uc = one_function(0x500, b"", 0, 0, &[0x32]);
+    let mut vm = Vm::new(GameKind::BlackGate, &uc);
+    vm.set_flag(27, true);
+    vm.set_flag(30, false);
+    vm.load_flags(&[1, 1, 1]);
+    assert_eq!(vm.flags_set, vec![27]);
+}

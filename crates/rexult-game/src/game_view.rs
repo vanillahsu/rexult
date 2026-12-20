@@ -260,6 +260,7 @@ mod flights;
 mod front;
 mod guards;
 mod gumps;
+mod notes;
 use gumps::{actor_slot_pos, container_gump, pd_spot, CursorArt, GumpArt};
 mod hunger;
 mod hurt;
@@ -573,6 +574,13 @@ pub struct GameView {
     spell_page: usize,
     /// 法術書的書籤（法術編號 0–71），Exult `Spellbook_object::bookmark`。
     spell_bookmark: Option<u8>,
+    /// 筆記本與旗標對應的自動筆記文字。
+    notebook: rexult_data::notebook::Notebook,
+    autonotes: std::collections::HashMap<u16, String>,
+    show_notes: bool,
+    notes_page: usize,
+    /// 有還沒看過的新筆記（工具列提示）。
+    notes_new: bool,
     /// 按 Cmd-Q 後顯示「要離開嗎？」。
     confirm_quit: bool,
     /// 蛇島的紙娃娃對照表（黑門為 `None`）。
@@ -963,6 +971,11 @@ impl GameView {
             split: None,
             spell_page: 0,
             spell_bookmark: None,
+            notebook: Default::default(),
+            autonotes: Default::default(),
+            show_notes: false,
+            notes_page: 0,
+            notes_new: false,
             confirm_quit: false,
             paperdoll: (game.kind == rexult_data::game::GameKind::SerpentIsle).then(|| Arc::new(rexult_data::paperdoll::Paperdoll::serpent_isle())),
             npc_view: None,
@@ -2507,6 +2520,7 @@ impl GameView {
         self.npc_view = None;
         self.show_stats = false;
         self.show_spells = false;
+        self.show_notes = false;
         self.close_saves();
         self.open.clear();
         self.drag = None;
@@ -2521,7 +2535,15 @@ impl GameView {
 
     fn paused(&self) -> bool {
         let story = self.story_running();
-        let gump = self.cheats.showing() || self.saves_open() || self.show_inventory || self.npc_view.is_some() || self.show_stats || self.show_spells || self.split.is_some() || !self.open.is_empty();
+        let gump = self.cheats.showing()
+            || self.saves_open()
+            || self.show_inventory
+            || self.npc_view.is_some()
+            || self.show_stats
+            || self.show_spells
+            || self.show_notes
+            || self.split.is_some()
+            || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
     }
 
@@ -4359,6 +4381,7 @@ impl GameView {
     }
 
     fn apply_usecode(&mut self, cx: &mut Context<Self>) {
+        self.record_flags(cx);
         if let Some((t, rep)) = self.talk.update(cx, |t, _| t.take_music()) {
             self.music.play(t, rep);
         }
@@ -5317,6 +5340,7 @@ impl GameView {
             tasks: Some(self.saved_tasks()),
             weather: Some(self.weather),
             spell_bookmark: self.spell_bookmark,
+            notebook: Some(self.notebook.notes.clone()),
             attack_modes: Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, self.talk.read(cx).attack_mode(n.num))).filter(|m| m.1 != 0).collect()),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
@@ -5529,6 +5553,8 @@ impl GameView {
         }
         self.weather = sd.weather.unwrap_or((0, 0));
         self.spell_bookmark = sd.spell_bookmark;
+        self.notebook.notes = sd.notebook.clone().unwrap_or_default();
+        self.notes_new = false;
         self.spell_page = self.spell_bookmark.map_or(0, |b| usize::from(b / 8));
         let modes = sd.attack_modes.clone().unwrap_or_default();
         let count = match &self.data {

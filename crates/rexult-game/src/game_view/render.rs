@@ -115,6 +115,7 @@ impl Render for GameView {
                         t.show_stats = !t.show_stats;
                         cx.notify();
                     })))
+                    .child(Button::new("notes").label(if self.notes_new { "筆記（N）＊" } else { "筆記（N）" }).on_click(cx.listener(|t, _, _, cx| t.toggle_notes(cx))))
                     .child(Button::new("spells").label("法術（S）").on_click(cx.listener(|t, _, _, cx| {
                         t.toggle_spells(cx);
                     })))
@@ -333,6 +334,7 @@ impl Render for GameView {
                             "b" => t.toggle_spells(cx),
                             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => t.show_member(k.parse::<usize>().map_or(0, |n| n - 1), cx),
                             "o" => t.toggle_saves(cx),
+                            "n" => t.toggle_notes(cx),
                             "f2" => t.toggle_cheats(cx),
                             "h" if ev.keystroke.modifiers.control => t.toggle_cheats(cx),
                             "f5" => t.save_game(cx),
@@ -378,7 +380,7 @@ impl Render for GameView {
                             "右鍵：按住朝滑鼠方向走（越遠越快）；雙擊走到該處",
                             "方向鍵：移動　空白鍵：與附近的人對話",
                             "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
-                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位",
+                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位　N：筆記本",
                             "V：切換畫質（原始像素／銳利放大／平滑放大）　F2 或 Ctrl-H：作弊選單",
                             "1–8：聖者與隊友的物品　B：法術書　Z：狀態　W：懷錶　X：六分儀　Ctrl-S/R：快速存讀檔",
                         ];
@@ -404,6 +406,7 @@ impl Render for GameView {
                     .children((self.choosing && self.ending.is_none()).then(|| self.front_ui(window, cx)))
                     .children(self.saves_panel(cx))
                     .children(self.cheat_ui(cx))
+                    .children(self.notes_ui(cx))
                     .when(self.confirm_quit, |d| {
                         d.child(
                             div().id("quit-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(

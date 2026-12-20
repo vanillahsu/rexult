@@ -735,6 +735,11 @@ impl TalkView {
         self.vm.as_mut().ok().and_then(|vm| vm.music.take())
     }
 
+    /// 取走 usecode 這陣子設起來的全域旗標。
+    pub fn take_flags_set(&mut self) -> Vec<usize> {
+        self.vm.as_mut().ok().map(|vm| std::mem::take(&mut vm.flags_set)).unwrap_or_default()
+    }
+
     /// 劇情以外要念的語音（語音蛋）：接下來啟動的字幕函式也念同一段。
     pub fn cue_speech(&mut self, track: usize) {
         self.speech = Some(track);

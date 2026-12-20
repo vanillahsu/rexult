@@ -787,6 +787,8 @@ pub struct Vm {
     pub hp_shapes: std::collections::HashSet<u16>,
     /// usecode 要求播放的音樂 `(曲號, 是否重複)`；遊戲取走後清掉。
     pub music: Option<(i64, bool)>,
+    /// usecode 設起來的全域旗標（依發生順序）；遊戲取走後清掉，拿去記筆記。
+    pub flags_set: Vec<usize>,
     /// usecode 要求的天氣；遊戲取走後清掉。
     pub set_weather: Option<i64>,
     /// 最近一次要念的語音（`get_speech_track`），以及是否要接著叫字幕函式。
@@ -836,6 +838,7 @@ impl Vm {
             stack: Vec::new(),
             frames: Vec::new(),
             gflags: vec![0; 1024],
+            flags_set: Vec::new(),
             statics: Vec::new(),
             fn_statics: HashMap::new(),
             string: None,
@@ -1007,6 +1010,9 @@ impl Vm {
             self.gflags.resize(n + 1, 0);
         }
         self.gflags[n] = v as u8;
+        if v && self.flags_set.len() < 4096 {
+            self.flags_set.push(n);
+        }
     }
 
     /// 從 `npc.dat` 的角色載入名字、旗標與屬性。

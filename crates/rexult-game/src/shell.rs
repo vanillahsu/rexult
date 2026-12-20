@@ -57,6 +57,7 @@ pub struct Texts {
     pub names: std::collections::HashMap<usize, String>,
     pub signs: std::collections::HashMap<String, String>,
     pub voices: rexult_data::translation::VoiceCaptions,
+    pub autonotes: std::collections::HashMap<u16, String>,
 }
 
 type Loader = Box<dyn Fn(&GameDir) -> Texts>;
@@ -138,6 +139,7 @@ impl Shell {
             g.set_item_names(texts.names, cx);
             g.set_sign_captions(texts.signs);
             g.set_voice_captions(texts.voices);
+            g.set_autonotes(texts.autonotes);
             g.set_can_leave(can_leave);
             g
         });

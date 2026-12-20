@@ -36,6 +36,7 @@ pub mod light;
 pub mod map;
 pub mod monsters;
 pub mod names;
+pub mod notebook;
 pub mod palette;
 pub mod paperdoll;
 pub mod patch;
