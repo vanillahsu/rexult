@@ -592,6 +592,8 @@ pub struct GameView {
     face_stats: u8,
     /// 扒竊作弊（Ctrl-Alt-P）：雙擊任何人都是看他的物品。
     pickpocket: bool,
+    /// 亮度（Exult 的 gamma，1.0 為原樣；Alt 加減調整）。
+    gamma: f32,
     /// 下一次畫完世界要存成圖（Ctrl-Alt-S）。
     screenshot: bool,
     /// 按了 `T`／`K` 等下一次點擊。
@@ -1001,6 +1003,7 @@ impl GameView {
             show_cstats: false,
             face_stats: 0,
             pickpocket: false,
+            gamma: 1.0,
             screenshot: false,
             pick: None,
             key_slow: false,
@@ -2587,6 +2590,14 @@ impl GameView {
         self.area_art = None;
         self.talk.update(cx, |t, _| t.refresh_images());
         self.status = format!("畫質：{}", mode.name()).into();
+        self.dirty = true;
+        cx.notify();
+    }
+
+    /// Alt 加減：調亮度（Exult `change_gamma`，每次 0.1，範圍 0.4–2.5）。
+    pub(super) fn change_gamma(&mut self, up: bool, cx: &mut Context<Self>) {
+        self.gamma = (self.gamma + if up { 0.1 } else { -0.1 }).clamp(0.4, 2.5);
+        self.status = format!("亮度：{:.1}", self.gamma).into();
         self.dirty = true;
         cx.notify();
     }
@@ -6391,6 +6402,15 @@ impl GameView {
             }
         }
         effects::flash_and_shake(&mut c, self.lightning, self.quake, &mut self.rng);
+        if (self.gamma - 1.0).abs() > 0.01 {
+            let inv = 1.0 / self.gamma;
+            let table: Vec<u8> = (0..256).map(|v| ((v as f32 / 255.0).powf(inv) * 255.0).round().clamp(0.0, 255.0) as u8).collect();
+            for px in c.rgba.as_chunks_mut::<4>().0 {
+                for ch in &mut px[..3] {
+                    *ch = table[*ch as usize];
+                }
+            }
+        }
         if std::mem::take(&mut self.screenshot) {
             self.status = save_screenshot(&c).into();
         }
