@@ -22,6 +22,8 @@ use std::time::Duration;
 
 /// 虛擬時間每一步的長度（毫秒）：比最短的計時器（10 毫秒）粗，省下重畫的時間。
 const STEP_MS: u64 = 50;
+/// 單純等待（`wait`、`settle`）用的步長：沒有輸入，粗一點省下大半的重畫。
+const IDLE_STEP_MS: u64 = 250;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
@@ -110,9 +112,13 @@ fn digest(view: &Entity<GameView>, cx: &mut VisualTestContext) -> u64 {
 
 /// 讓時間流逝 `ms` 毫秒（虛擬）：時鐘和 gpui 的計時器一起走。
 fn advance(cx: &mut VisualTestContext, ms: u64) {
+    advance_by(cx, ms, STEP_MS);
+}
+
+fn advance_by(cx: &mut VisualTestContext, ms: u64, step: u64) {
     let mut left = ms;
     while left > 0 {
-        let d = left.min(STEP_MS);
+        let d = left.min(step);
         crate::clock::advance(Duration::from_millis(d));
         cx.executor().advance_clock(Duration::from_millis(d));
         cx.run_until_parked();
@@ -145,7 +151,7 @@ pub fn run(cx: &mut TestAppContext, script: &Script) -> Option<Vec<(u32, u64)>> 
                     t.start_game(false, cx);
                 });
             }
-            Step::Wait(ms) => advance(vcx, *ms),
+            Step::Wait(ms) => advance_by(vcx, *ms, IDLE_STEP_MS),
             Step::Key(k, n) => {
                 for _ in 0..*n {
                     vcx.simulate_keystrokes(k);
@@ -172,7 +178,7 @@ pub fn run(cx: &mut TestAppContext, script: &Script) -> Option<Vec<(u32, u64)>> 
                             break;
                         }
                     }
-                    advance(vcx, 500);
+                    advance_by(vcx, 500, IDLE_STEP_MS);
                 }
             }
             Step::Digest => {

@@ -15,3 +15,10 @@ panic = "deny"
 unreachable = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# 重播測試要在虛擬時間裡跑完整個遊戲，未最佳化的 debug 版太慢。
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
