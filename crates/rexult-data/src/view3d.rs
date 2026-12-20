@@ -232,7 +232,7 @@ fn draw(cam: &Camera, b: &Billboard, out: &mut Canvas, zbuf: &mut [f32]) {
 
 /// 把物件畫成真正的長方體：頂面、南面、東面各自射線求交，貼圖座標是該點的斜投影位置
 /// （點 `(x, y, z)` 在原圖裡落在 `(x - z, y - z)`），所以原圖的牆面會貼回牆面上。
-fn draw_box(cam: &Camera, b: &Billboard, (bw, bd, bh): (f32, f32, f32), out: &mut Canvas, zbuf: &mut [f32]) {
+fn draw_box(cam: &Camera, b: &Billboard, (bw, bd, bh, faces): (f32, f32, f32, u8), out: &mut Canvas, zbuf: &mut [f32]) {
     let (x0, y0, z0) = (b.x - bw, b.y - bd, b.z);
     let (x1, y1, z1) = (b.x, b.y, b.z + bh);
     let mut rect = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -249,21 +249,21 @@ fn draw_box(cam: &Camera, b: &Billboard, (bw, bd, bh): (f32, f32, f32), out: &mu
             let d = cam.ray(sx as f32 + 0.5, sy as f32 + 0.5);
             // 候選面：頂面（從上看）、南面（鏡頭在南邊）、東面（鏡頭在東邊）。
             let mut hits = [None; 3];
-            if d[2] < -1e-5 && e[2] > z1 {
+            if faces & 1 != 0 && d[2] < -1e-5 && e[2] > z1 {
                 let t = (z1 - e[2]) / d[2];
                 let (x, y) = (e[0] + t * d[0], e[1] + t * d[1]);
                 if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
                     hits[0] = Some((t, x, y, z1));
                 }
             }
-            if d[1] < -1e-5 && e[1] > y1 {
+            if faces & 2 != 0 && d[1] < -1e-5 && e[1] > y1 {
                 let t = (y1 - e[1]) / d[1];
                 let (x, z) = (e[0] + t * d[0], e[2] + t * d[2]);
                 if x >= x0 && x <= x1 && z >= z0 && z <= z1 {
                     hits[1] = Some((t, x, y1, z));
                 }
             }
-            if d[0] < -1e-5 && e[0] > x1 {
+            if faces & 4 != 0 && d[0] < -1e-5 && e[0] > x1 {
                 let t = (x1 - e[0]) / d[0];
                 let (y, z) = (e[1] + t * d[1], e[2] + t * d[2]);
                 if y >= y0 && y <= y1 && z >= z0 && z <= z1 {
