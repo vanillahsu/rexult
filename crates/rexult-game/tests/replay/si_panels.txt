@@ -1,0 +1,33 @@
+# 開場演完後依序開關各個面板與模式：隊員背包、法術書、筆記本、懷錶、戰鬥模式、休息／暫停。
+game si
+seed 5
+start
+settle
+digest
+key 1
+digest
+key escape
+key b
+digest
+key b
+key n
+digest
+key n
+key w
+wait 1500
+digest
+key c
+digest
+key space 3
+wait 1000
+digest
+key c
+key z
+wait 1000
+digest
+key z
+key i
+digest
+key i
+wait 3000
+digest

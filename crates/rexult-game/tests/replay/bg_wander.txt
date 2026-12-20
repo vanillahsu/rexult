@@ -1,0 +1,20 @@
+# 黑門：演完開場後往各方向走一大段，中途停下來等 NPC 走動，再開戰鬥模式亂揮。
+game bg
+seed 21
+start
+settle 60
+key down 8
+key right 8
+digest
+wait 15000
+digest
+key up 10
+key left 10
+digest
+key c
+key space 5
+wait 3000
+digest
+key c
+wait 20000
+digest

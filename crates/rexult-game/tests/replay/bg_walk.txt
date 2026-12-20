@@ -1,16 +1,12 @@
-# 黑門：新遊戲，開場演完，聖者走幾步，再放一會兒。
+# 黑門：新遊戲，開場劇情與對話演完，聖者走幾步。
 game bg
 seed 11
 start
-wait 20000
-talk
+digest
+settle 60
 digest
 key up 6
-digest
 key left 4
 key down 3
 wait 2000
-digest
-key b
-wait 1000
 digest

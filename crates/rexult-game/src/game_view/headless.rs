@@ -10,7 +10,8 @@
 //! wait 2000       讓時間流逝（毫秒，虛擬時鐘）
 //! key up 5        按鍵（gpui 的鍵名，例如 up、enter、space、escape、n），可以接次數
 //! click 400 300   在視窗座標按一下左鍵
-//! talk            把進行中的對話按到結束（Escape，最多 300 次）
+//! talk            把進行中的對話按到結束（Escape，不行就選第 1 項，最多 300 次）
+//! settle [秒]     開場劇情、對話都演完，聖者連續自由行動這麼久（預設 4 秒）才往下（最多 5 分鐘虛擬時間）
 //! digest          記一個檢查點
 //! ```
 
@@ -29,6 +30,7 @@ pub enum Step {
     Key(String, u32),
     Click(f32, f32),
     Talk,
+    Settle(u32),
     Digest,
 }
 
@@ -64,6 +66,7 @@ impl Script {
                 "key" => s.steps.push(Step::Key(w.get(1).ok_or_else(bad)?.to_string(), if w.len() > 2 { num(2)? as u32 } else { 1 })),
                 "click" => s.steps.push(Step::Click(num(1)? as f32, num(2)? as f32)),
                 "talk" => s.steps.push(Step::Talk),
+                "settle" => s.steps.push(Step::Settle(if w.len() > 1 { num(1)? as u32 } else { 4 })),
                 "digest" => s.steps.push(Step::Digest),
                 _ => return Err(bad()),
             }
@@ -153,19 +156,47 @@ pub fn run(cx: &mut TestAppContext, script: &Script) -> Option<Vec<(u32, u64)>> 
                 vcx.simulate_click(gpui_kit::point(gpui_kit::px(*x), gpui_kit::px(*y)), gpui_kit::Modifiers::default());
                 advance(vcx, STEP_MS);
             }
-            Step::Talk => {
-                for _ in 0..300 {
-                    if !view.read_with(vcx, |t, _| t.talking) {
-                        break;
+            Step::Talk => end_talk(&view, vcx),
+            Step::Settle(secs) => {
+                // 連續 4 秒既沒凍結也沒在對話才算演完（劇情之間會有短暫的空檔）。
+                let mut free = 0;
+                for _ in 0..600 {
+                    if view.read_with(vcx, |t, _| t.talking) {
+                        end_talk(&view, vcx);
+                        free = 0;
+                    } else if view.update(vcx, |t, cx| t.frozen(cx)) {
+                        free = 0;
+                    } else {
+                        free += 1;
+                        if free >= secs * 2 {
+                            break;
+                        }
                     }
-                    vcx.simulate_keystrokes("escape");
-                    advance(vcx, 250);
+                    advance(vcx, 500);
                 }
             }
-            Step::Digest => out.push((out.len() as u32 + 1, digest(&view, vcx))),
+            Step::Digest => {
+                if std::env::var_os("REXULT_TRACE").is_some() {
+                    let (tk, st, pos) = view.read_with(vcx, |t, _| (t.talking, t.status.to_string(), t.avatar()));
+                    let fz = view.update(vcx, |t, cx| t.frozen(cx));
+                    eprintln!("digest {}: talking={tk} frozen={fz} pos={pos:?} {st}", out.len() + 1);
+                }
+                out.push((out.len() as u32 + 1, digest(&view, vcx)))
+            }
         }
     }
     Some(out)
+}
+
+/// 把進行中的對話按到結束：先 Escape（選項上等於「再見」），沒用就選第 1 項。
+fn end_talk(view: &Entity<GameView>, cx: &mut VisualTestContext) {
+    for i in 0..300 {
+        if !view.read_with(cx, |t, _| t.talking) {
+            break;
+        }
+        cx.simulate_keystrokes(if i % 2 == 0 { "escape" } else { "1" });
+        advance(cx, 250);
+    }
 }
 
 pub fn render(trace: &[(u32, u64)]) -> String {
@@ -178,9 +209,9 @@ mod tests {
 
     #[test]
     fn scripts_parse_and_reject_garbage() {
-        let s = Script::parse("# 註解\ngame si\nseed 9\nstart\nwait 500\nkey up 3\nkey enter\nclick 10 20\ntalk\ndigest # 記一個\n").unwrap();
+        let s = Script::parse("# 註解\ngame si\nseed 9\nstart\nwait 500\nkey up 3\nkey enter\nclick 10 20\ntalk\nsettle\ndigest # 記一個\n").unwrap();
         assert_eq!((s.game, s.seed), (GameKind::SerpentIsle, 9));
-        assert_eq!(s.steps, vec![Step::Start, Step::Wait(500), Step::Key("up".into(), 3), Step::Key("enter".into(), 1), Step::Click(10.0, 20.0), Step::Talk, Step::Digest]);
+        assert_eq!(s.steps, vec![Step::Start, Step::Wait(500), Step::Key("up".into(), 3), Step::Key("enter".into(), 1), Step::Click(10.0, 20.0), Step::Talk, Step::Settle(4), Step::Digest]);
         assert!(Script::parse("game moon").is_err());
         assert!(Script::parse("wait soon").is_err());
         assert!(Script::parse("jump").is_err());
