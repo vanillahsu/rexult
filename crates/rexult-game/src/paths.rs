@@ -59,6 +59,37 @@ pub fn save_game_dir(code: &str, dir: &std::path::Path) {
     let _ = std::fs::write(file, dir.to_string_lossy().as_bytes());
 }
 
+/// 記住譯文資料夾的檔案。
+fn translations_dir_file() -> PathBuf {
+    data_dir().join("translations.dir")
+}
+
+/// 資料夾裡有沒有 `<bg|si>…zh-TW.json` 譯文檔（`bg.zh-TW.json`、`si.signs.zh-TW.json` 等）。
+fn has_translation_files(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_str().is_some_and(|n| (n.starts_with("bg.") || n.starts_with("si.")) && n.ends_with(".zh-TW.json"))))
+}
+
+/// 使用者選的資料夾裡找譯文：資料夾本身有譯文檔就用它，否則看底下的 `translations/`；都沒有回 `None`。
+pub fn resolve_translations_dir(chosen: &std::path::Path) -> Option<PathBuf> {
+    [chosen.to_path_buf(), chosen.join("translations")].into_iter().find(|d| has_translation_files(d))
+}
+
+/// 上次選的譯文資料夾（資料夾還在才算）。
+pub fn saved_translations_dir() -> Option<PathBuf> {
+    let text = std::fs::read_to_string(translations_dir_file()).ok()?;
+    let dir = PathBuf::from(text.trim());
+    dir.is_dir().then_some(dir)
+}
+
+/// 記住譯文資料夾，下次啟動直接使用；寫不進去就算了。
+pub fn save_translations_dir(dir: &std::path::Path) {
+    let file = translations_dir_file();
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(file, dir.to_string_lossy().as_bytes());
+}
+
 /// 某款遊戲的存檔路徑（`bg.sav`／`si.sav`）。
 pub fn save_path(code: &str) -> PathBuf {
     data_dir().join(format!("{code}.sav"))
@@ -67,6 +98,18 @@ pub fn save_path(code: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translations_dir_accepts_the_folder_or_its_parent() {
+        let root = std::env::temp_dir().join(format!("rexult-tr-test-{}", std::process::id()));
+        let inner = root.join("translations");
+        let _ = std::fs::create_dir_all(&inner);
+        assert_eq!(resolve_translations_dir(&root), None);
+        let _ = std::fs::write(inner.join("bg.zh-TW.json"), b"{}");
+        assert_eq!(resolve_translations_dir(&inner), Some(inner.clone()));
+        assert_eq!(resolve_translations_dir(&root), Some(inner.clone()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn save_path_is_inside_data_dir() {

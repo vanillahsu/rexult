@@ -15,8 +15,13 @@ mod mouse;
 mod paths;
 mod shell;
 
-/// 依序找：目前目錄、執行檔往上幾層（從 target/release 直接執行時能找到專案的 translations/）。
+/// 依序找：選單指定的譯文資料夾（只對 `translations/` 底下的檔）、目前目錄、執行檔往上幾層（從 target/release 直接執行時能找到專案的 translations/）。
 fn find_file(name: &str) -> PathBuf {
+    // 使用者在選單指定過譯文資料夾就先看那裡。
+    let chosen = name.strip_prefix("translations/").and_then(|base| Some(paths::saved_translations_dir()?.join(base))).filter(|p| p.exists());
+    if let Some(p) = chosen {
+        return p;
+    }
     let mut cands = vec![PathBuf::from(name)];
     if let Ok(exe) = std::env::current_exe() {
         cands.extend(exe.ancestors().skip(1).take(4).map(|d| d.join(name)));

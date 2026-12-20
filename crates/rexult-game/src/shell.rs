@@ -118,6 +118,10 @@ impl Shell {
             self.choose_dir(kind, window, cx);
             return;
         }
+        if i == self.games.len() + self.missing().len() {
+            self.choose_translations(cx);
+            return;
+        }
         let Some((game, _)) = self.games.get(i) else {
             cx.quit();
             return;
@@ -156,6 +160,28 @@ impl Shell {
         .detach();
     }
 
+    /// 跳出系統的選資料夾視窗讓使用者指定譯文放哪裡（選譯文資料夾本身，或它的上一層）。
+    fn choose_translations(&mut self, cx: &mut Context<Self>) {
+        let rx =
+            cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("選擇譯文資料夾（內含 bg.zh-TW.json、si.zh-TW.json）".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            this.update(cx, |t, cx| {
+                match crate::paths::resolve_translations_dir(&dir) {
+                    Some(found) => {
+                        crate::paths::save_translations_dir(&found);
+                        t.notice = Some(format!("已指定譯文資料夾：{}（下次開始遊戲時套用）", found.display()));
+                    }
+                    None => t.notice = Some(format!("「{}」裡找不到譯文檔（bg.zh-TW.json、si.zh-TW.json）。請選含有它們的資料夾，或它的上一層。", dir.display())),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// 還沒找到的遊戲（選單會多一格讓使用者指定它的資料夾）。
     fn missing(&self) -> Vec<GameKind> {
         [GameKind::BlackGate, GameKind::SerpentIsle].into_iter().filter(|k| self.games.iter().all(|g| g.0.kind != *k)).collect()
@@ -188,7 +214,7 @@ impl Shell {
 
     fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         // 遊戲之後是各款缺少的遊戲的「選擇資料夾」，最後一格是「離開」。
-        let n = self.games.len() + self.missing().len() + 1;
+        let n = self.games.len() + self.missing().len() + 2;
         match key {
             "up" | "left" => self.selected = (self.selected + n - 1) % n,
             "down" | "right" | "tab" => self.selected = (self.selected + 1) % n,
@@ -255,7 +281,9 @@ impl Render for Shell {
         for (k, kind) in missing.iter().enumerate() {
             layer = layer.child(entry(self.games.len() + k, cx).child(format!("選擇{}的資料夾…", kind_name(*kind))));
         }
-        layer.child(entry(self.games.len() + missing.len(), cx).child("離開")).into_any_element()
+        let current = crate::paths::saved_translations_dir().map_or_else(|| "目前：放在程式旁的 translations/".to_string(), |d| format!("目前：{}", d.display()));
+        layer = layer.child(entry(self.games.len() + missing.len(), cx).flex().flex_col().items_center().child("選擇譯文資料夾…").child(div().text_xs().child(current)));
+        layer.child(entry(self.games.len() + missing.len() + 1, cx).child("離開")).into_any_element()
     }
 }
 
