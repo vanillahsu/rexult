@@ -119,20 +119,20 @@ fn tables(objects: &[Vec<FixedObject>], from: (u16, u16), shapes: &[u16], seated
 }
 
 /// 盤子 `at` 旁邊（1 格內）有沒有 `shape`。
-fn find_near(objects: &[Vec<FixedObject>], at: (u16, u16), shape: u16, within: i32, on_table: bool) -> Option<FixedObject> {
+pub(crate) fn find_near(objects: &[Vec<FixedObject>], at: (u16, u16), shape: u16, within: i32, on_table: bool) -> Option<FixedObject> {
     nearby(objects, at, |o| o.shape == shape && (!on_table || o.tz % 5 != 0)).into_iter().find(|&p| crate::map::dist(p, at) <= within).and_then(|p| {
         let list = objects.get(chunk_index(p.0, p.1))?;
         list.iter().find(|o| (o.tx, o.ty) == p && o.shape == shape && (!on_table || o.tz % 5 != 0)).cloned()
     })
 }
 
-fn add(objects: &mut [Vec<FixedObject>], shape: u16, frame: u8, at: (u16, u16, u8)) {
+pub(crate) fn add(objects: &mut [Vec<FixedObject>], shape: u16, frame: u8, at: (u16, u16, u8)) {
     if let Some(list) = objects.get_mut(chunk_index(at.0, at.1)) {
         list.push(FixedObject { kind: ObjKind::Loose, tx: at.0, ty: at.1, tz: at.2, shape, frame, quality: 0, temporary: true });
     }
 }
 
-fn remove(objects: &mut [Vec<FixedObject>], shape: u16, at: (u16, u16)) -> bool {
+pub(crate) fn remove(objects: &mut [Vec<FixedObject>], shape: u16, at: (u16, u16)) -> bool {
     let Some(list) = objects.get_mut(chunk_index(at.0, at.1)) else { return false };
     let Some(i) = list.iter().position(|o| (o.tx, o.ty) == at && o.shape == shape) else { return false };
     list.remove(i);
@@ -141,12 +141,20 @@ fn remove(objects: &mut [Vec<FixedObject>], shape: u16, at: (u16, u16)) -> bool 
 
 /// Exult `create_customer_plate`：客人旁邊那張桌子靠近客人的邊緣放一個小盤子（影格 4 或 5，暫時物件）。
 fn put_plate(scene: &mut Scene, customer: (u16, u16)) -> bool {
-    for t in tables(scene.objects, customer, &EATING_TABLES, true) {
-        let Some(&(w, h, top)) = scene.objects.get(chunk_index(t.0, t.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == t && EATING_TABLES.contains(&o.shape))).and_then(|o| scene.dims.get(&o.shape))
-        else {
+    if place_plate(scene.objects, scene.dims, scene.rand, customer).is_some() {
+        scene.reshaped = true;
+        return true;
+    }
+    false
+}
+
+/// 同 `put_plate`，回傳盤子放的位置（含桌面高度）。
+pub(crate) fn place_plate(objects: &mut [Vec<FixedObject>], dims: &Dims, rand: &mut dyn FnMut(u32) -> u32, customer: (u16, u16)) -> Option<(u16, u16, u8)> {
+    for t in tables(objects, customer, &EATING_TABLES, true) {
+        let Some(&(w, h, top)) = objects.get(chunk_index(t.0, t.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == t && EATING_TABLES.contains(&o.shape))).and_then(|o| dims.get(&o.shape)) else {
             continue;
         };
-        let tz = scene.objects.get(chunk_index(t.0, t.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == t && EATING_TABLES.contains(&o.shape))).map_or(0, |o| o.tz);
+        let tz = objects.get(chunk_index(t.0, t.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == t && EATING_TABLES.contains(&o.shape))).map_or(0, |o| o.tz);
         let (fx, fy) = (i32::from(t.0) - w.max(1) + 1, i32::from(t.1) - h.max(1) + 1);
         let (fw, fh) = (w.max(1), h.max(1));
         let (cx, cy) = (i32::from(customer.0), i32::from(customer.1));
@@ -159,12 +167,12 @@ fn put_plate(scene: &mut Scene, customer: (u16, u16)) -> bool {
         if spot.0 < fx || spot.0 >= fx + fw || spot.1 < fy || spot.1 >= fy + fh {
             continue;
         }
-        let frame = 4 + (scene.rand)(2) as u8;
-        add(scene.objects, PLATE, frame, (crate::map::wrap(spot.0), crate::map::wrap(spot.1), tz.saturating_add(top.clamp(0, 255) as u8)));
-        scene.reshaped = true;
-        return true;
+        let frame = 4 + rand(2) as u8;
+        let at = (crate::map::wrap(spot.0), crate::map::wrap(spot.1), tz.saturating_add(top.clamp(0, 255) as u8));
+        add(objects, PLATE, frame, at);
+        return Some(at);
     }
-    false
+    None
 }
 
 /// 走到 `to` 旁邊；開始走回傳 `true`。

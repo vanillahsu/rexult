@@ -278,7 +278,7 @@ impl Render for GameView {
                             t.cheat_key(k, cx);
                             return;
                         }
-                        if k == "f" && !ev.keystroke.modifiers.platform {
+                        if k == "f4" || (k == "enter" && ev.keystroke.modifiers.alt) {
                             window.toggle_fullscreen();
                             return;
                         }
@@ -312,6 +312,7 @@ impl Render for GameView {
                                 // 系統的按鍵重複不用：步速固定，由 `avatar_tick` 接手。
                                 if let Some(d) = arrow(k).filter(|_| !ev.is_held) {
                                     t.path.clear();
+                                    t.key_slow = ev.keystroke.modifiers.shift;
                                     t.walk_key(d, cx);
                                     t.key_walk = Some(d);
                                     t.next_step = Instant::now() + Duration::from_millis(KEY_HOLD_MS);
@@ -329,14 +330,40 @@ impl Render for GameView {
                             }
                             "s" if ev.keystroke.modifiers.control => t.save_game(cx),
                             "r" if ev.keystroke.modifiers.control => t.load_game(cx),
+                            // 作弊鍵（Exult 預設）：和作弊選單同一組動作。
+                            "g" if ev.keystroke.modifiers.alt => t.cheat("1", cx),
+                            "h" if ev.keystroke.modifiers.alt => t.cheat("2", cx),
+                            "i" if ev.keystroke.modifiers.alt => t.cheat("3", cx),
+                            "h" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat("4", cx),
+                            "l" if ev.keystroke.modifiers.control => t.cheat("5", cx),
+                            "m" if ev.keystroke.modifiers.control => t.cheat("6", cx),
+                            "t" if ev.keystroke.modifiers.control => t.cheat("7", cx),
+                            "f3" => t.cheat("8", cx),
+                            "h" if ev.keystroke.modifiers.control => t.toggle_cheats(cx),
+                            "f2" => t.toggle_cheats(cx),
+                            "v" if ev.keystroke.modifiers.shift => {
+                                let m = !t.music.muted;
+                                t.music.set_muted(m);
+                                cx.notify();
+                            }
+                            "k" if ev.keystroke.modifiers.alt => t.start_pick(keys::Pick::Keys, cx),
+                            _ if ev.keystroke.modifiers.control || ev.keystroke.modifiers.alt || ev.keystroke.modifiers.platform => {}
                             "w" => t.use_carried(keys::watch(t.is_si), cx),
                             "x" => t.use_carried(keys::SEXTANT, cx),
+                            "g" => t.use_carried(keys::ABACUS, cx),
+                            "p" => t.use_carried(keys::LOCKPICK, cx),
+                            "m" => t.use_carried(keys::MAP, cx),
+                            "o" if !t.is_si => t.use_carried(keys::ORB, cx),
+                            "j" if t.is_si => t.use_carried(keys::JAWBONE, cx),
+                            "l" if t.is_si => t.toggle_cstats(cx),
+                            "f" => t.use_food(cx),
+                            "k" if t.is_si => t.use_carried(keys::KEYRING, cx),
+                            "k" => t.start_pick(keys::Pick::Keys, cx),
+                            "t" => t.start_pick(keys::Pick::Target, cx),
                             "b" => t.toggle_spells(cx),
                             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => t.show_member(k.parse::<usize>().map_or(0, |n| n - 1), cx),
-                            "o" => t.toggle_saves(cx),
+                            "s" => t.toggle_saves(cx),
                             "n" => t.toggle_notes(cx),
-                            "f2" => t.toggle_cheats(cx),
-                            "h" if ev.keystroke.modifiers.control => t.toggle_cheats(cx),
                             "f5" => t.save_game(cx),
                             "f9" => t.load_game(cx),
                             "v" => t.cycle_scaling(cx),
@@ -344,18 +371,11 @@ impl Render for GameView {
                                 t.show_help = !t.show_help;
                                 cx.notify();
                             }
-                            "p" | "z" => {
+                            "z" => {
                                 t.show_stats = !t.show_stats;
                                 cx.notify();
                             }
-                            "m" => {
-                                let m = !t.music.muted;
-                                t.music.set_muted(m);
-                                cx.notify();
-                            }
-                            "s" => {
-                                t.toggle_spells(cx);
-                            }
+                            "r" => t.cycle_face_stats(cx),
                             "c" => {
                                 t.combat = !t.combat;
                                 t.combat_paused = false;
@@ -375,14 +395,13 @@ impl Render for GameView {
                     .when(self.show_help && !talking, |d| {
                         let lines = [
                             "操作說明（按 H 關閉）",
-                            "左鍵：點空地走過去；點人物看名字，雙擊對話",
-                            "左鍵雙擊物品：撿起、開箱、使用（門、開關…）",
-                            "右鍵：按住朝滑鼠方向走（越遠越快）；雙擊走到該處",
-                            "方向鍵：移動　空白鍵：與附近的人對話",
-                            "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
-                            "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位　N：筆記本",
-                            "V：切換畫質（原始像素／銳利放大／平滑放大）　F2 或 Ctrl-H：作弊選單",
-                            "1–8：聖者與隊友的物品　B：法術書　Z：狀態　W：懷錶　X：六分儀　Ctrl-S/R：快速存讀檔",
+                            "左鍵：點空地走過去；點人物看名字，雙擊對話；雙擊物品：撿起、開箱、使用",
+                            "右鍵：按住朝滑鼠方向走（越遠越快）；雙擊走到該處　方向鍵：移動（Shift：慢走）",
+                            "空白鍵：與附近的人對話（戰鬥中是暫停）　C：戰鬥模式　T：點選目標　K：用鑰匙（蛇島是鑰匙圈）",
+                            "I／1–8：聖者與隊友的物品　B：法術書　Z：狀態　R：隊伍頭像　L：戰鬥數值（蛇島）　N：筆記本",
+                            "F：吃東西　G：算盤　W：懷錶　X：六分儀　M：地圖　P：開鎖器　O：月亮之球（黑門）　J：下顎骨（蛇島）",
+                            "S：存檔欄位　Ctrl-S／Ctrl-R 或 F5／F9：快速存讀檔　F4：全螢幕　V：畫質　Shift-V：音樂與語音開關",
+                            "F2 或 Ctrl-H：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　F3：傳送地圖",
                         ];
                         d.child(
                             v_flex()
@@ -407,6 +426,7 @@ impl Render for GameView {
                     .children(self.saves_panel(cx))
                     .children(self.cheat_ui(cx))
                     .children(self.notes_ui(cx))
+                    .children(self.face_stats_ui(cx))
                     .when(self.confirm_quit, |d| {
                         d.child(
                             div().id("quit-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(

@@ -14,7 +14,7 @@ use crate::forge::{self, Forge};
 use crate::game::GameDir;
 use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE, PATH_MARK_SHAPE};
 use crate::patrol::{self, PathMark, Patrol};
-use crate::{desk, practice, waiter};
+use crate::{desk, eat, practice, waiter};
 use crate::{fmt_err, Result};
 use std::collections::HashMap;
 
@@ -286,6 +286,8 @@ pub struct Roam {
     bowing: bool,
     /// 這位農夫催生過幾次作物（Exult 最多四次）。
     grown: u8,
+    /// 小偷還要等幾個 tick 才能再下手。
+    steal_wait: u8,
 }
 
 /// 施法時疊在手上的外形（Exult `Spellbook_object::execute_spell` 的 `begin_casting(859)`）。
@@ -1462,6 +1464,12 @@ impl WorldMap {
             if n.action == Some(30) && kind != Some(30) {
                 self.desks.remove(&idx);
             }
+            if n.action == Some(5) && kind != Some(5) {
+                if let Some(e) = self.eats.remove(&idx) {
+                    eat::finish(&mut self.objects, &e, n.cur);
+                    self.reshaped = true;
+                }
+            }
             n.action = kind;
             n.draw = None;
             n.path.clear();
@@ -1669,6 +1677,15 @@ impl WorldMap {
             if gap > RANGE && self.eye.is_none_or(|e| crate::map::dist(n.cur, e) > RANGE) {
                 continue;
             }
+            // 吃飯（Exult `Eat_schedule`）：坐著的人桌上擺盤子與食物，隔一陣子吃一份。
+            if kind == 5 && n.draw.is_some() {
+                let mut eat = self.eats.remove(&i).unwrap_or_default();
+                let mut scene = eat::Scene { objects: &mut self.objects, dims: &self.table_dims, rand, reshaped: false };
+                eat::step(n, &mut eat, &mut scene);
+                self.reshaped |= scene.reshaped;
+                self.eats.insert(i, eat);
+                continue;
+            }
             // 辦公（Exult `Desk_schedule`）：坐著的人隔一陣子走去桌邊整理文具再回來坐下。
             if kind == 30 {
                 // 還在趕往座位或正在走。
@@ -1694,6 +1711,7 @@ impl WorldMap {
                         grown: 0,
                         forge: Forge::default(),
                         bowing: false,
+                        steal_wait: 0,
                     })
                     .swinging = swinging;
                 continue;
@@ -1713,6 +1731,7 @@ impl WorldMap {
                     grown: 0,
                     forge: Forge::default(),
                     bowing: false,
+                    steal_wait: 0,
                 });
                 if roam.talked {
                     continue;
@@ -1738,6 +1757,59 @@ impl WorldMap {
                 }
                 continue;
             }
+            // 小偷（Exult `Thief_schedule`）：還不到時間就在聖者附近六格內閒晃，到了就貼上去，貼著時三次有兩次偷走一枚錢。
+            if kind == 22 {
+                let roam = n.roam.get_or_insert(Roam {
+                    center: n.cur,
+                    home: n.path_goal.or(Some(n.cur)),
+                    pause: 0,
+                    patrol: Patrol::default(),
+                    talked: false,
+                    work: None,
+                    swinging: false,
+                    grown: 0,
+                    forge: Forge::default(),
+                    bowing: false,
+                    steal_wait: 0,
+                });
+                if roam.pause > 0 {
+                    roam.pause -= 1;
+                    continue;
+                }
+                let open = |p: &[(u16, u16)]| p.iter().all(|t| !closed.contains(t));
+                let z = near_z.unwrap_or(n.tz);
+                let d = crate::map::dist(n.cur, near);
+                let path = if roam.steal_wait > 0 {
+                    roam.steal_wait -= 1;
+                    roam.pause = rand(16) as u8;
+                    let mut around = |v: u16| i32::from(crate::map::wrap(v as i32 - 6 + rand(12) as i32));
+                    let (x, y) = (around(near.0), around(near.1));
+                    col.find_path(n.cur, (x as u16, y as u16), n.tz as i32, 1_000).filter(|p| walkable(col, n.tz, p))
+                } else if d <= 1 && z / 5 == n.tz / 5 {
+                    if rand(3) != 0 {
+                        self.thefts.push(i);
+                    }
+                    roam.steal_wait = (32 + rand(32)) as u8;
+                    roam.pause = 4 + rand(8) as u8;
+                    n.facing = facing_toward(n.cur, near);
+                    continue;
+                } else {
+                    roam.pause = 4 + rand(4) as u8;
+                    col.find_path_to(n.cur, near, n.tz as i32, z as i32, 4_000).map(|mut p| {
+                        p.pop();
+                        p
+                    })
+                };
+                match path.filter(|p| !p.is_empty() && open(p)) {
+                    Some(mut p) => {
+                        n.path_goal = p.last().copied();
+                        p.reverse();
+                        n.path = p;
+                    }
+                    None => roam.pause = 8 + rand(8) as u8,
+                }
+                continue;
+            }
             // 跟著聖者（Exult `Hound_schedule`）與怕生（`Shy_schedule`）：隨聖者的位置反應，不等走完。
             // 31 = 跟著聖者走（Exult `Follow_avatar_schedule`）。
             if matches!(kind, 9 | 20 | 31) {
@@ -1758,6 +1830,7 @@ impl WorldMap {
                     grown: 0,
                     forge: Forge::default(),
                     bowing: false,
+                    steal_wait: 0,
                 });
                 if roam.pause > 0 {
                     roam.pause -= 1;
@@ -1846,6 +1919,7 @@ impl WorldMap {
                 grown: 0,
                 forge: Forge::default(),
                 bowing: false,
+                steal_wait: 0,
             });
             if roam.pause > 0 {
                 roam.pause -= 1;
@@ -2221,6 +2295,7 @@ impl WorldMap {
                 grown: 0,
                 forge: Forge::default(),
                 bowing: false,
+                steal_wait: 0,
             });
             roam.talked = true;
         }
@@ -3030,7 +3105,7 @@ mod walk_frame_tests {
         (foe.alignment, foe.cur) = (2, (14, 10));
         let mut patrol = crate::patrol::Patrol::default();
         patrol.seek = true;
-        guard.roam = Some(Roam { center: guard.cur, home: None, pause: 0, patrol, talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false });
+        guard.roam = Some(Roam { center: guard.cur, home: None, pause: 0, patrol, talked: false, work: None, swinging: false, grown: 0, forge: Forge::default(), bowing: false, steal_wait: 0 });
         map.npcs.extend([guard, foe]);
         let col = crate::walk::Collision::empty();
         map.seek_foes(&col, &Default::default());
@@ -3212,5 +3287,44 @@ mod hold_tests {
         (m.npcs[who].cast, m.npcs[who].action) = (1, None);
         m.hold_weapons(&ready, None);
         assert_eq!(m.npcs[who].in_hand, Some(602), "剛開始施法還沒顯示");
+    }
+}
+
+#[cfg(test)]
+mod thief_tests {
+    use super::*;
+
+    /// 小偷（日程 22）在聖者附近閒晃，貼上去就下手；下手後要等一陣子才再偷。
+    #[test]
+    fn a_thief_walks_up_to_the_avatar_and_steals_then_waits() {
+        let mut map = WorldMap::default();
+        let info = crate::monsters::MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (100, 100, 0), 0, &info);
+        let thief = map.spawn_monster(String::new(), 721, 0, (108, 100, 0), 2, &info);
+        map.npcs[thief].action = Some(22);
+        let col = crate::walk::Collision::open();
+        let none = Default::default();
+        // 固定回傳 1：隨機的三分之一「不下手」不會發生。
+        let mut stolen = 0;
+        let mut first = None;
+        for tick in 0..400 {
+            map.roam_npcs(&col, &none, (100, 100), &mut |_| 1);
+            // 沒有路徑計算器：路徑一設好就直接走到。
+            let n = &mut map.npcs[thief];
+            if let Some(g) = n.path_goal.filter(|_| !n.path.is_empty()) {
+                n.cur = g;
+                n.path.clear();
+            }
+            let hits = std::mem::take(&mut map.thefts);
+            if !hits.is_empty() {
+                first.get_or_insert(tick);
+                stolen += hits.len();
+                assert_eq!(hits, vec![thief]);
+                assert!(crate::map::dist(map.npcs[thief].cur, (100, 100)) <= 1, "貼著聖者才下手");
+            }
+        }
+        assert!(stolen >= 1, "下手過");
+        // 等待期間（至少 32 個 tick）不會連續下手。
+        assert!(stolen <= 400 / 32 + 1, "偷了 {stolen} 次");
     }
 }

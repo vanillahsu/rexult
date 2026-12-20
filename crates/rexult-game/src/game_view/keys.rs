@@ -16,7 +16,7 @@ pub(super) fn watch(is_si: bool) -> (u16, Option<u8>) {
 }
 
 /// 外形（和影格）相符的東西在清單裡的索引路徑（含袋子裡面）。
-fn path_of(items: &[Item], wanted: (u16, Option<u8>)) -> Option<Vec<usize>> {
+pub(super) fn path_of(items: &[Item], wanted: (u16, Option<u8>)) -> Option<Vec<usize>> {
     if let Some(i) = items.iter().position(|i| i.shape == wanted.0 && wanted.1.is_none_or(|f| i.frame == f)) {
         return Some(vec![i]);
     }
@@ -27,11 +27,83 @@ fn path_of(items: &[Item], wanted: (u16, Option<u8>)) -> Option<Vec<usize>> {
     })
 }
 
+/// 按了 `T`／`K` 之後，下一次點擊要做的事（Exult 的 `ActionTarget`、`ActionTryKeys`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Pick {
+    /// 當成對那裡雙擊。
+    Target,
+    /// 用身上品質吻合的鑰匙去開那個東西。
+    Keys,
+}
+
+/// 食物與飲料的外形（Exult `ActionUseFood`）。
+const FOOD: u16 = 377;
+const DRINK: u16 = 616;
+/// 算盤與開鎖器。
+pub(super) const ABACUS: (u16, Option<u8>) = (675, Some(11));
+pub(super) const LOCKPICK: (u16, Option<u8>) = (627, None);
+pub(super) const MAP: (u16, Option<u8>) = (178, None);
+pub(super) const JAWBONE: (u16, Option<u8>) = (555, None);
+pub(super) const KEYRING: (u16, Option<u8>) = (485, None);
+pub(super) const ORB: (u16, Option<u8>) = (785, None);
+
+/// 第一把品質吻合的鑰匙（含袋子裡面）。
+fn key_path(items: &[Item], quality: u8) -> Option<Vec<usize>> {
+    if let Some(i) = items.iter().position(|i| i.shape == rexult_data::state::KEY_SHAPE && i.quality == quality) {
+        return Some(vec![i]);
+    }
+    items.iter().enumerate().find_map(|(i, it)| {
+        let mut p = key_path(&it.children, quality)?;
+        p.insert(0, i);
+        Some(p)
+    })
+}
+
 impl GameView {
+    /// `F`：吃一份東西，沒有食物就喝飲料（Exult `activate_item(377) || activate_item(616)`）。
+    pub(super) fn use_food(&mut self, cx: &mut Context<Self>) {
+        match path_of(&self.inventory, (FOOD, None)).or_else(|| path_of(&self.inventory, (DRINK, None))) {
+            Some(p) => self.use_item(p, cx),
+            None => {
+                self.status = "身上沒有食物".into();
+                cx.notify();
+            }
+        }
+    }
+
+    /// `T`／`K`：等下一次點擊。
+    pub(super) fn start_pick(&mut self, what: Pick, cx: &mut Context<Self>) {
+        self.pick = Some(what);
+        self.status = if what == Pick::Keys { "要用鑰匙開哪一個？" } else { "點選目標" }.into();
+        cx.notify();
+    }
+
+    /// 點在 `pos` 的東西：品質相同的鑰匙才開得了（Exult `ActionTryKeys`）；沒有就閃紅叉。
+    pub(super) fn try_keys_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let (wx, wy) = self.world_px(pos);
+        let quality = self.object_under((wx, wy), None, cx).and_then(|(ci, i)| self.data.as_ref().ok()?.map.objects.get(ci)?.get(i).map(|o| o.quality));
+        let Some(path) = quality.and_then(|q| key_path(&self.inventory, q)) else {
+            self.refuse(super::refusal::Refusal::No, "沒有吻合的鑰匙", cx);
+            return;
+        };
+        self.use_item(path, cx);
+        // 鑰匙的 usecode 會問要開哪一個：直接回答是剛才點的那個。
+        if self.talking && self.talk.read(cx).targeting() {
+            self.resolve_target(pos, cx);
+        }
+    }
+
     /// 使用聖者身上的某樣東西。
     pub(super) fn use_carried(&mut self, wanted: (u16, Option<u8>), cx: &mut Context<Self>) {
         match path_of(&self.inventory, wanted) {
-            Some(p) => self.use_item(p, cx),
+            Some(p) => {
+                // 容器（蛇島的下顎骨、鑰匙圈）是打開來看。
+                let container = node(&self.inventory, &p).map(|i| i.shape).filter(|&sh| self.is_container(sh));
+                match (container, p.split_last()) {
+                    (Some(shape), Some((&n, parent))) => self.activate_container(ContRef { root: Root::Inv, path: parent.to_vec() }, n, shape, cx),
+                    _ => self.use_item(p, cx),
+                }
+            }
             None => {
                 let name = self.object_name(wanted.0, wanted.1.unwrap_or(0), None, 1);
                 self.status = format!("你身上沒有{name}").into();

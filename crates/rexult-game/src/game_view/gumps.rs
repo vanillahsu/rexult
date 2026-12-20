@@ -56,6 +56,7 @@ pub(super) struct GumpArt {
     shapes: Option<Flex>,
     paperdol: Option<Flex>,
     sprites: Option<Flex>,
+    faces: Option<Flex>,
     pal: Option<Palette>,
     pub(super) cache: std::collections::HashMap<ArtKey, ArtImg>,
     scale: u32,
@@ -65,7 +66,7 @@ impl GumpArt {
     pub(super) fn new(game: &GameDir) -> Self {
         let open = |n: &str| game.file(n).ok().and_then(|p| Flex::open(p).ok());
         let pal = open("PALETTES.FLX").and_then(|f| Palette::from_flex(&f, 0).ok());
-        Self { gumps: open("GUMPS.VGA"), shapes: open("SHAPES.VGA"), paperdol: open("PAPERDOL.VGA"), sprites: open("SPRITES.VGA"), pal, cache: Default::default(), scale: 2 }
+        Self { gumps: open("GUMPS.VGA"), shapes: open("SHAPES.VGA"), paperdol: open("PAPERDOL.VGA"), sprites: open("SPRITES.VGA"), faces: open("FACES.VGA"), pal, cache: Default::default(), scale: 2 }
     }
 
     /// 取影像與（寬、高、xleft、yabove，單位是螢幕像素）。
@@ -85,6 +86,11 @@ impl GumpArt {
         self.get_k(3, shape, 0)
     }
 
+    /// `FACES.VGA` 的頭像。
+    pub(super) fn get_face(&mut self, shape: u16, frame: u8) -> ArtImg {
+        self.get_k(4, shape, frame)
+    }
+
     /// `PAPERDOL.VGA`（蛇島的紙娃娃部件）。
     pub(super) fn get_pd(&mut self, shape: u16, frame: u8) -> ArtImg {
         self.get_k(2, shape, frame)
@@ -99,6 +105,7 @@ impl GumpArt {
                 1 => self.gumps.as_ref()?,
                 3 => self.sprites.as_ref()?,
                 2 => self.paperdol.as_ref()?,
+                4 => self.faces.as_ref()?,
                 _ => self.shapes.as_ref()?,
             };
             let frames = rexult_data::shape::parse_shape(flex.get(shape as usize)?).ok()?;

@@ -182,6 +182,7 @@ pub fn run(game: &GameDir, script: &Script) -> Result<Vec<(u32, u64)>> {
         m.assign_furniture(&infos, &has);
         m.reshaped = false;
         m.practice_swings.clear();
+        m.thefts.clear();
         if (tick + 1) % script.every == 0 || tick + 1 == script.ticks {
             out.push((tick + 1, digest(&m)));
         }

@@ -118,7 +118,7 @@ impl GameView {
         }
     }
 
-    fn cheat(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn cheat(&mut self, key: &str, cx: &mut Context<Self>) {
         let on = |v: bool| if v { "開" } else { "關" };
         match key {
             "1" => {

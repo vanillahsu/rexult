@@ -293,6 +293,8 @@ pub struct WorldMap {
     pub practice: std::collections::HashMap<usize, crate::practice::Practice>,
     /// 這個 tick 練習出的手（畫面層取走：出手動作、射箭、聲音）。
     pub practice_swings: Vec<crate::practice::PracticeSwing>,
+    /// 這一輪下手偷東西的小偷（NPC 索引）；聖者的錢包在遊戲那一層，由那邊取走。
+    pub thefts: Vec<usize>,
     /// 正在應鈴的人（顧店、服務生）。
     /// 剛收工、要走去附近隨機一處再回來的決鬥者（Exult `Duel_schedule::now_what`）。
     pub breakoff: std::collections::HashSet<usize>,
@@ -305,6 +307,8 @@ pub struct WorldMap {
     pub meals: std::collections::HashMap<usize, u8>,
     /// 辦公的人的工作進度。
     pub desks: std::collections::HashMap<usize, crate::desk::Desk>,
+    /// 吃飯的人的進度。
+    pub eats: std::collections::HashMap<usize, crate::eat::Eat>,
     pub table_dims: crate::waiter::Dims,
     /// 床單影格範圍（Exult `spread0`、`spread1`：黑門 3–16、蛇島 7–20）；奇數是鋪好的，偶數是睡亂的。
     pub bed_spread: (u8, u8),
@@ -442,12 +446,14 @@ impl WorldMap {
             duel_swings: Default::default(),
             practice: Default::default(),
             practice_swings: Vec::new(),
+            thefts: Vec::new(),
             breakoff: Default::default(),
             bell_calls: Default::default(),
             waiters: Default::default(),
             held_draw: Default::default(),
             meals: Default::default(),
             desks: Default::default(),
+            eats: Default::default(),
             table_dims: Default::default(),
             bed_spread: (3, 16),
             reshaped: false,

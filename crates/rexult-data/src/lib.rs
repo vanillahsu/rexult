@@ -23,6 +23,7 @@ pub mod craft;
 pub mod desk;
 pub mod dialog;
 pub mod dungeon;
+pub mod eat;
 pub mod effects;
 pub mod egg;
 pub mod field;

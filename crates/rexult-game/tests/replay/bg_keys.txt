@@ -1,0 +1,29 @@
+# 黑門：Exult 預設按鍵——頭像列、吃東西、用鑰匙、點選目標、各種隨身物品、Shift 慢走。
+game bg
+seed 31
+start
+settle 60
+digest
+key r
+digest
+key r
+digest
+key f
+key g
+key p
+key m
+key o
+digest
+key k
+click 400 300
+digest
+key t
+click 400 300
+digest
+key shift-down 4
+key shift-right 4
+wait 1000
+digest
+key r
+wait 500
+digest

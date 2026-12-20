@@ -1,0 +1,18 @@
+# 蛇島：下顎骨、鑰匙圈、戰鬥數值視窗與頭像列。
+game si
+seed 33
+start
+settle
+digest
+key l
+digest
+key j
+key k
+digest
+key r
+wait 500
+digest
+key l
+key escape
+wait 500
+digest

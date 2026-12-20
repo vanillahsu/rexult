@@ -192,7 +192,15 @@ const PATH_STEP_MS: u64 = 110;
 /// usecode 的穿上、脫下事件。
 /// 按住方向鍵的步速（Exult `get_walking_speed` 的預設值與戰鬥中的值）。
 const KEY_STEP_MS: u64 = 100;
+/// 蛇島的下顎骨：容器外形、`GUMPS.VGA` 的底圖與牙齒圖，以及 18 個齒位在視窗裡的位置（Exult `Jawbone_gump`）。
+const JAWBONE: u16 = 555;
+const JAWBONE_GUMP: u16 = 56;
+const TOOTH_GUMP: u16 = 57;
+const TOOTH_X: [i32; 19] = [34, 32, 31, 31, 28, 31, 27, 31, 40, 50, 57, 63, 72, 70, 75, 82, 83, 87, 0];
+const TOOTH_Y: [i32; 19] = [19, 30, 37, 44, 52, 57, 66, 77, 82, 84, 80, 71, 69, 61, 50, 42, 36, 32, 0];
 const KEY_COMBAT_STEP_MS: u64 = 266;
+/// 按著 Shift 走的步速（Exult 的中速）。
+const KEY_MEDIUM_STEP_MS: u64 = 200;
 /// 按下到連續走之前的停頓：輕按一下只走一步。
 const KEY_HOLD_MS: u64 = 150;
 
@@ -271,6 +279,7 @@ mod keys;
 mod monsters;
 mod picture;
 mod placing;
+mod portraits;
 mod readied;
 mod refusal;
 mod render;
@@ -283,6 +292,7 @@ mod slider;
 mod sounds;
 mod stacks;
 mod status;
+mod theft;
 mod traps;
 mod vortices;
 mod walks;
@@ -412,6 +422,8 @@ enum Win {
     NpcPack,
     Stats,
     Spells,
+    /// 蛇島的戰鬥數值視窗。
+    CStats,
     Cont(u32),
 }
 
@@ -424,7 +436,8 @@ impl Win {
             Win::NpcPack => 3,
             Win::Stats => 4,
             Win::Spells => 5,
-            Win::Cont(n) => 6 + n as usize,
+            Win::CStats => 6,
+            Win::Cont(n) => 7 + n as usize,
         }
     }
 }
@@ -571,6 +584,14 @@ pub struct GameView {
     combat_paused: bool,
     show_spells: bool,
     show_stats: bool,
+    /// 蛇島的戰鬥數值視窗開著。
+    show_cstats: bool,
+    /// 隊伍頭像列：0 關、1 靠左、2 靠下。
+    face_stats: u8,
+    /// 按了 `T`／`K` 等下一次點擊。
+    pick: Option<keys::Pick>,
+    /// 按著 Shift 走：中速（Exult `Shift-方向鍵`）。
+    key_slow: bool,
     /// 正在決定一疊東西拿幾個。
     split: Option<stacks::Split>,
     /// 法術書目前翻到的圈數（0..9）與是否為 Serpent Isle（gump 編號不同）。
@@ -971,6 +992,10 @@ impl GameView {
             combat_paused: false,
             show_spells: false,
             show_stats: false,
+            show_cstats: false,
+            face_stats: 0,
+            pick: None,
+            key_slow: false,
             split: None,
             spell_page: 0,
             spell_bookmark: None,
@@ -1415,6 +1440,11 @@ impl GameView {
             });
         }
         l.map.hide_avatar = hidden;
+        let thieves = std::mem::take(&mut l.map.thefts);
+        if !thieves.is_empty() {
+            self.steal_from_avatar(thieves, cx);
+        }
+        let Ok(l) = &mut self.data else { return };
         // 決鬥場的練習：出手動作、射箭、聲音（箭靶與劍術假人，`practice.rs`）。
         let practice = std::mem::take(&mut l.map.practice_swings);
         for s in practice {
@@ -1972,20 +2002,32 @@ impl GameView {
     }
 
     /// 人物視窗上的戰鬥模式按鈕（`GUMPS.VGA` 12，影格就是模式）。按一下換下一個；手動只有聖者能選。
-    fn mode_button(&mut self, num: usize, (ox, oy): (f32, f32), cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn mode_button(&mut self, num: usize, origin: (f32, f32), cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let at = if self.is_si { (75.0, 140.0) } else { (48.0, 132.0) };
+        self.mode_button_xy(num, at, origin, cx)
+    }
+
+    /// 同 [`Self::mode_button`]，按鈕放在 gump 內 `(ax, ay)`。
+    fn mode_button_xy(&mut self, num: usize, (ax, ay): (f32, f32), (ox, oy): (f32, f32), cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let k = self.scale as f32;
         let mode = self.data.as_ref().ok()?.map.npcs.iter().find(|n| n.num == num)?.attack_mode;
-        let (ax, ay) = if self.is_si { (75.0, 140.0) } else { (48.0, 132.0) };
         let (im, w, h, xl, ya) = self.gump_art.get(true, 12, mode)?;
         let count = if num == 0 { 10 } else { 9 };
-        let button = div().id(("combat-mode", num)).absolute().left(px(ox + ax * k - xl)).top(px(oy + ay * k - ya)).w(px(w)).h(px(h)).cursor_pointer().child(img(im).w(px(w)).h(px(h))).on_click(
-            cx.listener(move |t, _, _, cx| {
+        let button = div()
+            .id(("combat-mode", num * 16 + self.cur_win.num()))
+            .absolute()
+            .left(px(ox + ax * k - xl))
+            .top(px(oy + ay * k - ya))
+            .w(px(w))
+            .h(px(h))
+            .cursor_pointer()
+            .child(img(im).w(px(w)).h(px(h)))
+            .on_click(cx.listener(move |t, _, _, cx| {
                 let next = (mode + 1) % count;
                 t.set_mode(num, next, cx);
                 t.status = format!("攻擊方式：{}", MODE_NAMES.get(usize::from(next)).copied().unwrap_or("")).into();
                 cx.notify();
-            }),
-        );
+            }));
         Some(button.into_any_element())
     }
 
@@ -2517,6 +2559,7 @@ impl GameView {
             Win::Npc | Win::NpcPack => self.npc_view = None,
             Win::Stats => self.show_stats = false,
             Win::Spells => self.show_spells = false,
+            Win::CStats => self.show_cstats = false,
             Win::Cont(id) => {
                 self.open.retain(|o| o.id != id);
                 self.win_off.remove(&win);
@@ -2546,6 +2589,8 @@ impl GameView {
         self.show_inventory = false;
         self.npc_view = None;
         self.show_stats = false;
+        self.show_cstats = false;
+        self.pick = None;
         self.show_spells = false;
         self.show_notes = false;
         self.close_saves();
@@ -2567,6 +2612,7 @@ impl GameView {
             || self.show_inventory
             || self.npc_view.is_some()
             || self.show_stats
+            || self.show_cstats
             || self.show_spells
             || self.show_notes
             || self.split.is_some()
@@ -2711,14 +2757,33 @@ impl GameView {
         for (id, open) in windows {
             let items: Vec<(u16, u8, u16, u8)> = self.list(&open).iter().map(|it| (it.shape, it.frame, it.quantity, it.quality)).collect();
             let cshape = self.container_shape(&open).unwrap_or(801);
-            let (g, area, check) = container_gump(cshape, self.is_si);
+            let jaw = self.is_si && cshape == JAWBONE;
+            let (g, area, check) = if jaw { (JAWBONE_GUMP, (0, 0, 138, 116), (26, 97)) } else { container_gump(cshape, self.is_si) };
             let win = Win::Cont(id);
             let Some((root, xl, ya)) = self.gump_frame(g, (8.0, 8.0), win, cx) else { continue };
             let origin = (xl, ya);
             let mut kids = Vec::new();
             let visible: Vec<usize> = (0..items.len()).filter(|&n| !is_hidden(items[n].0)).collect();
             self.areas.push((win, self.cur_root.0 + origin.0, self.cur_root.1 + origin.1, area));
-            for (pos, &n) in self.lay_out(&open, &visible, area).into_iter().zip(&visible) {
+            // 下顎骨：牙齒畫在固定的齒位上（影格就是第幾顆），後面九顆疊在前面的上面。
+            let order: Vec<usize> =
+                if jaw { (0..9).chain((9..18).rev()).flat_map(|t| visible.iter().copied().filter(|&n| items[n].1 as usize == t).collect::<Vec<_>>()).collect() } else { Vec::new() };
+            if jaw {
+                for &n in &order {
+                    let t = items[n].1 as usize;
+                    let (tx, ty) = (TOOTH_X[t.min(18)], TOOTH_Y[t.min(18)]);
+                    let Some((im, w, h, xl, ya)) = self.gump_art.get(true, TOOTH_GUMP, t as u8) else { continue };
+                    kids.push(div().absolute().left(px(origin.0 + tx as f32 * k - xl)).top(px(origin.1 + ty as f32 * k - ya)).w(px(w)).h(px(h)).child(img(im).w(px(w)).h(px(h))).into_any_element());
+                    let (shape, frame, qty, quality) = items[n];
+                    let from = open.clone();
+                    let center = (tx + ((w / 2.0 - xl) / k) as i32, ty + ((h / 2.0 - ya) / k) as i32);
+                    if let Some(e) = self.gump_item(("citem", n), (shape, frame, qty, quality), (center, origin, Some(w.min(h))), cx, move |t, n, cx| t.use_from_container(from.clone(), n, cx)) {
+                        kids.push(e);
+                    }
+                }
+            }
+            let laid = if jaw { Vec::new() } else { self.lay_out(&open, &visible, area) };
+            for (pos, &n) in laid.into_iter().zip(&visible) {
                 let (shape, frame, qty, quality) = items[n];
                 let from = open.clone();
                 if let Some(e) = self.gump_item(("citem", n), (shape, frame, qty, quality), (pos, origin, None), cx, move |t, n, cx| t.use_from_container(from.clone(), n, cx)) {
@@ -2744,7 +2809,9 @@ impl GameView {
                 );
             }
             let title = self.item_name(cshape);
-            kids.push(div().absolute().left(px(origin.0 + 8.0)).top(px(origin.1 + 8.0)).text_sm().text_color(muted).child(title).into_any_element());
+            if !jaw {
+                kids.push(div().absolute().left(px(origin.0 + 8.0)).top(px(origin.1 + 8.0)).text_sm().text_color(muted).child(title).into_any_element());
+            }
             out.push((win, root.children(kids).into_any_element()));
         }
         // 隊友的物品視窗（左下）：他的主角 gump（穿著的放在欄位上）加一個放其餘物品的背包。
@@ -2908,6 +2975,7 @@ impl GameView {
                 }
             }
         }
+        out.extend(self.cstats_window(cx));
         // 法術書 gump。
         // 沒有法術書就沒有畫面可看。
         let avatar_book = self.avatar_book().map(|i| i.circles.unwrap_or_default());
@@ -3365,6 +3433,11 @@ impl GameView {
         // 劇情正帶著聖者走（騎士試煉的帶路）：點地面會把路徑改掉，劇情就當他走不到。
         if self.led() {
             return;
+        }
+        match self.pick.take() {
+            Some(keys::Pick::Target) => return self.on_click(pos, 2, cx),
+            Some(keys::Pick::Keys) => return self.try_keys_at(pos, cx),
+            None => {}
         }
         let (wx, wy) = self.world_px(pos);
         self.right.clear_hold();
@@ -5025,7 +5098,7 @@ impl GameView {
                     Some(n) => Some(ContRef::top(Root::Npc(n))),
                     None => return,
                 },
-                Some(Win::Stats | Win::Spells) => return,
+                Some(Win::Stats | Win::Spells | Win::CStats) => return,
                 None => match self.person_at(wx, wy) {
                     // 和原版一樣：拖到主角身上就是收進背包。
                     Some(0) if matches!(&d.src, DragSrc::Item(r, _) if r.root == Root::Inv) => return,
@@ -5979,7 +6052,14 @@ impl GameView {
             return;
         }
         if let Some((dx, dy)) = self.key_walk {
-            self.next_step = now + Duration::from_millis(if self.combat { KEY_COMBAT_STEP_MS } else { KEY_STEP_MS });
+            self.next_step = now
+                + Duration::from_millis(if self.combat {
+                    KEY_COMBAT_STEP_MS
+                } else if self.key_slow {
+                    KEY_MEDIUM_STEP_MS
+                } else {
+                    KEY_STEP_MS
+                });
             self.walk_key((dx, dy), cx);
             return;
         }
