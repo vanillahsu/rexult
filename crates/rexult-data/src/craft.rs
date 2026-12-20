@@ -159,7 +159,8 @@ fn knead(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, table: (u16, u16
 fn into_oven(objects: &mut [Vec<FixedObject>], dough: (u16, u8), center: (u16, u16), oven: (u16, u16), rand: &mut dyn FnMut(u32) -> u32) -> bool {
     let is_ready = |o: &FixedObject| o.temporary && o.shape == dough.0 && o.frame == dough.1 + 2;
     let Some(&found) = nearby(objects, center, is_ready).first() else { return false };
-    let ready = nearby(objects, oven, |o| o.shape == FOOD && o.temporary);
+    // 烤爐上已經有烤好的就不再放（展示桌上的不算）。
+    let ready = nearby(objects, oven, |o| o.shape == FOOD && o.temporary && crate::map::dist((o.tx, o.ty), oven) <= 1);
     if !ready.is_empty() {
         return false;
     }

@@ -3290,31 +3290,41 @@ fn zz_workshops() {
                     s ^= s << 17;
                     (s % u64::from(n.max(1))) as u32
                 };
-                for _ in 0..1500 {
+                for tick in 1..=2400 {
                     m.roam_npcs(&col, &closed, at, &mut rand);
                     m.advance_npcs(1, &col, &|s, f| r.has_frame(s, f));
                     m.apply_poses(&|s, f| r.has_frame(s, f));
-                }
-                let made = m.objects.iter().flatten().filter(|o| o.temporary && matches!(o.shape, 658 | 863 | 377 | 340)).count();
-                eprintln!("{code} {name}: 暫時的麵團、食物、藥水 {made} 個");
-                let me = m.npcs[who].cur;
-                let tx = i32::from(me.0) - 12;
-                let ty = i32::from(me.1) - 9;
-                let lift = col.ceiling(i32::from(me.0), i32::from(me.1), i32::from(m.npcs[who].tz)).map_or(255, |c| c.clamp(1, 255) as u8);
-                let c = r.render(&m, View { tx, ty, w: 24, h: 18, lift_cutoff: lift, layers: rexult_data::map::ALL_LAYERS });
-                let path = out.join(format!("{code}_{name}_{slot}.png"));
-                let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&path).unwrap()), c.width * 3, c.height * 3);
-                enc.set_color(png::ColorType::Rgba);
-                enc.set_depth(png::BitDepth::Eight);
-                let mut big = Vec::new();
-                for y in 0..c.height as usize * 3 {
-                    for x in 0..c.width as usize * 3 {
-                        let i = ((y / 3) * c.width as usize + x / 3) * 4;
-                        big.extend_from_slice(&c.rgba[i..i + 4]);
+                    if tick % 600 != 0 {
+                        continue;
                     }
+                    let made: Vec<_> = m.objects.iter().flatten().filter(|o| o.temporary && matches!(o.shape, 658 | 863 | 377 | 340)).map(|o| (o.shape, o.frame)).collect();
+                    let me = m.npcs[who].cur;
+                    eprintln!("{code} {name} tick {tick}: 工人在 {me:?}，暫時物件 {made:?}");
+                    if tick == 600 {
+                        let mut near: Vec<_> = rexult_data::map::chunks_near(i32::from(me.0), i32::from(me.1), 20)
+                            .flat_map(|c| m.objects[c].iter())
+                            .filter(|o| rexult_data::map::dist((o.tx, o.ty), me) <= 14 && matches!(o.shape, 633 | 890 | 1003 | 1018 | 831 | 664 | 863 | 658 | 377 | 995 | 642 | 971))
+                            .map(|o| (o.shape, o.frame, o.tx, o.ty, o.tz, o.temporary))
+                            .collect();
+                        near.sort();
+                        eprintln!("  附近的器具：{near:?}");
+                    }
+                    let (tx, ty) = (i32::from(me.0) - 16, i32::from(me.1) - 11);
+                    let lift = col.ceiling(i32::from(me.0), i32::from(me.1), i32::from(m.npcs[who].tz)).map_or(255, |c| c.clamp(1, 255) as u8);
+                    let c = r.render(&m, View { tx, ty, w: 32, h: 22, lift_cutoff: lift, layers: rexult_data::map::ALL_LAYERS });
+                    let path = out.join(format!("{code}_{name}_{tick}.png"));
+                    let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&path).unwrap()), c.width * 2, c.height * 2);
+                    enc.set_color(png::ColorType::Rgba);
+                    enc.set_depth(png::BitDepth::Eight);
+                    let mut big = Vec::new();
+                    for y in 0..c.height as usize * 2 {
+                        for x in 0..c.width as usize * 2 {
+                            let i = ((y / 2) * c.width as usize + x / 2) * 4;
+                            big.extend_from_slice(&c.rgba[i..i + 4]);
+                        }
+                    }
+                    enc.write_header().unwrap().write_image_data(&big).unwrap();
                 }
-                enc.write_header().unwrap().write_image_data(&big).unwrap();
-                eprintln!("{} → {}", path.display(), me.0);
                 break;
             }
         }
