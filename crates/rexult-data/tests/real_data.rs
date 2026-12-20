@@ -3157,3 +3157,18 @@ fn zz_timing() {
         eprintln!("TIMING {}: roam {:.3}ms (最差 {:.2}) advance {:.3}ms (最差 {:.2}) furniture {:.3}ms (最差 {:.2})", g.kind.code(), a / f, worst[0], b / f, worst[1], c / f, worst[2]);
     }
 }
+
+/// 重播的 `hurt`、`activity`、`doors` 指令各自真的會改變世界：加上指令的雜湊要和沒有指令的不同，
+/// 而且在指令之前的檢查點兩者必須一樣。
+#[test]
+fn replay_commands_change_the_world() {
+    use rexult_data::replay::{run, Script};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let base = "seed 13\nslot 6\navatar 896 1363\nticks 400\nevery 100\n";
+    let plain = run(&g, &Script::parse(base).unwrap()).unwrap();
+    for cmd in ["hurt 8", "activity 10", "doors open"] {
+        let with = run(&g, &Script::parse(&format!("{base}at 150 {cmd}\n")).unwrap()).unwrap();
+        assert_eq!(plain[0], with[0], "{cmd}：指令之前不該有差別");
+        assert_ne!(plain.last(), with.last(), "{cmd}：沒有改變世界");
+    }
+}
