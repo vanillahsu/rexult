@@ -3104,3 +3104,46 @@ fn replays_are_deterministic_and_match_the_golden_traces() {
         }
     }
 }
+
+#[test]
+#[ignore = "量效能用：cargo test --release -p rexult-data --test real_data zz_timing -- --ignored --nocapture"]
+fn zz_timing() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use std::time::Instant;
+    for (dir, at) in [("/Library/Application Support/Exult/blackgate", (939u16, 1154u16)), ("/Library/Application Support/Exult/serpentisle", (132, 48))] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        m.place_npcs(Some(3));
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        m.settle_heights(&col);
+        let closed = m.closed_door_tiles(&infos);
+        let has = |_: u16, _: u8| true;
+        let mut s = 7u64;
+        let mut rand = move |n: u32| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % u64::from(n.max(1))) as u32
+        };
+        let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+        let mut worst = [0.0f64; 3];
+        let n = 2000;
+        for _ in 0..n {
+            let t = Instant::now();
+            m.roam_npcs(&col, &closed, at, &mut rand);
+            let x = t.elapsed().as_secs_f64() * 1e3;
+            let t = Instant::now();
+            m.advance_npcs(1, &col, &has);
+            let y = t.elapsed().as_secs_f64() * 1e3;
+            let t = Instant::now();
+            m.assign_furniture(&infos, &has);
+            let z = t.elapsed().as_secs_f64() * 1e3;
+            (a, b, c) = (a + x, b + y, c + z);
+            worst = [worst[0].max(x), worst[1].max(y), worst[2].max(z)];
+        }
+        let f = n as f64;
+        eprintln!("TIMING {}: roam {:.3}ms (最差 {:.2}) advance {:.3}ms (最差 {:.2}) furniture {:.3}ms (最差 {:.2})", g.kind.code(), a / f, worst[0], b / f, worst[1], c / f, worst[2]);
+    }
+}
