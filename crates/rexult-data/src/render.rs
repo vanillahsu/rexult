@@ -46,32 +46,14 @@ pub enum Part {
     All,
     /// 只畫地形與貼地的東西（地毯、地板、血跡…），立起來的物件不畫。
     Ground,
+    /// 只畫立起來的物件（沒有地形與貼地的東西），3D 重投影用。
+    Upright,
 }
 
-/// 3D 模式的立牌：一個立著的物件，腳底在地面上的 `(x, y)`、離地 `z` 像素，圖已換成 RGBA。
-pub struct Billboard {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub width: u32,
-    pub height: u32,
-    /// 腳底（錨點）在圖內的位置。
-    pub xleft: i32,
-    pub yabove: i32,
-    pub rgba: Vec<u8>,
-    /// 外形整個落在它佔的長方體（寬、深、高，世界像素）的斜投影裡（牆、屋頂、方塊）：
-    /// 3D 時畫成真正的盒子，圖貼在頂面與南、東兩面。
-    pub solid: Option<(f32, f32, f32, u8)>,
-}
-
-/// 物件畫上去時順便寫高度圖：`base` 是整個物件的離地高度（lift × 4），`rise` 是從腳底到頂端再升的像素，
-/// `bottom` 是影格最下面那一列的螢幕列，`rows` 是影格高度。
+/// 物件畫上去時順便寫高度圖：`table` 是這個影格每個像素的離地高度（見 [`MapRenderer::height_table`]）。
 struct Depth<'a> {
     buf: &'a mut [u8],
-    base: i32,
-    rise: i32,
-    bottom: i32,
-    rows: i32,
+    table: Vec<u8>,
 }
 
 /// 輪轉的調色盤區段（Exult `rotatecolours`）：水、岩漿、火光、魔法。
@@ -426,8 +408,7 @@ impl MapRenderer {
                 None => {
                     under[at] = p;
                     if let Some(d) = depth.as_mut() {
-                        let above = (d.bottom - y).max(0);
-                        d.buf[at] = (d.base + d.rise * above / (d.rows - 1).max(1)).clamp(0, 255) as u8;
+                        d.buf[at] = d.table.get(i).copied().unwrap_or(0);
                     }
                 }
             }
@@ -447,7 +428,7 @@ impl MapRenderer {
         let (ox, oy) = (view.tx * 8, view.ty * 8);
 
         // 1. 地形。
-        let terrain_on = view.layers & crate::map::TERRAIN_LAYER != 0;
+        let terrain_on = view.layers & crate::map::TERRAIN_LAYER != 0 && self.part.get() != Part::Upright;
         for ty in view.ty..view.ty + view.h {
             if !terrain_on {
                 break;
@@ -475,7 +456,8 @@ impl MapRenderer {
                         continue;
                     }
                     if let Some(p) = self.place(o, shift) {
-                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 && !(self.part.get() == Part::Ground && p.zs > 0 && !self.lies_flat(&p.obj)) {
+                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 && !(self.part.get() == Part::Ground && p.zs > 0) && !(self.part.get() == Part::Upright && p.zs <= 0)
+                        {
                             objs.push(p);
                         }
                     }
@@ -560,10 +542,10 @@ impl MapRenderer {
                                 .enumerate()
                                 .map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) || edge.is_some_and(|c| p == u16::from(c)) { p } else { TRANSPARENT })
                                 .collect();
-                            let depth = height.as_deref_mut().map(|buf| Depth { buf, base: lft, rise: 4 * objs[i].zs.max(0), bottom: at.1 + f.height as i32 - 1, rows: f.height as i32 });
+                            let depth = height.as_deref_mut().map(|buf| Depth { buf, table: self.height_table(&objs[i], f) });
                             self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at, depth);
                         } else {
-                            let depth = height.as_deref_mut().map(|buf| Depth { buf, base: lft, rise: 4 * objs[i].zs.max(0), bottom: at.1 + f.height as i32 - 1, rows: f.height as i32 });
+                            let depth = height.as_deref_mut().map(|buf| Depth { buf, table: self.height_table(&objs[i], f) });
                             self.blit(&mut under, (w, h), o.shape, f, at, depth);
                         }
                     }
@@ -602,84 +584,54 @@ impl MapRenderer {
         canvas
     }
 
-    /// 3D 模式：又矮又寬的東西（床、長椅、矮桌）整個畫在地上，立起來的話它的頂面會變成一片牆、穿出屋外。
-    fn lies_flat(&self, o: &FixedObject) -> bool {
-        let (xs, ys, zs) = self.infos.dims(o.shape, o.frame);
-        o.kind != ObjKind::Npc && zs <= 3 && xs * ys >= 3
-    }
-
-    /// 3D 模式用：`view` 範圍內所有立起來的物件（高度大於 0），換成立牌。座標是世界像素（一格 8 像素）。
-    pub fn upright(&self, map: &WorldMap, view: View) -> Vec<Billboard> {
-        let (ox, oy) = (view.tx * 8 - 24, view.ty * 8 - 24);
-        let (rx, ry) = (ox + view.w * 8 + 48, oy + view.h * 8 + 48);
-        let chunks = |from: i32, size: i32| (from.div_euclid(16) - 3)..=((from + size).div_euclid(16) + 3);
-        let mut out = Vec::new();
-        for cy in chunks(view.ty, view.h) {
-            for cx in chunks(view.tx, view.w) {
-                let shift = (cx.div_euclid(192) * SPAN, cy.div_euclid(192) * SPAN);
-                for &o in &map.objects[(cy.rem_euclid(192) * 192 + cx.rem_euclid(192)) as usize] {
-                    if o.tz >= view.lift_cutoff || o.kind.bit() & view.layers == 0 {
-                        continue;
-                    }
-                    let Some(p) = self.place(o, shift) else { continue };
-                    if p.zs <= 0 || self.lies_flat(&o) {
-                        continue;
-                    }
-                    let (hx, hy) = (p.xright * 8 + 7, p.ynear * 8 + 7);
-                    if hx < ox || hx > rx || hy < oy || hy > ry + 64 {
-                        continue;
-                    }
-                    let mut frame = o.frame;
-                    let count = self.counts.get(o.shape as usize).copied().unwrap_or(0);
-                    if count > 1 && o.kind != ObjKind::Npc && self.infos.get(o.shape).animated && self.phase != 0 {
-                        frame = animated_frame(o.shape, o.frame, count, self.phase);
-                    }
-                    let Some(f) = self.frame(o.shape, frame) else { continue };
-                    let mut rgba = vec![0u8; (f.width * f.height * 4) as usize];
-                    for (px, &c) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&f.pixels) {
-                        if c != TRANSPARENT {
-                            let [r, g, b] = self.palette.rgb(cycled(c as u8, self.phase / 2));
-                            *px = [r, g, b, 255];
-                        }
-                    }
-                    // 長方體的斜投影：點 (x, y, z)（相對腳底右下角）落在 (x - z, y - z)。
-                    // 每個不透明像素可能是頂面、南面或東面上的點；找最少的面蓋住 97% 以上的像素。
-                    let (bw, bd, bh) = (((p.xright - p.xleft + 1) * 8 - 1) as f32, ((p.ynear - p.yfar + 1) * 8 - 1) as f32, (4 * p.zs) as f32);
-                    let within = |v: f32, lo: f32, hi: f32| v >= lo - 1.0 && v <= hi + 1.0;
-                    // 每個影格格子可能落在哪些面上；`opaque` 的才算被圖佔住。
-                    let cells: Vec<(u8, bool)> = f
-                        .pixels
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &c)| {
-                            let (dx, dy) = ((i as u32 % f.width) as f32 - f.xleft as f32, (i as u32 / f.width) as f32 - f.yabove as f32);
-                            let mut m = 0u8;
-                            if within(dx + bh, -bw, 0.0) && within(dy + bh, -bd, 0.0) {
-                                m |= 1; // 頂面
-                            }
-                            if within(-dy, 0.0, bh) && within(dx - dy, -bw, 0.0) {
-                                m |= 2; // 南面
-                            }
-                            if within(-dx, 0.0, bh) && within(dy - dx, -bd, 0.0) {
-                                m |= 4; // 東面
-                            }
-                            (m, c != TRANSPARENT)
-                        })
-                        .collect();
-                    let opaque = cells.iter().filter(|c| c.1).count();
-                    // 蓋住 97% 以上的像素，而且圖要把這些面的投影區填得夠滿（門、窗板這種薄片不會被當成整個盒子）。
-                    let fits = |mask: u8| {
-                        let covered = cells.iter().filter(|c| c.1 && c.0 & mask != 0).count();
-                        let area = cells.iter().filter(|c| c.0 & mask != 0).count();
-                        covered * 100 >= opaque * 97 && covered * 100 >= area * 55
-                    };
-                    let mask = [1u8, 2, 4, 3, 5, 6, 7].into_iter().find(|&m| fits(m));
-                    let solid = mask.filter(|_| o.kind != ObjKind::Npc && opaque > 0).map(|m| (bw, bd, bh, m));
-                    out.push(Billboard { x: hx as f32, y: hy as f32, z: 4.0 * o.tz as f32, width: f.width, height: f.height, xleft: f.xleft, yabove: f.yabove, rgba, solid });
-                }
+    /// 物件每個像素的離地高度（世界像素，含物件本身的 lift）。
+    ///
+    /// 斜 45° 的原圖裡，點 `(x, y, z)` 畫在 `(x - z, y - z)`：所以相對腳底（錨點）的圖內位置 `(dx, dy)`
+    /// 在頂面上時高度是整個物件的高，在南面上是 `-dy`，在東面上是 `-dx`。物件的圖若落不進任何長方體
+    /// （人、樹…），當成一張立著的卡片：高度 `-dy`。
+    fn height_table(&self, p: &Placed, f: &Frame) -> Vec<u8> {
+        let base = 4 * p.obj.tz as i32;
+        let (bw, bd, bh) = (((p.xright - p.xleft + 1) * 8 - 1) as f32, ((p.ynear - p.yfar + 1) * 8 - 1) as f32, (4 * p.zs) as f32);
+        let within = |v: f32, lo: f32, hi: f32| v >= lo - 1.0 && v <= hi + 1.0;
+        let faces = |dx: f32, dy: f32| {
+            let mut m = 0u8;
+            if within(dx + bh, -bw, 0.0) && within(dy + bh, -bd, 0.0) {
+                m |= 1; // 頂面
             }
-        }
-        out
+            if within(-dy, 0.0, bh) && within(dx - dy, -bw, 0.0) {
+                m |= 2; // 南面
+            }
+            if within(-dx, 0.0, bh) && within(dy - dx, -bd, 0.0) {
+                m |= 4; // 東面
+            }
+            m
+        };
+        let at = |i: usize| ((i as u32 % f.width) as f32 - f.xleft as f32, (i as u32 / f.width) as f32 - f.yabove as f32);
+        let cells: Vec<(u8, bool)> = f.pixels.iter().enumerate().map(|(i, &c)| (faces(at(i).0, at(i).1), c != TRANSPARENT)).collect();
+        let opaque = cells.iter().filter(|c| c.1).count();
+        // 最少的面蓋住 97% 以上的像素，而且圖把這些面的投影區填滿 55% 以上（薄片不會被當成整個盒子）。
+        let fits = |mask: u8| {
+            let covered = cells.iter().filter(|c| c.1 && c.0 & mask != 0).count();
+            let area = cells.iter().filter(|c| c.0 & mask != 0).count();
+            covered * 100 >= opaque * 97 && covered * 100 >= area * 55
+        };
+        let mask = if p.obj.kind == ObjKind::Npc || opaque == 0 { None } else { [1u8, 2, 4, 3, 5, 6].into_iter().find(|&m| fits(m)).or(Some(7)) };
+        (0..f.pixels.len())
+            .map(|i| {
+                let (dx, dy) = at(i);
+                let m = cells[i].0 & mask.unwrap_or(0);
+                let z = if m & 1 != 0 {
+                    bh
+                } else if m & 2 != 0 {
+                    -dy
+                } else if m & 4 != 0 {
+                    -dx
+                } else {
+                    -dy
+                };
+                (base as f32 + z.max(0.0)).clamp(0.0, 255.0) as u8
+            })
+            .collect()
     }
 
     /// 上次畫出的畫面需不需要跟著時間重畫。
