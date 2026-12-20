@@ -126,6 +126,12 @@ fn map_renders() {
         }
         let c = r.render(&map, View { tx: 880, ty: 1090, w: 64, h: 44, lift_cutoff: 255, layers: rexult_data::map::ALL_LAYERS });
         assert!(c.rgba.chunks(4).filter(|p| p[3] != 0).count() > 100_000, "畫面幾乎是空的");
+        // 小地圖：每個 chunk 一個像素，大部分有顏色，而且不是單一色。
+        let mini = r.minimap(&map);
+        assert_eq!((mini.width, mini.height), (192, 192));
+        let drawn: std::collections::HashSet<[u8; 3]> = mini.rgba.chunks(4).filter(|p| p[3] != 0).map(|p| [p[0], p[1], p[2]]).collect();
+        assert!(mini.rgba.chunks(4).filter(|p| p[3] != 0).count() > 192 * 192 / 3, "小地圖大半是空的");
+        assert!(drawn.len() > 50, "小地圖顏色太單調：{}", drawn.len());
     }
 }
 
