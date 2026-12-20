@@ -40,6 +40,8 @@ impl TalkView {
         let red = rgb(0xff4040);
         let state = self.state.clone();
         let advance_on_click = matches!(state, State::Click);
+        // 主角的臉只在選話時出現（Exult 的 `choices_active`）；平時畫出來會壓在說話的 NPC 臉上。
+        let choosing = matches!(state, State::Choice(_));
         // 一張臉一格；沒有臉時（告示、書…）只有一段字。
         type Slot = (usize, Option<(i64, i64)>, Vec<(bool, String)>);
         let slots: Vec<Slot> = if self.faces_on.slots.is_empty() {
@@ -172,7 +174,7 @@ impl TalkView {
             (x, y)
         };
         mx = mx.min(LAYER_W - aw_px);
-        if let Some(im) = avatar {
+        if let Some(im) = avatar.filter(|_| choosing) {
             out.push(div().absolute().left(px(ox + mx * k)).top(px(oy + my * k)).child(img(im).w(px(aw_px * k)).h(px(ah_px * k))).into_any_element());
         }
         let (tx, ty) = (mx + aw_px + if aw_px > 0.0 { 8.0 } else { 0.0 }, my + 4.0);
