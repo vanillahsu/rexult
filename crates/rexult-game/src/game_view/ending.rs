@@ -7,9 +7,9 @@
 
 use super::bg_intro::{self as bg, Art};
 use super::*;
+use crate::clock::Instant;
 use rexult_data::fli::{self, Fli};
 use rexult_data::translation::VoiceCaptions;
-use std::time::Instant;
 
 /// FLI 一格的毫秒數（原版速度值 7）。
 const FRAME_MS: u64 = 70;

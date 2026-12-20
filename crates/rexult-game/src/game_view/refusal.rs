@@ -1,6 +1,7 @@
 //! 放下或拖動做不到時的回饋：游標閃一下、有些附失敗聲（Exult `drag.cc`、`Mouse::flash_shape`）。
 
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 use gpui_kit::Context;
 

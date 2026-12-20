@@ -46,8 +46,20 @@ enum State {
     Finished(String),
 }
 
-/// 亂數種子：現在時刻。
+/// 固定的亂數種子（0 = 沒固定）。重播與測試用，讓每次開遊戲的骰子都一樣。
+static FIXED_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 固定亂數種子；`0` 恢復用現在時刻。
+pub fn fix_seed(seed: u64) {
+    FIXED_SEED.store(seed, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 亂數種子：固定過就用固定的，否則是現在時刻。
 pub fn clock_seed() -> u64 {
+    let fixed = FIXED_SEED.load(std::sync::atomic::Ordering::Relaxed);
+    if fixed != 0 {
+        return fixed;
+    }
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64 | 1)
 }
 

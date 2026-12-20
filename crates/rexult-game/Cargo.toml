@@ -19,5 +19,8 @@ cpal = "0.15"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor"] }
 
+[dev-dependencies]
+gpui-kit = { version = "0.12", features = ["test-support"] }
+
 [lints]
 workspace = true

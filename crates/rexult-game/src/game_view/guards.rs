@@ -194,7 +194,7 @@ impl GameView {
         if self.last_cry.is_some_and(|t| t.elapsed() < CRY_PAUSE) && repeat != 0 {
             return;
         }
-        self.last_cry = Some(std::time::Instant::now());
+        self.last_cry = Some(crate::clock::Instant::now());
         let Ok(l) = &self.data else { return };
         let Some((at, az)) = l.map.npcs.first().map(|a| (a.cur, a.tz)) else { return };
         let dungeon = l.map.in_dungeon(if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate }, &l.infos, (at.0, at.1, az));

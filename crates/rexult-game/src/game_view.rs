@@ -1,6 +1,7 @@
 //! 「遊戲」分頁：最小可玩迴圈——主角在世界裡用方向鍵走動（有碰撞）、鏡頭跟隨、NPC 依日程活動，
 //! 按空白鍵與附近的 NPC 對話（對話框用系統字型顯示繁體中文，可套用目前的譯文）。
 
+use crate::clock::Instant;
 use crate::mouse::{self, Release, RightMouse};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{button::*, h_flex, v_flex, ActiveTheme};
@@ -24,7 +25,7 @@ use rexult_data::walk::Collision;
 use rexult_ui::make_image;
 use rexult_ui::talk_view::{CloseTalk, TalkView};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// usecode 把身上的東西換了外形（點火把：595 → 701）時，穿戴記錄跟著換。
 fn follow_reshaped(worn: &mut [(u8, u16)], old: &[Item], new: &[Item]) {
@@ -260,6 +261,8 @@ mod flights;
 mod front;
 mod guards;
 mod gumps;
+#[cfg(test)]
+mod headless;
 mod notes;
 use gumps::{actor_slot_pos, container_gump, pd_spot, CursorArt, GumpArt};
 mod hunger;
@@ -622,7 +625,7 @@ pub struct GameView {
     hurt: hurt::Hurt,
     sounds: sounds::Queued,
     /// 游標正在閃的影格與到什麼時候。
-    flash: Option<(usize, std::time::Instant)>,
+    flash: Option<(usize, Instant)>,
     /// 開著的容器視窗的擺放區：（視窗, 熱點 x, y, 區域）。
     areas: Vec<(Win, f32, f32, placing::Area)>,
     /// 按住右鍵：朝滑鼠方向持續走。
@@ -708,7 +711,7 @@ pub struct GameView {
     hunger: hunger::Hunger,
     saves: saves::Saves,
     /// 上一次有人呼救的時間。
-    last_cry: Option<std::time::Instant>,
+    last_cry: Option<Instant>,
     /// 按住右鍵走路中（上一步有走成）。
     striding: bool,
     /// 念力法術指定的函式：下次被呼叫時算雙擊。

@@ -2,11 +2,11 @@
 //! `new_game`、`TextScroller`）。圖形、字型和文字都在執行時讀 `MAINSHP.FLX`。
 
 use super::*;
+use crate::clock::Instant;
 use rexult_data::flex::Flex;
 use rexult_data::palette::Palette;
 use rexult_data::shape::{parse_shape, Frame, TRANSPARENT};
 use std::collections::HashMap;
-use std::time::Instant;
 
 const W: i32 = 320;
 const H: i32 = 200;

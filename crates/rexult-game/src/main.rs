@@ -10,6 +10,7 @@ use rexult_data::translation::{load_sign_captions, load_voice_captions, Translat
 use std::path::PathBuf;
 
 mod audio;
+mod clock;
 mod game_view;
 mod mouse;
 mod paths;

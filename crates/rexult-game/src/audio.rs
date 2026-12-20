@@ -7,6 +7,9 @@ use rexult_data::game::GameKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// 測試與重播不開喇叭。
+pub static SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const SPEECH_GAIN: f32 = 0.6;
 /// 貼著聲源時的主音量（和其他音效相同）。
 const AMBIENT_GAIN: f32 = 0.6;
@@ -199,6 +202,9 @@ impl Music {
     }
 
     fn open_stream(player: Arc<Mutex<synth::Player>>, effects: [Arc<Mutex<synth::Player>>; 2], recorded: [Channel; 3]) -> Result<cpal::Stream, String> {
+        if SILENT.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("靜音模式".into());
+        }
         let host = cpal::default_host();
         let dev = host.default_output_device().ok_or("找不到輸出裝置")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?;

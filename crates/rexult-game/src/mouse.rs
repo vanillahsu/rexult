@@ -1,6 +1,7 @@
 //! 右鍵走路的純邏輯（仿 Exult `exult.cc`／`mouse.cc`／`Game_window::start_actor_alt`）。
 
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 /// 兩次右鍵放開在這個間隔內算雙擊（Exult 的 `last_b3_click`）。
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);

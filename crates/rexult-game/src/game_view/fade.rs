@@ -1,6 +1,7 @@
 //! usecode 的 `fade_palette`：世界畫面淡出、淡入（Exult `Palette::fade`，每個 cycle 20 ms）。
 
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 /// 淡出後多久沒有任何劇情在進行就自動淡入（以日程 tick 計），免得畫面一直黑著。
 const STUCK_TICKS: u16 = 20;

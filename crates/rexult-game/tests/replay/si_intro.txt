@@ -1,0 +1,11 @@
+# 蛇島：新遊戲，開場對話走完，再原地等一下。
+game si
+seed 7
+start
+digest
+wait 6000
+digest
+talk
+digest
+wait 3000
+digest
