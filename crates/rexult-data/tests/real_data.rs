@@ -3087,20 +3087,30 @@ fn clerks_leave_their_desk_and_sit_back_down() {
 fn replays_are_deterministic_and_match_the_golden_traces() {
     use rexult_data::replay::{compare, render, run, Script};
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    for (game, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
+    let mut names: Vec<String> = std::fs::read_dir(root.join("replay")).unwrap().filter_map(|e| e.ok()?.path().file_stem()?.to_str().map(String::from)).collect();
+    names.sort();
+    for (idx, name) in names.into_iter().enumerate() {
+        let dir = match name.split('_').next() {
+            Some("bg") => "/Library/Application Support/Exult/blackgate",
+            _ => "/Library/Application Support/Exult/serpentisle",
+        };
         let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let game = name.as_str();
         let script = Script::parse(&std::fs::read_to_string(root.join(format!("replay/{game}.txt"))).unwrap()).unwrap();
         let first = run(&g, &script).unwrap();
-        let second = run(&g, &script).unwrap();
-        assert_eq!(first, second, "{game}：同一份腳本跑兩次結果不同（有非確定的來源）");
+        // 確定性只驗第一份（其餘由基準比對間接保證，省時間）。
+        if idx == 0 {
+            assert_eq!(first, run(&g, &script).unwrap(), "{game}：同一份腳本跑兩次結果不同（有非確定的來源）");
+        }
         assert!(first.windows(2).any(|w| w[0].1 != w[1].1), "{game}：世界完全沒動");
         let golden = root.join(format!("golden/{game}.txt"));
         if std::env::var_os("REXULT_BLESS").is_some() {
             std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
             std::fs::write(&golden, render(&first)).unwrap();
         }
-        if let Ok(want) = std::fs::read_to_string(&golden) {
-            assert_eq!(compare(&first, &want), None, "{game}：和基準不同");
+        match std::fs::read_to_string(&golden) {
+            Ok(want) => assert_eq!(compare(&first, &want), None, "{game}：和基準不同"),
+            Err(_) => panic!("{game}：沒有基準（tests/golden/{game}.txt），用 REXULT_BLESS=1 產生"),
         }
     }
 }

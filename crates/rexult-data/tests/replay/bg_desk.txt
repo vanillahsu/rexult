@@ -1,0 +1,8 @@
+# 黑門：辦公的人，中途改派別的活動再換回來。
+seed 9
+slot 3
+avatar 970 1297
+ticks 2000
+every 250
+at 800 activity 12
+at 1400 activity 30

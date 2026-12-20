@@ -1,0 +1,7 @@
+# 黑門：決鬥場附近，中途讓決鬥的人受傷。
+seed 5
+slot 4
+avatar 406 2508
+ticks 2000
+every 250
+at 800 hurt 4

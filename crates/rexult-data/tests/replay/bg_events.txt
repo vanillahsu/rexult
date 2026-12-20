@@ -1,0 +1,11 @@
+# 黑門：鬧區裡開關門、改活動、受傷。
+seed 13
+slot 6
+avatar 896 1363
+ticks 2500
+every 250
+at 400 doors open
+at 900 activity 10
+at 1300 hurt 8
+at 1700 doors close
+at 2000 slot 7

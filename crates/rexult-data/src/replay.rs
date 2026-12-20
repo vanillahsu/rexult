@@ -12,6 +12,9 @@
 //! every 250       每幾個 tick 記一次雜湊
 //! at 600 slot 4   第 600 個 tick 換到時段 4
 //! at 900 avatar 1010 520   第 900 個 tick 把聖者搬到這裡
+//! at 500 hurt 6           聖者 20 格內的 NPC 各扣 6 點血（最少留 1）
+//! at 500 activity 23      聖者 20 格內的 NPC 改做日程活動 23
+//! at 500 doors open       聖者 20 格內的門全部打開（`close` 是關上，上鎖的不動）
 //! ```
 //! 只模擬 `rexult-data` 這一層；視窗、輸入事件、戰鬥與 usecode 對話不在裡面。
 
@@ -23,7 +26,16 @@ use crate::{fmt_err, Result};
 pub enum Command {
     Slot(u8),
     Avatar(u16, u16),
+    /// 聖者附近的 NPC 各扣這麼多血。
+    Hurt(i64),
+    /// 聖者附近的 NPC 改做這個日程活動。
+    Activity(u8),
+    /// 聖者附近的門全部開（`true`）或關。
+    Doors(bool),
 }
+
+/// 「聖者附近」的範圍（格）。
+const NEAR: i32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Script {
@@ -49,6 +61,13 @@ impl Script {
                 match w.get(i).copied() {
                     Some("slot") => Ok(Command::Slot(num(i + 1)?.min(7) as u8)),
                     Some("avatar") => Ok(Command::Avatar(num(i + 1)? as u16, num(i + 2)? as u16)),
+                    Some("hurt") => Ok(Command::Hurt(i64::from(num(i + 1)?))),
+                    Some("activity") => Ok(Command::Activity(num(i + 1)?.min(255) as u8)),
+                    Some("doors") => match w.get(i + 1).copied() {
+                        Some("open") => Ok(Command::Doors(true)),
+                        Some("close") => Ok(Command::Doors(false)),
+                        _ => fmt_err("腳本", format!("第 {} 行：doors 要接 open 或 close", no + 1)),
+                    },
                     _ => fmt_err("腳本", format!("第 {} 行：看不懂 {line}", no + 1)),
                 }
             };
@@ -107,7 +126,8 @@ pub fn run(game: &GameDir, script: &Script) -> Result<Vec<(u32, u64)>> {
     m.place_npcs(Some(script.slot));
     let col = crate::walk::Collision::build(&m, &infos);
     m.settle_heights(&col);
-    let closed = m.closed_door_tiles(&infos);
+    let mut col = col;
+    let mut closed = m.closed_door_tiles(&infos);
     let has = |_: u16, _: u8| true;
     let mut state = script.seed | 1;
     let mut rand = move |n: u32| {
@@ -133,6 +153,26 @@ pub fn run(game: &GameDir, script: &Script) -> Result<Vec<(u32, u64)>> {
                     if let Some(a) = m.npcs.first_mut() {
                         a.cur = at;
                     }
+                }
+                Command::Hurt(hp) => {
+                    for n in m.npcs.iter_mut().skip(1).filter(|n| !n.unused && n.shape != 0 && crate::map::dist(n.cur, at) <= NEAR) {
+                        n.props[3] = (n.props[3] - hp).max(1);
+                    }
+                }
+                Command::Activity(kind) => {
+                    for n in m.npcs.iter_mut().skip(1).filter(|n| !n.unused && n.shape != 0 && crate::map::dist(n.cur, at) <= NEAR) {
+                        n.set_activity(*kind, &has);
+                    }
+                }
+                Command::Doors(open) => {
+                    for (ci, i) in m.doors_near(&infos, at.0, at.1, NEAR) {
+                        let closed_now = WorldMap::door_is_closed(&m.objects[ci][i]);
+                        if closed_now == *open {
+                            m.toggle_door(ci, i);
+                        }
+                    }
+                    col = crate::walk::Collision::build(&m, &infos);
+                    closed = m.closed_door_tiles(&infos);
                 }
             }
             next += 1;
@@ -172,6 +212,9 @@ mod tests {
         let s = Script::parse("# 註解\nseed 9\nslot 2\navatar 10 20\nticks 500\nevery 100\nat 300 slot 5 # 換時段\nat 100 avatar 1 2\n").unwrap();
         assert_eq!((s.seed, s.slot, s.avatar, s.ticks, s.every), (9, 2, Some((10, 20)), 500, 100));
         assert_eq!(s.events, vec![(100, Command::Avatar(1, 2)), (300, Command::Slot(5))], "依 tick 排序");
+        let t = Script::parse("at 5 hurt 3\nat 6 activity 23\nat 7 doors open\nat 8 doors close").unwrap();
+        assert_eq!(t.events.iter().map(|e| e.1.clone()).collect::<Vec<_>>(), vec![Command::Hurt(3), Command::Activity(23), Command::Doors(true), Command::Doors(false)]);
+        assert!(Script::parse("at 5 doors ajar").is_err());
         assert!(Script::parse("jump 3").is_err());
         assert!(Script::parse("at 5 dance").is_err());
         assert!(Script::parse("ticks").is_err());

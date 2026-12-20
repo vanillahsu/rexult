@@ -1,0 +1,8 @@
+# 蛇島：決鬥的人。
+seed 19
+slot 3
+avatar 982 2690
+ticks 2000
+every 250
+at 900 hurt 3
+at 1300 slot 5

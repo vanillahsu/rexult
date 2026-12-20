@@ -1,0 +1,8 @@
+# 蛇島：旅店。
+seed 17
+slot 2
+avatar 1052 2646
+ticks 2500
+every 250
+at 1200 slot 3
+at 1800 slot 6
