@@ -350,6 +350,7 @@ impl Render for GameView {
                                 t.dirty = true;
                                 cx.notify();
                             }
+                            "e" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat_ending(cx),
                             // Exult：Alt 加減亮度。
                             "+" | "=" | "-" | "_" if ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.control => t.change_gamma(matches!(k, "+" | "="), cx),
                             // Exult：Ctrl-G 換性別。

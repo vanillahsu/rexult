@@ -146,6 +146,8 @@ pub(super) struct Ending {
     show: &'static str,
     /// 正在（或剛剛）念的語音與開始時間。
     voice: Option<(usize, Instant)>,
+    /// 作弊鍵看的：看完不算通關。
+    cheat: bool,
 }
 
 impl GameView {
@@ -159,6 +161,15 @@ impl GameView {
         if won {
             // 主選單從此多一個「看結局」。
             self.set_front_flag("endgame");
+        }
+    }
+
+    /// Exult 的 `show_endgame` 作弊（Ctrl-Alt-E）：直接看勝利結局，播完回到遊戲；不解鎖主選單的「看結局」。
+    pub(super) fn cheat_ending(&mut self, cx: &mut Context<Self>) {
+        let (cues, data, score): (_, &str, &str) = if self.is_si { (WON_SERPENT, "INTRO.DAT", "R_SEND.XMI") } else { (WON, "ENDGAME.DAT", "ENDSCORE.XMI") };
+        self.begin_show(cues, data, score, cx);
+        if let Some(e) = &mut self.ending {
+            e.cheat = true;
         }
     }
 
@@ -218,8 +229,23 @@ impl GameView {
         self.music.hush();
         // 片頭沒有字卡，所以段落名固定用結局的就好。
         let cues = playable(cues, &self.voice_captions, "endgame");
-        self.ending =
-            Some(Ending { cues, at: 0, since: Instant::now(), started: false, flis, voices, score, songs: Vec::new(), resume, shown: None, art: None, from_menu: false, show: "endgame", voice: None });
+        self.ending = Some(Ending {
+            cues,
+            at: 0,
+            since: Instant::now(),
+            started: false,
+            flis,
+            voices,
+            score,
+            songs: Vec::new(),
+            resume,
+            shown: None,
+            art: None,
+            from_menu: false,
+            show: "endgame",
+            voice: None,
+            cheat: false,
+        });
         cx.notify();
     }
 
@@ -233,13 +259,13 @@ impl GameView {
         } else if e.at + 1 < e.cues.len() {
             (e.at, e.since, e.started) = (e.cues.len() - 1, Instant::now(), false);
         } else {
-            let resume = e.resume;
+            let (resume, cheat) = (e.resume, e.cheat);
             self.ending = None;
             self.music.stop();
             if let Some(t) = resume {
                 self.music.play(t as i64, true);
             }
-            self.status = "遊戲通關；要從頭再玩請重新開啟程式".into();
+            self.status = if cheat { "結局看完了" } else { "遊戲通關；要從頭再玩請重新開啟程式" }.into();
         }
         cx.notify();
     }
