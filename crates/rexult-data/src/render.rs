@@ -472,7 +472,7 @@ impl MapRenderer {
                         continue;
                     }
                     if let Some(p) = self.place(o, shift) {
-                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 && !(self.part.get() == Part::Ground && p.zs > 0) {
+                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 && !(self.part.get() == Part::Ground && p.zs > 0 && !self.lies_flat(&p.obj)) {
                             objs.push(p);
                         }
                     }
@@ -599,6 +599,12 @@ impl MapRenderer {
         canvas
     }
 
+    /// 3D 模式：又矮又寬的東西（床、長椅、矮桌）整個畫在地上，立起來的話它的頂面會變成一片牆、穿出屋外。
+    fn lies_flat(&self, o: &FixedObject) -> bool {
+        let (xs, ys, zs) = self.infos.dims(o.shape, o.frame);
+        o.kind != ObjKind::Npc && zs <= 3 && xs * ys >= 3
+    }
+
     /// 3D 模式用：`view` 範圍內所有立起來的物件（高度大於 0），換成立牌。座標是世界像素（一格 8 像素）。
     pub fn upright(&self, map: &WorldMap, view: View) -> Vec<Billboard> {
         let (ox, oy) = (view.tx * 8 - 24, view.ty * 8 - 24);
@@ -613,7 +619,7 @@ impl MapRenderer {
                         continue;
                     }
                     let Some(p) = self.place(o, shift) else { continue };
-                    if p.zs <= 0 {
+                    if p.zs <= 0 || self.lies_flat(&o) {
                         continue;
                     }
                     let (hx, hy) = (p.xright * 8 + 7, p.ynear * 8 + 7);
