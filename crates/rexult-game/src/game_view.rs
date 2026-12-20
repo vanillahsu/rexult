@@ -2626,9 +2626,12 @@ impl GameView {
                             cx.stop_propagation();
                         } else {
                             t.status = name.clone().into();
+                            t.labels.clear();
                             t.add_label(label_at, name.clone());
                             t.drag = Some(Drag { src: DragSrc::Item(owner.clone(), n), shape, frame, start: ev.position, pos: ev.position, active: false, amount: None });
                             cx.notify();
+                            // 別讓點擊穿到下面的世界，否則地上的東西會跟著顯示第二個名字。
+                            cx.stop_propagation();
                         }
                     }),
                 )
