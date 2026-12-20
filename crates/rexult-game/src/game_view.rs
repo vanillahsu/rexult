@@ -5377,6 +5377,9 @@ impl GameView {
             let base = l.base_npcs;
             self.talk.update(cx, |t, _| t.forget_monsters(base));
         }
+        if let Ok(l) = &mut self.data {
+            l.map.put_down_carried();
+        }
         let (gflags, npc_flags) = self.talk.update(cx, |t, _| t.export_state())?;
         let Ok(l) = &self.data else { return None };
         let a = l.map.npcs.first()?;

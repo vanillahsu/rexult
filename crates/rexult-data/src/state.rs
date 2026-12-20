@@ -2165,6 +2165,19 @@ impl WorldMap {
         }
     }
 
+    /// 服務生手上帶著的瓶、杯、鍋全部放在他腳邊（存檔前呼叫，否則讀檔後東西就消失了）。
+    pub fn put_down_carried(&mut self) {
+        let mut who: Vec<usize> = self.waiters.keys().copied().collect();
+        who.sort_unstable();
+        for i in who {
+            let Some(n) = self.npcs.get(i) else { continue };
+            let at = (n.cur.0, n.cur.1, n.tz);
+            if let Some(w) = self.waiters.get_mut(&i) {
+                waiter::put_down(&mut self.objects, w, at);
+            }
+        }
+    }
+
     /// 讓這個人歇 `pause` 個 tick（走動類日程的暫停）。
     pub fn rest(&mut self, who: usize, pause: u8) {
         if let Some(roam) = self.npcs.get_mut(who).and_then(|n| n.roam.as_mut()) {

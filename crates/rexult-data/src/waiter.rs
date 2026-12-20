@@ -443,3 +443,24 @@ mod tests {
         assert_eq!((shapes(&m.objects, PLATE), shapes(&m.objects, FOOD)), (0, 0), "盤子與食物都收了");
     }
 }
+
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+    use crate::map::WorldMap;
+    use crate::monsters::MonsterInfo;
+
+    /// 存檔前放下手上的東西：東西回到服務生腳邊，不會憑空消失，也不會放兩次。
+    #[test]
+    fn carried_items_are_put_down_before_saving() {
+        let mut m = WorldMap { objects: vec![Vec::new(); 192 * 192], ..Default::default() };
+        let who = m.spawn_monster(String::new(), 721, 0, (100, 100, 0), 1, &MonsterInfo::default());
+        m.waiters.insert(who, Waiter { carried: vec![(616, 1), (944, 0)], ..Default::default() });
+        m.put_down_carried();
+        m.put_down_carried();
+        let mut on_floor: Vec<_> = m.objects.iter().flatten().map(|o| (o.shape, o.frame, (o.tx, o.ty), o.temporary)).collect();
+        on_floor.sort();
+        assert_eq!(on_floor, vec![(616, 1, (100, 100), false), (944, 0, (100, 100), false)]);
+        assert!(m.waiters[&who].carried.is_empty());
+    }
+}
