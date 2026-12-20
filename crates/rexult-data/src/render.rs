@@ -627,7 +627,8 @@ impl MapRenderer {
                 } else if m & 4 != 0 {
                     -dx
                 } else {
-                    -dy
+                    // 立著的卡片：離腳底越遠越高，但不會高過物件本身（超出的部分當成頂面）。
+                    (-dy).min(bh)
                 };
                 (base as f32 + z.max(0.0)).clamp(0.0, 255.0) as u8
             })
