@@ -488,7 +488,7 @@ struct Drag {
 /// 物件 usecode 的快照：`map[k]` = 快照第 k 個物件在世界裡的（chunk 索引, 位置, 種類）。
 /// 執行 usecode 時的 `item` 是什麼。
 #[derive(Clone, Copy)]
-enum Caller {
+pub(super) enum Caller {
     /// 沒有對應世界物件的（蛋）。
     Egg,
     Npc(usize),
@@ -3913,7 +3913,7 @@ impl GameView {
     }
 
     /// 聖者的性別決定外形、臉與 usecode 的 `is_pc_female`。
-    fn set_gender(&mut self, female: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_gender(&mut self, female: bool, cx: &mut Context<Self>) {
         self.female = female;
         if let Ok(l) = &mut self.data {
             let r = &l.renderer;
@@ -4111,7 +4111,7 @@ impl GameView {
         self.run_function(c.function, c.at, (c.shape, c.frame), c.event, who, cx);
     }
 
-    fn run_function(&mut self, fun: u16, (x, y, z): (u16, u16, u8), (shape, frame): (u16, u8), event: i64, who: Caller, cx: &mut Context<Self>) {
+    pub(super) fn run_function(&mut self, fun: u16, (x, y, z): (u16, u16, u8), (shape, frame): (u16, u8), event: i64, who: Caller, cx: &mut Context<Self>) {
         use rexult_data::map::ObjKind;
         if self.talking || self.session.is_some() || !self.talk.read(cx).has_function(fun as u32) {
             return;

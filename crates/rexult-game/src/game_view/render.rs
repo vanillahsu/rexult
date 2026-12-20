@@ -239,7 +239,8 @@ impl Render for GameView {
                             }
                             return;
                         }
-                        if k == "q" && ev.keystroke.modifiers.platform {
+                        // Exult：Alt-Q／Alt-X 離開。
+                        if matches!(k, "q" | "x") && (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.alt) {
                             t.confirm_quit = true;
                             cx.notify();
                             return;
@@ -338,6 +339,8 @@ impl Render for GameView {
                             "i" if ev.keystroke.modifiers.alt => t.cheat("3", cx),
                             "h" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat("4", cx),
                             "l" if ev.keystroke.modifiers.control => t.cheat("5", cx),
+                            // Exult：Ctrl-G 換性別。
+                            "g" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.set_gender(!t.female, cx),
                             "m" if ev.keystroke.modifiers.control => t.cheat("6", cx),
                             "t" if ev.keystroke.modifiers.control => t.cheat("7", cx),
                             "f3" => t.cheat("8", cx),

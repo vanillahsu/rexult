@@ -37,6 +37,8 @@ pub(super) enum Pick {
 }
 
 /// 食物與飲料的外形（Exult `ActionUseFood`）。
+/// 蛇島 F 鍵呼叫的 usecode 函式。
+const FEED_FUNCTION: u32 = 1557;
 const FOOD: u16 = 377;
 const DRINK: u16 = 616;
 /// 算盤與開鎖器。
@@ -62,6 +64,12 @@ fn key_path(items: &[Item], quality: u8) -> Option<Vec<usize>> {
 impl GameView {
     /// `F`：吃一份東西，沒有食物就喝飲料（Exult `activate_item(377) || activate_item(616)`）。
     pub(super) fn use_food(&mut self, cx: &mut Context<Self>) {
+        // 蛇島：Exult 的 F 是 `call_usecode 1557 0`（餵食），沒有對應物品、事件 0。
+        if self.is_si && self.talk.read(cx).has_function(FEED_FUNCTION) {
+            let Some(at) = self.data.as_ref().ok().and_then(|l| l.map.npcs.first().map(|a| (a.cur.0, a.cur.1, a.tz))) else { return };
+            self.run_function(FEED_FUNCTION as u16, at, (0, 0), 0, super::Caller::Egg, cx);
+            return;
+        }
         match path_of(&self.inventory, (FOOD, None)).or_else(|| path_of(&self.inventory, (DRINK, None))) {
             Some(p) => self.use_item(p, cx),
             None => {
