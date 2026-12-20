@@ -59,6 +59,9 @@ pub struct Billboard {
     pub xleft: i32,
     pub yabove: i32,
     pub rgba: Vec<u8>,
+    /// 外形整個落在它佔的長方體（寬、深、高，世界像素）的斜投影裡（牆、屋頂、方塊）：
+    /// 3D 時畫成真正的盒子，圖貼在頂面與南、東兩面。
+    pub solid: Option<(f32, f32, f32)>,
 }
 
 /// 物件畫上去時順便寫高度圖：`base` 是整個物件的離地高度（lift × 4），`rise` 是從腳底到頂端再升的像素，
@@ -639,7 +642,22 @@ impl MapRenderer {
                             *px = [r, g, b, 255];
                         }
                     }
-                    out.push(Billboard { x: hx as f32, y: hy as f32, z: 4.0 * o.tz as f32, width: f.width, height: f.height, xleft: f.xleft, yabove: f.yabove, rgba });
+                    // 長方體的斜投影：點 (x, y, z)（相對腳底右下角）落在 (x - z, y - z)。
+                    let (bw, bd, bh) = (((p.xright - p.xleft + 1) * 8 - 1) as f32, ((p.ynear - p.yfar + 1) * 8 - 1) as f32, (4 * p.zs) as f32);
+                    let (mut opaque, mut outside) = (0u32, 0u32);
+                    for (i, &c) in f.pixels.iter().enumerate() {
+                        if c == TRANSPARENT {
+                            continue;
+                        }
+                        opaque += 1;
+                        let (dx, dy) = ((i as u32 % f.width) as f32 - f.xleft as f32, (i as u32 / f.width) as f32 - f.yabove as f32);
+                        let (lo, hi) = ((-dx - bw).max(-dy - bd).max(0.0), (-dx).min(-dy).min(bh));
+                        if lo > hi + 1.0 {
+                            outside += 1;
+                        }
+                    }
+                    let solid = (o.kind == ObjKind::Fixed && opaque > 0 && outside * 50 <= opaque && (bw + 1.0) * (bd + 1.0) >= 64.0).then_some((bw, bd, bh));
+                    out.push(Billboard { x: hx as f32, y: hy as f32, z: 4.0 * o.tz as f32, width: f.width, height: f.height, xleft: f.xleft, yabove: f.yabove, rgba, solid });
                 }
             }
         }

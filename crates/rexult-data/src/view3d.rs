@@ -38,6 +38,14 @@ impl Camera {
         [self.target.0 - f[0] * self.dist, self.target.1 - f[1] * self.dist, -f[2] * self.dist]
     }
 
+    /// 螢幕點的視線方向，已正規化成「沿前方的分量 = 1」，所以射線參數 t 就是深度。
+    fn ray(&self, sx: f32, sy: f32) -> V3 {
+        let (f, u) = (self.forward(), self.up());
+        let k = 1.0 / self.focal();
+        let (a, b) = ((sx - self.size.0 as f32 / 2.0) * k, (self.size.1 as f32 / 2.0 - sy) * k);
+        [f[0] + a, f[1] + b * u[1], f[2] + b * u[2]]
+    }
+
     fn focal(&self) -> f32 {
         self.scale * self.dist
     }
@@ -137,11 +145,13 @@ pub fn render(cam: &Camera, scene: &Scene) -> Canvas {
             out.rgba[at..at + 3].copy_from_slice(&color.map(|c| c.clamp(0.0, 255.0) as u8));
         }
     }
-    // 立牌由遠到近畫（畫家演算法）。
-    let mut order: Vec<(f32, usize)> = scene.billboards.iter().enumerate().filter_map(|(i, b)| cam.project([b.x, b.y, b.z]).map(|p| (p.2, i))).collect();
-    order.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, i) in order {
-        draw(cam, &scene.billboards[i], &mut out);
+    // 立牌與盒子用深度緩衝；地面深度是無限遠。
+    let mut zbuf = vec![f32::INFINITY; (w * h) as usize];
+    for b in scene.billboards {
+        match b.solid {
+            Some(dims) => draw_box(cam, b, dims, &mut out, &mut zbuf),
+            None => draw(cam, b, &mut out, &mut zbuf),
+        }
     }
     out
 }
@@ -197,7 +207,7 @@ fn shadow_map(scene: &Scene) -> Vec<u8> {
     map
 }
 
-fn draw(cam: &Camera, b: &Billboard, out: &mut Canvas) {
+fn draw(cam: &Camera, b: &Billboard, out: &mut Canvas, zbuf: &mut [f32]) {
     let Some((ax, ay, depth)) = cam.project([b.x, b.y, b.z]) else { return };
     let s = cam.focal() / depth;
     let (left, top) = (ax - b.xleft as f32 * s, ay - b.yabove as f32 * s);
@@ -210,9 +220,73 @@ fn draw(cam: &Camera, b: &Billboard, out: &mut Canvas) {
         for sx in x0..x1 {
             let col = (((sx as f32 + 0.5 - left) / s).floor() as i32).clamp(0, b.width as i32 - 1);
             let from = ((row as u32 * b.width + col as u32) * 4) as usize;
-            if b.rgba[from + 3] != 0 {
+            let z = &mut zbuf[(sy * w + sx) as usize];
+            if b.rgba[from + 3] != 0 && depth < *z {
+                *z = depth;
                 let to = ((sy * w + sx) * 4) as usize;
                 out.rgba[to..to + 3].copy_from_slice(&b.rgba[from..from + 3]);
+            }
+        }
+    }
+}
+
+/// 把物件畫成真正的長方體：頂面、南面、東面各自射線求交，貼圖座標是該點的斜投影位置
+/// （點 `(x, y, z)` 在原圖裡落在 `(x - z, y - z)`），所以原圖的牆面會貼回牆面上。
+fn draw_box(cam: &Camera, b: &Billboard, (bw, bd, bh): (f32, f32, f32), out: &mut Canvas, zbuf: &mut [f32]) {
+    let (x0, y0, z0) = (b.x - bw, b.y - bd, b.z);
+    let (x1, y1, z1) = (b.x, b.y, b.z + bh);
+    let mut rect = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (x, y, z) in [(x0, y0, z0), (x1, y0, z0), (x0, y1, z0), (x1, y1, z0), (x0, y0, z1), (x1, y0, z1), (x0, y1, z1), (x1, y1, z1)] {
+        let Some((sx, sy, _)) = cam.project([x, y, z]) else { return };
+        rect = (rect.0.min(sx), rect.1.min(sy), rect.2.max(sx), rect.3.max(sy));
+    }
+    let (w, h) = (out.width as i32, out.height as i32);
+    let (px0, px1) = ((rect.0.floor() as i32).max(0), (rect.2.ceil() as i32).min(w));
+    let (py0, py1) = ((rect.1.floor() as i32).max(0), (rect.3.ceil() as i32).min(h));
+    let e = cam.eye();
+    for sy in py0..py1 {
+        for sx in px0..px1 {
+            let d = cam.ray(sx as f32 + 0.5, sy as f32 + 0.5);
+            // 候選面：頂面（從上看）、南面（鏡頭在南邊）、東面（鏡頭在東邊）。
+            let mut hits = [None; 3];
+            if d[2] < -1e-5 && e[2] > z1 {
+                let t = (z1 - e[2]) / d[2];
+                let (x, y) = (e[0] + t * d[0], e[1] + t * d[1]);
+                if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                    hits[0] = Some((t, x, y, z1));
+                }
+            }
+            if d[1] < -1e-5 && e[1] > y1 {
+                let t = (y1 - e[1]) / d[1];
+                let (x, z) = (e[0] + t * d[0], e[2] + t * d[2]);
+                if x >= x0 && x <= x1 && z >= z0 && z <= z1 {
+                    hits[1] = Some((t, x, y1, z));
+                }
+            }
+            if d[0] < -1e-5 && e[0] > x1 {
+                let t = (x1 - e[0]) / d[0];
+                let (y, z) = (e[1] + t * d[1], e[2] + t * d[2]);
+                if y >= y0 && y <= y1 && z >= z0 && z <= z1 {
+                    hits[2] = Some((t, x1, y, z));
+                }
+            }
+            hits.sort_by(|a, b| a.map_or(f32::MAX, |h| h.0).total_cmp(&b.map_or(f32::MAX, |h| h.0)));
+            for (t, x, y, z) in hits.into_iter().flatten() {
+                let (col, row) = ((b.xleft as f32 + (x - b.x) - (z - b.z)).round() as i32, (b.yabove as f32 + (y - b.y) - (z - b.z)).round() as i32);
+                if col < 0 || row < 0 || col >= b.width as i32 || row >= b.height as i32 {
+                    continue;
+                }
+                let from = ((row as u32 * b.width + col as u32) * 4) as usize;
+                if b.rgba[from + 3] == 0 {
+                    continue;
+                }
+                let zb = &mut zbuf[(sy * w + sx) as usize];
+                if t < *zb {
+                    *zb = t;
+                    let to = ((sy * w + sx) * 4) as usize;
+                    out.rgba[to..to + 3].copy_from_slice(&b.rgba[from..from + 3]);
+                }
+                break;
             }
         }
     }
@@ -267,7 +341,7 @@ mod tests {
     fn a_billboard_stands_over_its_shadow() {
         let ground = Canvas { width: 64, height: 64, rgba: [120u8, 160, 90, 255].repeat(64 * 64) };
         // 一根 10×20 的柱子，腳在 (30, 30)。
-        let post = Billboard { x: 30.0, y: 30.0, z: 0.0, width: 10, height: 20, xleft: 5, yabove: 19, rgba: [200u8, 50, 50, 255].repeat(200) };
+        let post = Billboard { x: 30.0, y: 30.0, z: 0.0, width: 10, height: 20, xleft: 5, yabove: 19, rgba: [200u8, 50, 50, 255].repeat(200), solid: None };
         let scene = Scene { ground: &ground, origin: (0, 0), billboards: std::slice::from_ref(&post), sun: Sun { len: 0.8, strength: 0.6 } };
         let shadow = shadow_map(&scene);
         // 影子落在腳的右下，不在左上。
