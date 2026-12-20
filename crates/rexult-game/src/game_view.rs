@@ -571,6 +571,8 @@ pub struct GameView {
     split: Option<stacks::Split>,
     /// 法術書目前翻到的圈數（0..9）與是否為 Serpent Isle（gump 編號不同）。
     spell_page: usize,
+    /// 法術書的書籤（法術編號 0–71），Exult `Spellbook_object::bookmark`。
+    spell_bookmark: Option<u8>,
     /// 按 Cmd-Q 後顯示「要離開嗎？」。
     confirm_quit: bool,
     /// 蛇島的紙娃娃對照表（黑門為 `None`）。
@@ -960,6 +962,7 @@ impl GameView {
             show_stats: false,
             split: None,
             spell_page: 0,
+            spell_bookmark: None,
             confirm_quit: false,
             paperdoll: (game.kind == rexult_data::game::GameKind::SerpentIsle).then(|| Arc::new(rexult_data::paperdoll::Paperdoll::serpent_isle())),
             npc_view: None,
@@ -2890,7 +2893,80 @@ impl GameView {
                                     .h(px(h))
                                     .cursor_pointer()
                                     .child(img(im).w(px(w)).h(px(h)))
-                                    .on_click(cx.listener(move |t, _, _, cx| t.cast_spell(n, cx)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                                            // 與 Exult 相同：單擊把書籤放在這個法術上，雙擊才施放。
+                                            if ev.click_count >= 2 {
+                                                t.cast_spell(n, cx);
+                                            } else {
+                                                t.spell_bookmark = Some(n as u8);
+                                                cx.notify();
+                                            }
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    // 藥材還能放幾次（Exult `Spellbook_gump::paint`）：黑門第 0 圈不標。
+                    let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+                    let ring = self.worn.iter().any(|w| w.1 == 296).then(|| self.inventory.iter().find(|i| i.shape == 296).map(|i| (i.shape, i.frame))).flatten();
+                    let ring = spells::reagent_ring(kind, ring);
+                    if self.is_si || page > 0 {
+                        for sp in 0..8usize {
+                            if book_spells[page] >> sp & 1 == 0 {
+                                continue;
+                            }
+                            let ax = if sp < 4 { area.0 + sxl + 1.0 } else { area.0 + area.2 - (spw - sxl) - 2.0 };
+                            let ay = area.1 + syb + (sph + vert) * (sp % 4) as f32;
+                            let left = spells::castable(kind, &self.inventory, page * 8 + sp, ring);
+                            let text = match left {
+                                0 => String::new(),
+                                1000.. if self.is_si => "∞".to_string(),
+                                1000.. => "999".to_string(),
+                                n => n.to_string(),
+                            };
+                            kids.push(
+                                div()
+                                    .absolute()
+                                    .left(px(ox + (ax + 1.0) * k - 40.0 * k))
+                                    .top(px(oy + (ay - 4.0) * k))
+                                    .w(px(40.0 * k))
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(px(6.0 * k))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0xffffff))
+                                    .child(text)
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    // 書籤（紅絲帶）：在別頁時掛在書頁邊緣，在這一頁時垂在書籤的法術上。
+                    if let Some(bm) = self.spell_bookmark {
+                        let (bpage, s) = (usize::from(bm / 8), usize::from(bm % 8));
+                        let left = if bpage == page { s < 4 } else { bpage < page };
+                        let ribbon = if self.is_si { 37u16 } else { 42 };
+                        let frame = if bpage == page { 1 + (s % 4) as u8 } else { 0 };
+                        if let Some((im, w, h, _, _)) = self.gump_art.get(true, ribbon, frame) {
+                            let bx = if left { area.0 + spw / 2.0 } else { area.0 + area.2 - spw / 2.0 - 2.0 };
+                            kids.push(
+                                div()
+                                    .id("spell-bookmark")
+                                    .absolute()
+                                    .left(px(ox + bx * k))
+                                    .top(px(oy + (area.1 - 14.0) * k))
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .cursor_pointer()
+                                    .child(img(im).w(px(w)).h(px(h)))
+                                    .on_click(cx.listener(move |t, _, _, cx| {
+                                        // 點書籤翻到它那一頁。
+                                        t.spell_page = bpage;
+                                        cx.notify();
+                                    }))
                                     .into_any_element(),
                             );
                         }
@@ -3678,6 +3754,10 @@ impl GameView {
 
     fn open_spellbook(&mut self, cx: &mut Context<Self>) {
         if self.avatar_book().is_some() {
+            // 與 Exult 相同：打開時翻到書籤那一頁。
+            if let Some(b) = self.spell_bookmark {
+                self.spell_page = usize::from(b / 8);
+            }
             self.show_spells = true;
             self.raise(Win::Spells);
         } else {
@@ -5236,6 +5316,7 @@ impl GameView {
             barges: self.data.as_ref().ok().map(|l| l.map.barges.clone()),
             tasks: Some(self.saved_tasks()),
             weather: Some(self.weather),
+            spell_bookmark: self.spell_bookmark,
             attack_modes: Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, self.talk.read(cx).attack_mode(n.num))).filter(|m| m.1 != 0).collect()),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
@@ -5447,6 +5528,8 @@ impl GameView {
             None => self.auto_equip(),
         }
         self.weather = sd.weather.unwrap_or((0, 0));
+        self.spell_bookmark = sd.spell_bookmark;
+        self.spell_page = self.spell_bookmark.map_or(0, |b| usize::from(b / 8));
         let modes = sd.attack_modes.clone().unwrap_or_default();
         let count = match &self.data {
             Ok(l) => l.base_npcs,

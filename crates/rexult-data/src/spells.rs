@@ -57,6 +57,19 @@ pub fn reagents(kind: GameKind, spell: usize) -> Vec<u8> {
     (0..11u8).filter(|r| flags >> r & 1 != 0).collect()
 }
 
+/// 這個法術還能放幾次（Exult `Spellbook_gump::set_avail`）：需要的藥材裡存量最少的那一種；
+/// 不需要藥材或戴著藥材戒指就是 [`UNLIMITED`]。
+pub fn castable(kind: GameKind, items: &[Item], spell: usize, ring: bool) -> u32 {
+    if ring {
+        return UNLIMITED;
+    }
+    let count = |frame: u8| flatten(items).1.iter().filter_map(|p| node(items, p)).filter(|i| i.shape == REAGENT_SHAPE && i.frame == frame).map(|i| u32::from(units(i.shape, i.quantity))).sum::<u32>();
+    reagents(kind, spell).into_iter().map(count).min().unwrap_or(UNLIMITED)
+}
+
+/// 「無限」：Exult 用 10000，顯示到 1000 以上就算無限。
+pub const UNLIMITED: u32 = 10_000;
+
 /// 蛇島的藥材戒指（shape 296 影格 3）戴在手指上時不需要、也不消耗藥材；法力與等級照算。
 /// 依 Exult `shape_info.txt` 的 `:296/3/-1/…/1`，黑門沒有這種裝備。
 pub fn reagent_ring(kind: GameKind, worn: Option<(u16, u8)>) -> bool {
@@ -109,6 +122,16 @@ mod tests {
         assert_eq!(take_one(&mut inv, 4), Some((vec![1], 0)));
         assert_eq!(missing(&inv, &need), [4]);
         assert_eq!(inv[0].quantity, 1);
+    }
+
+    #[test]
+    fn castable_counts_the_scarcest_reagent() {
+        let inv = vec![Item::new(REAGENT_SHAPE, 4, 5), Item::new(REAGENT_SHAPE, 5, 2)];
+        // 第 1 圈的 `GR|GN`（大蒜 4、人參 5）：人參只有 2。
+        assert_eq!(castable(GameKind::BlackGate, &inv, 9, false), 2);
+        assert_eq!(castable(GameKind::BlackGate, &inv, 9, true), UNLIMITED);
+        assert_eq!(castable(GameKind::BlackGate, &inv, 0, false), UNLIMITED);
+        assert_eq!(castable(GameKind::BlackGate, &[], 9, false), 0);
     }
 
     #[test]

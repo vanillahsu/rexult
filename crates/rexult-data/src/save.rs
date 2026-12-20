@@ -59,6 +59,8 @@ pub struct SaveData {
     pub tasks: Option<Tasks>,
     /// 舊存檔沒有。接在 `attack_modes` 後面。
     pub world: Option<WorldState>,
+    /// 聖者法術書的書籤（法術編號 0–71）；舊存檔沒有。
+    pub spell_bookmark: Option<u8>,
 }
 
 /// 世界與劇情的其他狀態。
@@ -525,6 +527,7 @@ const TAG_BARGES: u16 = 0x0010;
 const TAG_TASKS: u16 = 0x0011;
 const TAG_ATTACK_MODES: u16 = 0x0012;
 const TAG_WORLD: u16 = 0x0013;
+const TAG_BOOKMARK: u16 = 0x0014;
 
 fn write_section(out: &mut Vec<u8>, tag: u16, f: impl FnOnce(&mut W)) {
     let mut body = W(Vec::new());
@@ -777,6 +780,9 @@ impl SaveData {
         }
         if let Some(world) = &self.world {
             write_section(&mut out, TAG_WORLD, |w| write_world(w, world));
+        }
+        if let Some(mark) = self.spell_bookmark {
+            write_section(&mut out, TAG_BOOKMARK, |w| w.u8(mark));
         }
         out
     }
@@ -1121,6 +1127,7 @@ impl SaveData {
                     Some(())
                 })(),
                 TAG_WORLD => read_world(&mut r).map(|w| s.world = Some(w)),
+                TAG_BOOKMARK => r.u8().map(|m| s.spell_bookmark = Some(m).filter(|&m| m < 72)),
                 // 不認識的區段依長度略過，保留向前相容。
                 _ => Some(()),
             };
@@ -1383,6 +1390,15 @@ mod schedule_tests {
         // 沒有這一段的舊存檔照樣讀得回來。
         let old = SaveData { world: None, ..data };
         assert_eq!(SaveData::from_bytes(&old.to_bytes()).ok().map(|b| b.world), Some(None));
+    }
+
+    #[test]
+    fn spell_bookmark_round_trips() {
+        let marked = SaveData { spell_bookmark: Some(42), ..Default::default() };
+        assert_eq!(SaveData::from_bytes(&marked.to_bytes()).ok().and_then(|b| b.spell_bookmark), Some(42));
+        assert_eq!(SaveData::from_bytes(&SaveData::default().to_bytes()).ok().and_then(|b| b.spell_bookmark), None);
+        let bad = SaveData { spell_bookmark: Some(200), ..Default::default() };
+        assert_eq!(SaveData::from_bytes(&bad.to_bytes()).ok().and_then(|b| b.spell_bookmark), None);
     }
 
     #[test]
