@@ -119,7 +119,63 @@ pub struct ShapeInfo {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ShapeInfos(pub Vec<ShapeInfo>, pub bool);
+pub struct ShapeInfos(pub Vec<ShapeInfo>, pub bool, pub WeaponOffsets);
+
+/// `WIHH.DAT`：每個 shape、每個影格（0–31）手上拿東西的位置。人物的是「手在哪」，武器／工具的是「握把在哪」，
+/// 兩者相減就是武器相對人物畫的位置（Exult `Actor::figure_weapon_pos`）。沒有記錄、或座標是 255 的不畫。
+#[derive(Debug, Clone, Default)]
+pub struct WeaponOffsets(std::collections::HashMap<u16, [u8; 64]>);
+
+impl WeaponOffsets {
+    /// 解析 `WIHH.DAT`：前面是每個 shape 一個 u16 檔案位移（0 = 沒有記錄），記錄是 32 影格 × (x, y)。
+    pub fn parse(data: &[u8]) -> Self {
+        let mut out = std::collections::HashMap::new();
+        for shape in 0..1024u16 {
+            let Some(off) = data.get(shape as usize * 2..shape as usize * 2 + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize) else { break };
+            // 位移 0、落在位移表裡、或超出檔案的都當作沒有記錄（Exult 同）。
+            if off == 0 || off < 2048 || off + 64 > data.len() {
+                continue;
+            }
+            let Some(rec) = data.get(off..off + 64) else { continue };
+            let mut pairs = [255u8; 64];
+            for (j, p) in rec.as_chunks::<2>().0.iter().enumerate() {
+                if p[0] <= 63 && p[1] <= 63 {
+                    pairs[j * 2] = p[0];
+                    pairs[j * 2 + 1] = p[1];
+                }
+            }
+            out.insert(shape, pairs);
+        }
+        Self(out)
+    }
+
+    /// 這個 shape 的這個影格（0–31）的位置；沒有記錄或不畫回傳 `None`。
+    pub fn get(&self, shape: u16, frame: u8) -> Option<(i32, i32)> {
+        let r = self.0.get(&shape)?;
+        let i = (frame & 0x1f) as usize * 2;
+        let (x, y) = (r[i], r[i + 1]);
+        (x != 255 && y != 255).then_some((i32::from(x), i32::from(y)))
+    }
+
+    /// 手上拿的東西（`weapon` 的第 `weapon_frame` 影格）相對人物原點要畫在哪（Exult `figure_weapon_pos`）。
+    /// `actor_frame` 的 bit 5 是鏡射，鏡射時 x、y 對調。
+    pub fn held_at(&self, actor: u16, actor_frame: u8, weapon: u16) -> Option<((i32, i32), u8)> {
+        // 人物影格對應的武器影格：往下／往右／往上揮，施法影格，其餘是「拿在手上」。
+        let wf: u8 = match actor_frame & 0x1f {
+            4 | 7 | 22 | 25 => 4,
+            5 | 8 | 21 | 24 => 3,
+            6 | 9 | 20 | 23 => 2,
+            14 | 30 => 5,
+            15 => 6,
+            31 => 7,
+            _ => 1,
+        } | (actor_frame & 32);
+        let (ax, ay) = self.get(actor, actor_frame)?;
+        let (wx, wy) = self.get(weapon, wf & 0xf)?;
+        let (dx, dy) = (wx - ax, wy - ay);
+        Some((if actor_frame & 32 != 0 { (dy, dx) } else { (dx, dy) }, wf))
+    }
+}
 
 impl ShapeInfos {
     pub fn load(game: &GameDir) -> Result<Self> {
@@ -167,7 +223,8 @@ impl ShapeInfos {
                 }
             }
         }
-        Ok(Self(v, game.kind == crate::game::GameKind::SerpentIsle))
+        let offsets = game.file("WIHH.DAT").ok().and_then(|p| std::fs::read(p).ok()).map(|d| WeaponOffsets::parse(&d)).unwrap_or_default();
+        Ok(Self(v, game.kind == crate::game::GameKind::SerpentIsle, offsets))
     }
 
     pub fn get(&self, shape: u16) -> ShapeInfo {
@@ -234,6 +291,8 @@ pub struct WorldMap {
     pub duel_swings: std::collections::HashMap<usize, u8>,
     /// 服務生的工作進度與桌子的佔地（Exult `Waiter_schedule`）。
     pub waiters: std::collections::HashMap<usize, crate::waiter::Waiter>,
+    /// 手上拿著東西的人：NPC 物件的 `(tx, ty, tz)` → 拿的 shape（畫面用；每次 `sync_npc_objects` 重建）。
+    pub held_draw: std::collections::HashMap<(u16, u16, u8), u16>,
     /// 旅店用餐的人 → 離下次吃東西還有幾個 tick。
     pub meals: std::collections::HashMap<usize, u8>,
     /// 辦公的人的工作進度。
@@ -374,6 +433,7 @@ impl WorldMap {
             podium_shapes: Vec::new(),
             duel_swings: Default::default(),
             waiters: Default::default(),
+            held_draw: Default::default(),
             meals: Default::default(),
             desks: Default::default(),
             table_dims: Default::default(),
@@ -511,7 +571,7 @@ mod swamp_tests {
         terrain[1].shape = 22;
         terrain[2].shape = 200;
         let map = WorldMap { chunk_ids: vec![0; 192 * 192], terrains: vec![terrain], ..WorldMap::default() };
-        let mut infos = ShapeInfos(vec![ShapeInfo::default(); 256], false);
+        let mut infos = ShapeInfos(vec![ShapeInfo::default(); 256], false, WeaponOffsets::default());
         for shape in [22, 200] {
             if let Some(s) = infos.0.get_mut(shape) {
                 s.contact = true;
@@ -520,5 +580,58 @@ mod swamp_tests {
         assert!(map.swamp(&infos, (1, 0)));
         assert!(!map.swamp(&infos, (0, 0)), "一般地面");
         assert!(!map.swamp(&infos, (2, 0)), "不是平面圖磚");
+    }
+}
+
+#[cfg(test)]
+mod weapon_offset_tests {
+    use super::WeaponOffsets;
+
+    /// 做一個只有 shape 1（人物）與 shape 2（武器）有記錄的 WIHH.DAT。
+    fn data() -> Vec<u8> {
+        let mut d = vec![0u8; 2048];
+        d[2..4].copy_from_slice(&2048u16.to_le_bytes());
+        d[4..6].copy_from_slice(&(2048u16 + 64).to_le_bytes());
+        let mut actor = [255u8; 64];
+        actor[0..2].copy_from_slice(&[5, 14]); // 影格 0（站）
+        actor[8..10].copy_from_slice(&[15, 25]); // 影格 4（舉起）
+        let mut weapon = [255u8; 64];
+        weapon[2..4].copy_from_slice(&[8, 16]); // 影格 1（拿在手上）
+        weapon[8..10].copy_from_slice(&[10, 30]); // 影格 4（往南揮）
+        weapon[0] = 64; // 超過 63：不畫
+        d.extend_from_slice(&actor);
+        d.extend_from_slice(&weapon);
+        d
+    }
+
+    #[test]
+    fn weapons_are_placed_by_the_difference_of_the_two_grips() {
+        let o = WeaponOffsets::parse(&data());
+        assert_eq!(o.get(1, 0), Some((5, 14)));
+        assert_eq!(o.get(2, 0), None, "64 以上的座標視為不畫");
+        assert_eq!(o.get(3, 0), None, "沒有記錄");
+        // 站著：武器影格 1，手在 (5,14)，握把在 (8,16) → 往右下 (3,2)。
+        assert_eq!(o.held_at(1, 0, 2), Some(((3, 2), 1)));
+        // 舉起（影格 4）用武器影格 4。
+        assert_eq!(o.held_at(1, 4, 2), Some(((10 - 15, 30 - 25), 4)));
+        // 人物那個影格沒有手的位置（躺著）就不畫。
+        assert_eq!(o.held_at(1, 13, 2), None);
+    }
+
+    #[test]
+    fn a_mirrored_actor_swaps_the_offsets() {
+        // 鏡射影格（bit 5）用同一份 0–31 的記錄；武器影格也帶 bit 5，但查的時候只看低位。
+        let o = WeaponOffsets::parse(&data());
+        assert_eq!(o.held_at(1, 32, 2), Some(((2, 3), 33)));
+    }
+
+    #[test]
+    fn a_file_with_bad_offsets_is_ignored() {
+        let mut d = vec![0u8; 2048];
+        d[2..4].copy_from_slice(&100u16.to_le_bytes()); // 落在位移表裡
+        d[4..6].copy_from_slice(&60000u16.to_le_bytes()); // 超出檔案
+        let o = WeaponOffsets::parse(&d);
+        assert_eq!((o.get(1, 0), o.get(2, 0)), (None, None));
+        assert!(WeaponOffsets::parse(&[]).get(1, 0).is_none());
     }
 }

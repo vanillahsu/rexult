@@ -3172,3 +3172,21 @@ fn replay_commands_change_the_world() {
         assert_ne!(plain.last(), with.last(), "{cmd}：沒有改變世界");
     }
 }
+
+/// 手上拿東西：真實資料裡有不少人穿著畫得出來的武器；這些武器在人物站著時要真的算得出手上的位置。
+#[test]
+fn armed_npcs_have_a_drawable_weapon_in_hand() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let ready = rexult_data::monsters::read_ready(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        m.hold_weapons(&ready, None);
+        let armed: Vec<_> = m.npcs.iter().skip(1).filter(|n| !n.unused && n.in_hand.is_some()).collect();
+        let drawable = armed.iter().filter(|n| n.in_hand.is_some_and(|w| infos.2.held_at(n.shape, 0, w).is_some())).count();
+        eprintln!("{}: 手持武器 {} 人，站著時畫得出來 {} 人", g.kind.code(), armed.len(), drawable);
+        assert!(armed.len() > 50 && drawable > 20, "{}", g.kind.code());
+    }
+}

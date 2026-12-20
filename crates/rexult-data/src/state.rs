@@ -140,6 +140,8 @@ pub struct Npc {
     pub action: Option<u8>,
     /// 顯示位置覆寫（睡在床上時對齊床）：tile x、y、lift。
     pub draw: Option<(u16, u16, u8)>,
+    /// 手上拿著的東西（畫在手上：武器、工具）；畫面層每回合依穿戴與日程設定，不存檔。
+    pub in_hand: Option<u16>,
     /// 睡著的那張床的被單（tile x、y、z、shape）；起床時要把床鋪好（Exult `Sleep_schedule::ending`）。
     pub bed: Option<(u16, u16, u8, u16)>,
     /// 玩家（或劇情）選的攻擊方式（[`crate::combat::mode`]）。
@@ -885,6 +887,7 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             items: Vec::new(),
             action: None,
             draw: None,
+            in_hand: None,
             bed: None,
         });
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
@@ -2362,12 +2365,34 @@ impl WorldMap {
         done
     }
 
+    /// 讓每個人手上拿著他穿在左手或雙手欄位的東西（`READY.DAT` 的欄位）；聖者用 `avatar_hand`（他的穿戴不在這裡）。
+    pub fn hold_weapons(&mut self, ready: &std::collections::HashMap<u16, u8>, avatar_hand: Option<u16>) {
+        use crate::monsters::{slot, worn_slots};
+        for n in self.npcs.iter_mut().filter(|n| !n.unused) {
+            // 工作時手上拿工具（Exult `Tool_schedule::get_tool`、`Forge_schedule`）：農夫的耙（618）、礦工的鎬（624）、打鐵敲打時的鎚（623）。
+            let tool = match n.action {
+                Some(6) => Some(618),
+                Some(8) => Some(624),
+                Some(13) if n.roam.is_some_and(|r| r.swinging) => Some(623),
+                _ => None,
+            };
+            n.in_hand = if n.num == 0 {
+                avatar_hand
+            } else if tool.is_some() {
+                tool
+            } else {
+                worn_slots(&n.items, ready).into_iter().find(|w| w.0 == slot::LHAND || w.0 == slot::BOTH).and_then(|w| n.items.get(w.1)).map(|i| i.shape)
+            };
+        }
+    }
+
     /// 依各 NPC 的 `cur` 重建地圖上的 NPC 物件。
     pub fn sync_npc_objects(&mut self) -> usize {
         for list in &mut self.objects {
             list.retain(|o| o.kind != ObjKind::Npc);
         }
         let mut placed = 0;
+        let mut held = std::collections::HashMap::new();
         for n in &self.npcs {
             // 隱形（旗標 0）的 NPC 不畫；主角本人除外。
             if n.unused || n.shape == 0 || (n.num != 0 && !n.follow && n.flags & 1 != 0) || (n.num == 0 && self.hide_avatar) {
@@ -2379,9 +2404,13 @@ impl WorldMap {
                 // 隱形的隊員照畫，但畫成半透明（`quality` 1）。
                 let quality = u8::from(n.flags & 1 != 0);
                 self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality, temporary: false });
+                if let Some(w) = n.in_hand {
+                    held.insert((tx, ty, tz), w);
+                }
                 placed += 1;
             }
         }
+        self.held_draw = held;
         placed
     }
 }
@@ -2562,6 +2591,7 @@ impl WorldMap {
             items: Vec::new(),
             action: None,
             draw: None,
+            in_hand: None,
             bed: None,
         });
         num

@@ -384,6 +384,8 @@ fn run() -> R<()> {
                 map.apply_poses(&|s, f| r.has_frame(s, f));
                 map.assign_furniture(&ShapeInfos::load(&g)?, &|s, f| r.has_frame(s, f));
             }
+            map.hold_weapons(&rexult_data::monsters::read_ready(&g)?, None);
+            map.sync_npc_objects();
             let t1 = std::time::Instant::now();
             let c = if a.overview {
                 r.overview(&map)

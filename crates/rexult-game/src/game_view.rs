@@ -1414,6 +1414,9 @@ impl GameView {
             });
         }
         l.map.hide_avatar = hidden;
+        // 手上的武器（Exult `Actor::paint_weapon`）；聖者看自己的穿戴。
+        let avatar_hand = self.worn.iter().find(|w| w.0 == rexult_data::monsters::slot::LHAND || w.0 == rexult_data::monsters::slot::BOTH).map(|w| w.1);
+        l.map.hold_weapons(&l.ready, avatar_hand);
         l.map.advance_npcs(1, &l.col, &has);
         l.map.assign_furniture(&l.infos, &has);
         if std::mem::take(&mut l.map.reshaped) {

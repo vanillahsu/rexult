@@ -512,6 +512,15 @@ impl MapRenderer {
                         } else {
                             self.blit(&mut under, (w, h), o.shape, f, at.0, at.1);
                         }
+                        // 手上拿的武器、工具（Exult `Actor::paint_weapon`），畫在人物上面。
+                        if let Some(&held) = (o.kind == ObjKind::Npc).then(|| map.held_draw.get(&(o.tx, o.ty, o.tz))).flatten() {
+                            if let Some(((dx, dy), wf)) = self.infos.2.held_at(o.shape, o.frame, held) {
+                                if let Some(wfr) = self.frame(held, wf) {
+                                    let origin = (at.0 + f.xleft, at.1 + f.yabove);
+                                    self.blit(&mut under, (w, h), held, wfr, origin.0 + dx - wfr.xleft, origin.1 + dy - wfr.yabove);
+                                }
+                            }
+                        }
                     }
                 }
             }
