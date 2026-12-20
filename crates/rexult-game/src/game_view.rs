@@ -3258,6 +3258,8 @@ impl GameView {
         }
         if let Some(n) = npc {
             if clicks < 2 {
+                // 與 Exult 相同：新的一次點擊先清掉畫面上其他的名字，只留這一個。
+                self.labels.clear();
                 self.label_npc(n, cx);
             } else {
                 self.labels.clear();
@@ -3439,6 +3441,7 @@ impl GameView {
         let quantity = if o.kind == ObjKind::Loose && l.infos.get(o.shape).class == 3 { (o.quality & 0x7f) as u16 } else { 1 };
         let name = self.object_name(o.shape, o.frame, Some(o.quality), quantity);
         if clicks < 2 {
+            self.labels.clear();
             if let Some((x0, y0, _, _)) = l.renderer.object_bounds(&o) {
                 self.add_label(LabelAt::World(x0, y0), name.clone());
             }
