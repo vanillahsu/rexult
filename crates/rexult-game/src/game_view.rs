@@ -1226,6 +1226,14 @@ impl GameView {
             self.step_ending(cx);
             return;
         }
+        // 浮在物品上的名字照實際時間消失（Exult 的文字效果約 2 秒），開著背包、容器或視窗時也一樣。
+        if !self.labels.is_empty() {
+            for l in &mut self.labels {
+                l.age += 1;
+            }
+            self.labels.retain(|l| l.age < LABEL_TICKS);
+            cx.notify();
+        }
         if self.talking || self.choosing {
             return; // 對話與選擇性別時世界暫停。
         }
@@ -1259,13 +1267,6 @@ impl GameView {
                 self.weather.0 = 0;
             }
             self.dirty = true;
-        }
-        if !self.labels.is_empty() {
-            for l in &mut self.labels {
-                l.age += 1;
-            }
-            self.labels.retain(|l| l.age < LABEL_TICKS);
-            cx.notify();
         }
         // 時間停止：時鐘、NPC、戰鬥都不動；主角照走（另一個計時器）。
         if self.time_stop > 0 {
