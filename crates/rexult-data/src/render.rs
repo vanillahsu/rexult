@@ -34,6 +34,31 @@ pub struct MapRenderer {
     pub want_height: std::cell::Cell<bool>,
     /// 上一次 [`Self::render_with`] 的高度圖：每像素「離地多少像素」，與畫面同大。
     pub height: std::cell::RefCell<Vec<u8>>,
+    /// 只畫哪一部分（3D 模式：地面用貼圖，立起來的東西另外當立牌）。
+    pub part: std::cell::Cell<Part>,
+}
+
+/// [`MapRenderer::part`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Part {
+    /// 全部。
+    #[default]
+    All,
+    /// 只畫地形與貼地的東西（地毯、地板、血跡…），立起來的物件不畫。
+    Ground,
+}
+
+/// 3D 模式的立牌：一個立著的物件，腳底在地面上的 `(x, y)`、離地 `z` 像素，圖已換成 RGBA。
+pub struct Billboard {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub width: u32,
+    pub height: u32,
+    /// 腳底（錨點）在圖內的位置。
+    pub xleft: i32,
+    pub yabove: i32,
+    pub rgba: Vec<u8>,
 }
 
 /// 物件畫上去時順便寫高度圖：`base` 是整個物件的離地高度（lift × 4），`rise` 是從腳底到頂端再升的像素，
@@ -236,6 +261,7 @@ impl MapRenderer {
             outlined: Default::default(),
             instead: Default::default(),
             want_height: Default::default(),
+            part: Default::default(),
             height: Default::default(),
         }
     }
@@ -446,7 +472,7 @@ impl MapRenderer {
                         continue;
                     }
                     if let Some(p) = self.place(o, shift) {
-                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 {
+                        if p.x1 > ox && p.x0 < ox + w as i32 && p.y1 > oy && p.y0 < oy + h as i32 && !(self.part.get() == Part::Ground && p.zs > 0) {
                             objs.push(p);
                         }
                     }
@@ -571,6 +597,47 @@ impl MapRenderer {
             *self.height.borrow_mut() = hb;
         }
         canvas
+    }
+
+    /// 3D 模式用：`view` 範圍內所有立起來的物件（高度大於 0），換成立牌。座標是世界像素（一格 8 像素）。
+    pub fn upright(&self, map: &WorldMap, view: View) -> Vec<Billboard> {
+        let (ox, oy) = (view.tx * 8 - 24, view.ty * 8 - 24);
+        let (rx, ry) = (ox + view.w * 8 + 48, oy + view.h * 8 + 48);
+        let chunks = |from: i32, size: i32| (from.div_euclid(16) - 3)..=((from + size).div_euclid(16) + 3);
+        let mut out = Vec::new();
+        for cy in chunks(view.ty, view.h) {
+            for cx in chunks(view.tx, view.w) {
+                let shift = (cx.div_euclid(192) * SPAN, cy.div_euclid(192) * SPAN);
+                for &o in &map.objects[(cy.rem_euclid(192) * 192 + cx.rem_euclid(192)) as usize] {
+                    if o.tz >= view.lift_cutoff || o.kind.bit() & view.layers == 0 {
+                        continue;
+                    }
+                    let Some(p) = self.place(o, shift) else { continue };
+                    if p.zs <= 0 {
+                        continue;
+                    }
+                    let (hx, hy) = (p.xright * 8 + 7, p.ynear * 8 + 7);
+                    if hx < ox || hx > rx || hy < oy || hy > ry + 64 {
+                        continue;
+                    }
+                    let mut frame = o.frame;
+                    let count = self.counts.get(o.shape as usize).copied().unwrap_or(0);
+                    if count > 1 && o.kind != ObjKind::Npc && self.infos.get(o.shape).animated && self.phase != 0 {
+                        frame = animated_frame(o.shape, o.frame, count, self.phase);
+                    }
+                    let Some(f) = self.frame(o.shape, frame) else { continue };
+                    let mut rgba = vec![0u8; (f.width * f.height * 4) as usize];
+                    for (px, &c) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&f.pixels) {
+                        if c != TRANSPARENT {
+                            let [r, g, b] = self.palette.rgb(cycled(c as u8, self.phase / 2));
+                            *px = [r, g, b, 255];
+                        }
+                    }
+                    out.push(Billboard { x: hx as f32, y: hy as f32, z: 4.0 * o.tz as f32, width: f.width, height: f.height, xleft: f.xleft, yabove: f.yabove, rgba });
+                }
+            }
+        }
+        out
     }
 
     /// 上次畫出的畫面需不需要跟著時間重畫。

@@ -52,6 +52,7 @@ pub mod text;
 pub mod translation;
 pub mod trap;
 pub mod usecode;
+pub mod view3d;
 pub mod vm;
 pub mod vortex;
 pub mod walk;

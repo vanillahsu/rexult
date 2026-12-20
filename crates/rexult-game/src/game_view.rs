@@ -543,6 +543,10 @@ pub struct GameView {
     dirty: bool,
     /// 深度圖光影（按 L 切換；預設關，畫面維持原版樣子）。
     shadows: bool,
+    /// 真透視 3D 畫面（原型，F3 切換）。
+    view3d: bool,
+    /// 3D 畫面最後一次用的鏡頭（點擊要換回世界座標）。
+    cam3d: Option<rexult_data::view3d::Camera>,
     /// 遊戲畫面（圖像區）在視窗中的範圍，用來把滑鼠位置換成世界座標。
     surface_bounds: Bounds<Pixels>,
     pre_bounds: Bounds<Pixels>,
@@ -939,6 +943,8 @@ impl GameView {
             status: "方向鍵移動；右鍵點一下走過去、按住朝滑鼠方向走；雙擊 NPC 或按空白鍵對話".into(),
             dirty: true,
             shadows: false,
+            view3d: false,
+            cam3d: None,
             surface_bounds: Bounds::default(),
             pre_bounds: Bounds::default(),
             img_bounds: Bounds::default(),
@@ -2493,6 +2499,15 @@ impl GameView {
         cx.notify();
     }
 
+    /// 開關真透視 3D 畫面（原型）。
+    fn toggle_view3d(&mut self, cx: &mut Context<Self>) {
+        self.view3d = !self.view3d;
+        self.cam3d = None;
+        self.status = format!("3D 畫面：{}", if self.view3d { "開（地面與立牌，走路用滑鼠點地面）" } else { "關" }).into();
+        self.dirty = true;
+        cx.notify();
+    }
+
     /// 換下一種像素放大方式，做好的影像都丟掉重做。
     fn cycle_scaling(&mut self, cx: &mut Context<Self>) {
         use rexult_ui::scale;
@@ -3084,6 +3099,10 @@ impl GameView {
 
     fn world_px(&self, pos: Point<Pixels>) -> (i32, i32) {
         let b = self.view_bounds();
+        // 3D 畫面：把螢幕點射到地面。
+        if let Some((x, y, _)) = self.cam3d.filter(|_| self.view3d).and_then(|c| c.ground_at(f32::from(pos.x - b.origin.x), f32::from(pos.y - b.origin.y))) {
+            return (x.floor() as i32, y.floor() as i32);
+        }
         let wx = self.view_origin.0 as f32 * 8.0 + f32::from(pos.x - b.origin.x) / self.scale as f32;
         let wy = self.view_origin.1 as f32 * 8.0 + f32::from(pos.y - b.origin.y) / self.scale as f32;
         (wx.floor() as i32, wy.floor() as i32)
@@ -6006,6 +6025,7 @@ impl GameView {
         let (ax, ay) = watched.map_or_else(|| self.camera.map_or(avatar, |c| c.1), |n| n.cur);
         let above = watched.map_or(avatar, |n| n.cur);
         let az = watched.or_else(|| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
+        let avatar_px = (ax as f32 * 8.0 + 4.0, ay as f32 * 8.0 + 4.0);
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
         if w <= 0 || h <= 0 {
             return;
@@ -6054,7 +6074,16 @@ impl GameView {
             self.hurt.drawn();
         }
         l.renderer.instead.replace(red);
-        let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
+        let mut c = if self.view3d {
+            let light = rexult_data::lighting::Light::at(self.clock, indoors);
+            let sun = rexult_data::view3d::Sun { len: light.shadow_per_height.clamp(0.4, 1.6), strength: (light.shadow_strength * 0.8).min(0.6) };
+            let cam =
+                rexult_data::view3d::Camera { target: (avatar_px.0, avatar_px.1), pitch: 55f32.to_radians(), dist: 260.0, scale: self.scale as f32, size: (self.view_w as u32, self.view_h as u32) };
+            self.cam3d = Some(cam);
+            rexult_data::view3d::render_world(&l.renderer, &l.map, view, &cam, sun)
+        } else {
+            l.renderer.render_with(&l.map, view, &self.overlays())
+        };
         l.renderer.want_height.set(false);
         // 深度圖光影：在裁切與日夜色調之前套，高度圖與畫面同大。
         if self.shadows {
@@ -6064,7 +6093,7 @@ impl GameView {
         l.renderer.slide.set(None);
         l.renderer.instead.replace(None);
         l.renderer.outlined.borrow_mut().clear();
-        if let Some((sx, sy)) = slide {
+        if let Some((sx, sy)) = slide.filter(|_| !self.view3d) {
             // 視窗起點在 (8 * pad - sx, 8 * pad - sy)：場景往右移 sx 像素。
             let (cw, ch) = ((w * 8) as usize, (h * 8) as usize);
             let (x0, y0) = ((8 * pad - sx) as usize, (8 * pad - sy) as usize);
@@ -6137,7 +6166,7 @@ impl GameView {
             }
         }
         effects::flash_and_shake(&mut c, self.lightning, self.quake, &mut self.rng);
-        self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale));
+        self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, if self.view3d { 1 } else { self.scale }));
         self.dirty = false;
     }
 }
