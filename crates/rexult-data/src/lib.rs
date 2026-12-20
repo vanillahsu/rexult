@@ -33,6 +33,7 @@ pub mod game;
 pub mod intrinsics;
 pub mod items;
 pub mod light;
+pub mod lighting;
 pub mod map;
 pub mod monsters;
 pub mod names;

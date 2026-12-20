@@ -30,6 +30,20 @@ pub struct MapRenderer {
     edges: [u8; 6],
     /// 這一格改用的整套調色盤（受傷閃紅）。
     pub instead: std::cell::RefCell<Option<Palette>>,
+    /// 要不要順便產生每像素高度圖（光影原型用；預設不產生）。
+    pub want_height: std::cell::Cell<bool>,
+    /// 上一次 [`Self::render_with`] 的高度圖：每像素「離地多少像素」，與畫面同大。
+    pub height: std::cell::RefCell<Vec<u8>>,
+}
+
+/// 物件畫上去時順便寫高度圖：`base` 是整個物件的離地高度（lift × 4），`rise` 是從腳底到頂端再升的像素，
+/// `bottom` 是影格最下面那一列的螢幕列，`rows` 是影格高度。
+struct Depth<'a> {
+    buf: &'a mut [u8],
+    base: i32,
+    rise: i32,
+    bottom: i32,
+    rows: i32,
 }
 
 /// 輪轉的調色盤區段（Exult `rotatecolours`）：水、岩漿、火光、魔法。
@@ -221,6 +235,8 @@ impl MapRenderer {
             slide: Default::default(),
             outlined: Default::default(),
             instead: Default::default(),
+            want_height: Default::default(),
+            height: Default::default(),
         }
     }
 
@@ -361,11 +377,11 @@ impl MapRenderer {
     }
 
     /// `under` 是目前畫面的調色盤索引（[`TRANSPARENT`] = 還沒畫過）。
-    fn blit(&self, under: &mut [u16], size: (u32, u32), shape: u16, f: &Frame, x0: i32, y0: i32) {
-        self.paint(under, size, f, (x0, y0), |p| self.xform_of(shape, p));
+    fn blit(&self, under: &mut [u16], size: (u32, u32), shape: u16, f: &Frame, at: (i32, i32), depth: Option<Depth>) {
+        self.paint(under, size, f, at, |p| self.xform_of(shape, p), depth);
     }
 
-    fn paint<'a>(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), blend: impl Fn(u16) -> Option<&'a [u8; 256]>) {
+    fn paint<'a>(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), blend: impl Fn(u16) -> Option<&'a [u8; 256]>, mut depth: Option<Depth>) {
         for (i, &p) in f.pixels.iter().enumerate() {
             if p == TRANSPARENT {
                 continue;
@@ -378,7 +394,13 @@ impl MapRenderer {
             match blend(p) {
                 Some(t) if under[at] != TRANSPARENT => under[at] = t[under[at] as usize] as u16,
                 Some(_) => {}
-                None => under[at] = p,
+                None => {
+                    under[at] = p;
+                    if let Some(d) = depth.as_mut() {
+                        let above = (d.bottom - y).max(0);
+                        d.buf[at] = (d.base + d.rise * above / (d.rows - 1).max(1)).clamp(0, 255) as u8;
+                    }
+                }
             }
         }
     }
@@ -392,6 +414,7 @@ impl MapRenderer {
     pub fn render_with(&self, map: &WorldMap, view: View, effects: &[crate::effects::Sprite]) -> Canvas {
         let (w, h) = ((view.w * 8).max(1) as u32, (view.h * 8).max(1) as u32);
         let mut under = vec![TRANSPARENT; (w * h) as usize];
+        let mut height = self.want_height.get().then(|| vec![0u8; (w * h) as usize]);
         let (ox, oy) = (view.tx * 8, view.ty * 8);
 
         // 1. 地形。
@@ -404,7 +427,7 @@ impl MapRenderer {
                 let (x, y) = (usize::from(wrap(tx)), usize::from(wrap(ty)));
                 if let Some(f) = self.terrain_flat(map, x, y) {
                     let shape = map.tile(x, y).map_or(0, |t| t.shape);
-                    self.blit(&mut under, (w, h), shape, f, tx * 8 - ox, ty * 8 - oy);
+                    self.blit(&mut under, (w, h), shape, f, (tx * 8 - ox, ty * 8 - oy), None);
                 }
             }
         }
@@ -508,9 +531,11 @@ impl MapRenderer {
                                 .enumerate()
                                 .map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) || edge.is_some_and(|c| p == u16::from(c)) { p } else { TRANSPARENT })
                                 .collect();
-                            self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at.0, at.1);
+                            let depth = height.as_deref_mut().map(|buf| Depth { buf, base: lft, rise: 4 * objs[i].zs.max(0), bottom: at.1 + f.height as i32 - 1, rows: f.height as i32 });
+                            self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at, depth);
                         } else {
-                            self.blit(&mut under, (w, h), o.shape, f, at.0, at.1);
+                            let depth = height.as_deref_mut().map(|buf| Depth { buf, base: lft, rise: 4 * objs[i].zs.max(0), bottom: at.1 + f.height as i32 - 1, rows: f.height as i32 });
+                            self.blit(&mut under, (w, h), o.shape, f, at, depth);
                         }
                     }
                 }
@@ -526,9 +551,9 @@ impl MapRenderer {
             // 特效的半透明像素一律混色（Exult 同樣如此）。
             let at = (px - f.xleft - ox, py - f.yabove - oy);
             if s.shape {
-                self.blit(&mut under, (w, h), s.num, f, at.0, at.1);
+                self.blit(&mut under, (w, h), s.num, f, at, None);
             } else {
-                self.paint(&mut under, (w, h), f, at, |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
+                self.paint(&mut under, (w, h), f, at, |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe), None);
             }
         }
         let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
@@ -542,6 +567,9 @@ impl MapRenderer {
             }
         }
         self.live.set(moving);
+        if let Some(hb) = height {
+            *self.height.borrow_mut() = hb;
+        }
         canvas
     }
 

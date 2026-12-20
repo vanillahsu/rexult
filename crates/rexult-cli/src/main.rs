@@ -26,7 +26,7 @@ rexult — Ultima VII（DOS）資料工具
                  把 FLEX 內第 <索引> 個 shape 的影格輸出成 PNG（檔名如 SHAPES.VGA、FACES.VGA）
   rexult text    <遊戲目錄> '<文字>' -o <圖.png> [--font N] [--cjk-font <字型檔>] [--scale N]
                  以原版點陣字型 + 漢字 TrueType 混排並輸出 PNG（--font 為 FONTS.VGA 內的字型編號，預設 0）
-  rexult map     <遊戲目錄> -o <圖.png> [--at x,y,寬,高] [--lift N] [--scale N] [--overview] [--time 0~7] [--no-state|--no-npc|--only-npc|--no-terrain]
+  rexult map     <遊戲目錄> -o <圖.png> [--at x,y,寬,高] [--lift N] [--scale N] [--overview] [--time 0~7] [--no-state|--no-npc|--only-npc|--no-terrain] [--light]
                  渲染世界地圖（tile 座標；--overview 輸出 3072×3072 全圖縮圖，--lift 隱藏屋頂）
   rexult talk    <遊戲目錄> <NPC編號> [--pick '答1,答2,bye'] [--usecode <補丁目錄內的 usecode>] [--hour H]
                  以 usecode 虛擬機與 NPC 對話（互動：輸入選項編號；--pick 以答案文字或編號自動回答，用完後選 bye）
@@ -58,6 +58,8 @@ struct Args {
     hour: Option<i64>,
     time: Option<u8>,
     layers: u8,
+    /// 套深度圖光影（原型）。
+    light: bool,
 }
 
 fn parse_args() -> R<Args> {
@@ -81,6 +83,7 @@ fn parse_args() -> R<Args> {
         hour: None,
         time: None,
         layers: rexult_data::map::ALL_LAYERS,
+        light: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -93,6 +96,7 @@ fn parse_args() -> R<Args> {
             }
             "--merge" => a.merge = true,
             "--overview" => a.overview = true,
+            "--light" => a.light = true,
             "--no-state" => a.no_state = true,
             "--pick" => a.pick = Some(it.next().ok_or("--pick 需要答案清單")?),
             "--usecode" => a.usecode = Some(it.next().ok_or("--usecode 需要檔案")?.into()),
@@ -389,7 +393,17 @@ fn run() -> R<()> {
                 r.overview(&map)
             } else {
                 let [tx, ty, w, h] = a.view;
-                r.render(&map, View { tx, ty, w, h, lift_cutoff: a.lift, layers: a.layers })
+                r.want_height.set(a.light);
+                let mut c = r.render(&map, View { tx, ty, w, h, lift_cutoff: a.lift, layers: a.layers });
+                if a.light && std::env::var_os("LIGHT_DEBUG").is_some() {
+                    for (px, &hh) in c.rgba.chunks_mut(4).zip(r.height.borrow().iter()) {
+                        let v = (u32::from(hh) * 6).min(255) as u8;
+                        px.copy_from_slice(&[v, v, v, 255]);
+                    }
+                } else if a.light {
+                    rexult_data::lighting::shade(&mut c, &r.height.borrow(), Default::default());
+                }
+                c
             };
             eprintln!("渲染 {:.2}s", t1.elapsed().as_secs_f32());
             write_png(&out, &c.rgba, c.width, c.height, a.scale)?;
