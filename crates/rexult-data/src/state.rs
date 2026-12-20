@@ -14,7 +14,7 @@ use crate::forge::{self, Forge};
 use crate::game::GameDir;
 use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE, PATH_MARK_SHAPE};
 use crate::patrol::{self, PathMark, Patrol};
-use crate::{desk, waiter};
+use crate::{desk, practice, waiter};
 use crate::{fmt_err, Result};
 use std::collections::HashMap;
 
@@ -1437,6 +1437,7 @@ impl WorldMap {
             // 決鬥的對手不再是對手了（打完或換了日程）。
             if n.action == Some(27) && kind != Some(27) {
                 n.opponent = None;
+                self.practice.remove(&idx);
             }
             if n.action == Some(23) && kind != Some(23) {
                 self.waiters.remove(&idx);
@@ -1590,7 +1591,8 @@ impl WorldMap {
         const EARSHOT: i32 = 10;
         self.barkers.clear();
         self.seek_foes(col, closed);
-        self.seek_duelists();
+        self.seek_duelists(rand);
+        self.practise(col, closed, rand);
         // 玩遊戲的孩子彼此追逐。
         // 旅店用餐（Exult `Eat_at_inn_schedule`）：坐在桌邊的人，2 格內的食物（377）每隔 5–17 秒有 1/5 機會被吃掉一份。
         for (i, n) in self.npcs.iter().enumerate() {
@@ -1618,7 +1620,7 @@ impl WorldMap {
                 continue;
             }
             // 打起來的巡邏者交給戰鬥處理，打完才接著走。
-            if matches!(n.action, Some(27 | 29)) && n.opponent.is_some() {
+            if matches!(n.action, Some(27 | 29)) && (n.opponent.is_some() || self.practice.contains_key(&i)) {
                 continue;
             }
             let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 30 | 31)) else {
@@ -2079,7 +2081,7 @@ impl WorldMap {
 
     /// 決鬥日程（Exult `Duel_schedule::find_opponents`）：24 格內另一位也在決鬥、還沒有對手的人，互相指定對方切磋；
     /// 對方不再決鬥了就放掉。
-    fn seek_duelists(&mut self) {
+    fn seek_duelists(&mut self, rand: &mut dyn FnMut(u32) -> u32) {
         const SIGHT: i32 = 24;
         let ready = |n: &Npc| !n.unused && n.shape != 0 && !n.scripted && !n.knocked_out() && n.action == Some(27);
         let linked: Vec<usize> = self.duel_swings.keys().copied().collect();
@@ -2095,13 +2097,28 @@ impl WorldMap {
         }
         for i in 0..self.npcs.len() {
             let free = |n: &Npc| ready(n) && n.opponent.is_none() && n.roam.is_none_or(|r| r.pause == 0);
-            let Some(me) = self.npcs.get(i).filter(|n| free(n)) else { continue };
+            let Some(me) = self.npcs.get(i).filter(|n| free(n) && !self.practice.contains_key(&i)) else { continue };
             let mine = (me.cur, me.tz);
+            // 先擲骰：三分之一找箭靶、三分之一找劍術假人（有的話），其餘找人切磋。
+            let roll = rand(3);
+            let target = match roll {
+                0 => Some(practice::ARCHERY_TARGET),
+                1 => Some(practice::DUMMY),
+                _ => None,
+            };
+            if let Some((shape, at)) = target.and_then(|s| self.practice_target(mine.0, mine.1, s).map(|t| (s, t))) {
+                self.practice.insert(i, practice::Practice { target: at, shape, wait: 0, swings: 0 });
+                if let Some(n) = self.npcs.get_mut(i) {
+                    n.path.clear();
+                    n.path_goal = None;
+                }
+                continue;
+            }
             let foe = self
                 .npcs
                 .iter()
                 .enumerate()
-                .filter(|&(j, t)| j != i && free(t) && t.tz / 5 == mine.1 / 5 && crate::map::dist(t.cur, mine.0) <= SIGHT)
+                .filter(|&(j, t)| j != i && free(t) && !self.practice.contains_key(&j) && t.tz / 5 == mine.1 / 5 && crate::map::dist(t.cur, mine.0) <= SIGHT)
                 .min_by_key(|&(j, t)| (crate::map::dist(t.cur, mine.0), j))
                 .map(|(j, _)| j);
             if let Some(j) = foe {
@@ -2114,6 +2131,13 @@ impl WorldMap {
                     self.duel_swings.insert(a, 0);
                 }
             }
+        }
+    }
+
+    /// 讓這個人歇 `pause` 個 tick（走動類日程的暫停）。
+    pub fn rest(&mut self, who: usize, pause: u8) {
+        if let Some(roam) = self.npcs.get_mut(who).and_then(|n| n.roam.as_mut()) {
+            roam.pause = pause;
         }
     }
 
@@ -2368,9 +2392,11 @@ impl WorldMap {
     /// 讓每個人手上拿著他穿在左手或雙手欄位的東西（`READY.DAT` 的欄位）；聖者用 `avatar_hand`（他的穿戴不在這裡）。
     pub fn hold_weapons(&mut self, ready: &std::collections::HashMap<u16, u8>, avatar_hand: Option<u16>) {
         use crate::monsters::{slot, worn_slots};
-        for n in self.npcs.iter_mut().filter(|n| !n.unused) {
+        for (i, n) in self.npcs.iter_mut().enumerate().filter(|(_, n)| !n.unused) {
             // 工作時手上拿工具（Exult `Tool_schedule::get_tool`、`Forge_schedule`）：農夫的耙（618）、礦工的鎬（624）、打鐵敲打時的鎚（623）。
+            let practising = self.practice.get(&i).map(|p| if p.shape == practice::ARCHERY_TARGET { practice::BOW } else { practice::SWORD });
             let tool = match n.action {
+                _ if practising.is_some() => practising,
                 Some(6) => Some(618),
                 Some(8) => Some(624),
                 Some(13) if n.roam.is_some_and(|r| r.swinging) => Some(623),
@@ -3068,7 +3094,7 @@ mod duel_pairing_tests {
     fn duellists_pair_up_spar_eight_times_and_part() {
         let mut m = WorldMap::default();
         let (a, b, c) = (duelist(&mut m, (100, 100, 0)), duelist(&mut m, (105, 100, 0)), duelist(&mut m, (400, 100, 0)));
-        m.seek_duelists();
+        m.seek_duelists(&mut |_| 2);
         assert_eq!((m.npcs[a].opponent, m.npcs[b].opponent, m.npcs[c].opponent), (Some(b), Some(a), None));
         for _ in 0..7 {
             m.duel_swung(a, 40);
@@ -3078,10 +3104,10 @@ mod duel_pairing_tests {
         assert_eq!((m.npcs[a].opponent, m.npcs[b].opponent), (None, None), "第 8 招兩個一起分開");
         assert!(m.duel_swings.is_empty());
         // 一個換了日程，另一個的對手就放掉。
-        m.seek_duelists();
+        m.seek_duelists(&mut |_| 2);
         assert_eq!(m.npcs[a].opponent, Some(b));
         m.npcs[a].action = Some(11);
-        m.seek_duelists();
+        m.seek_duelists(&mut |_| 2);
         assert_eq!((m.npcs[a].opponent.is_some(), m.npcs[b].opponent), (true, None), "離開日程的人由換日程那一步放掉；留下的馬上放掉");
     }
 }

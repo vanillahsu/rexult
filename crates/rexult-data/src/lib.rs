@@ -42,6 +42,7 @@ pub mod palette;
 pub mod paperdoll;
 pub mod patch;
 pub mod patrol;
+pub mod practice;
 pub mod projectile;
 pub mod render;
 pub mod replay;

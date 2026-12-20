@@ -1399,8 +1399,6 @@ impl GameView {
                 }
             }
         }
-        let r = &l.renderer;
-        let has = |s, f| r.has_frame(s, f);
         let mut approaching = None;
         l.map.lost_patrol_loiters = self.is_si;
         l.map.eye = self.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n)).map(|n| n.cur);
@@ -1414,6 +1412,22 @@ impl GameView {
             });
         }
         l.map.hide_avatar = hidden;
+        // 決鬥場的練習：出手動作、射箭、聲音（箭靶與劍術假人，`practice.rs`）。
+        let practice = std::mem::take(&mut l.map.practice_swings);
+        for s in practice {
+            self.begin_strike(s.npc, Some(s.weapon), s.to, s.shooting);
+            let arrived = s.shooting.then(|| self.shoot(s.npc, s.to, s.weapon, Some(rexult_data::practice::ARROW), false)).flatten();
+            if let Some(num) = self.swing_sound(s.npc, Some(s.weapon)) {
+                if arrived.is_some() {
+                    self.sounds.push(1, num, sounds::SWING);
+                } else {
+                    self.queue_swing(num, Some(s.weapon), s.shooting);
+                }
+            }
+        }
+        let Ok(l) = &mut self.data else { return };
+        let r = &l.renderer;
+        let has = |s, f| r.has_frame(s, f);
         // 手上的武器（Exult `Actor::paint_weapon`）；聖者看自己的穿戴。
         let avatar_hand = self.worn.iter().find(|w| w.0 == rexult_data::monsters::slot::LHAND || w.0 == rexult_data::monsters::slot::BOTH).map(|w| w.1);
         l.map.hold_weapons(&l.ready, avatar_hand);

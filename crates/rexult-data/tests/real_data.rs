@@ -3190,3 +3190,51 @@ fn armed_npcs_have_a_drawable_weapon_in_hand() {
         assert!(armed.len() > 50 && drawable > 20, "{}", g.kind.code());
     }
 }
+
+/// 決鬥場有箭靶（735）或劍術假人（860）的地方，決鬥的人會有一部分改去練習：出手、箭靶的影格會變。
+#[test]
+fn duellists_practise_on_targets() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for (dir, at, slot) in [("/Library/Application Support/Exult/blackgate", (406u16, 2508u16), 4u8), ("/Library/Application Support/Exult/serpentisle", (982, 2690), 3)] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        m.place_npcs(Some(slot));
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        m.settle_heights(&col);
+        let closed = m.closed_door_tiles(&infos);
+        let has = |_: u16, _: u8| true;
+        let targets = |m: &WorldMap, shape: u16| m.objects.iter().flatten().filter(|o| o.shape == shape && (o.tx as i32 - at.0 as i32).abs() <= 40 && (o.ty as i32 - at.1 as i32).abs() <= 40).count();
+        let (bows, dummies) = (targets(&m, 735), targets(&m, 860));
+        let mut s = 21u64;
+        let mut rand = move |n: u32| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % u64::from(n.max(1))) as u32
+        };
+        let (mut shots, mut cuts, mut hit_frames) = (0, 0, std::collections::HashSet::new());
+        for _ in 0..4000 {
+            m.roam_npcs(&col, &closed, at, &mut rand);
+            for sw in std::mem::take(&mut m.practice_swings) {
+                if sw.shooting {
+                    shots += 1;
+                } else {
+                    cuts += 1;
+                }
+            }
+            for o in m.objects.iter().flatten().filter(|o| o.shape == 735) {
+                hit_frames.insert(o.frame);
+            }
+            m.advance_npcs(1, &col, &has);
+        }
+        eprintln!("{}: 箭靶 {bows}、假人 {dummies}；射箭 {shots} 次、揮劍 {cuts} 次；箭靶出現過的影格 {} 種", g.kind.code(), hit_frames.len());
+        if bows + dummies > 0 {
+            assert!(shots + cuts > 0, "{}：附近有靶子卻沒人練習", g.kind.code());
+        }
+        if bows > 0 {
+            assert!(shots > 0 && hit_frames.len() > 1, "{}：有箭靶卻沒人射", g.kind.code());
+        }
+    }
+}

@@ -289,6 +289,10 @@ pub struct WorldMap {
     pub podium_shapes: Vec<u16>,
     /// 正在決鬥的人 → 這一回合已經出了幾招（Exult `Duel_schedule::attacks`，滿 8 招分開）。
     pub duel_swings: std::collections::HashMap<usize, u8>,
+    /// 在箭靶或劍術假人上練習的決鬥者。
+    pub practice: std::collections::HashMap<usize, crate::practice::Practice>,
+    /// 這個 tick 練習出的手（畫面層取走：出手動作、射箭、聲音）。
+    pub practice_swings: Vec<crate::practice::PracticeSwing>,
     /// 服務生的工作進度與桌子的佔地（Exult `Waiter_schedule`）。
     pub waiters: std::collections::HashMap<usize, crate::waiter::Waiter>,
     /// 手上拿著東西的人：NPC 物件的 `(tx, ty, tz)` → 拿的 shape（畫面用；每次 `sync_npc_objects` 重建）。
@@ -432,6 +436,8 @@ impl WorldMap {
             bed_shapes: Vec::new(),
             podium_shapes: Vec::new(),
             duel_swings: Default::default(),
+            practice: Default::default(),
+            practice_swings: Vec::new(),
             waiters: Default::default(),
             held_draw: Default::default(),
             meals: Default::default(),
