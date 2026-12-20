@@ -3244,3 +3244,79 @@ fn duellists_practise_on_targets() {
         }
     }
 }
+
+/// 烘焙與實驗室跑一陣子之後的畫面（目視檢查用）：
+/// `REXULT_SHOTS=<資料夾> cargo test -p rexult-data --test real_data zz_workshops -- --ignored --nocapture`
+#[test]
+#[ignore = "目視檢查用，輸出 PNG"]
+fn zz_workshops() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::{
+        flex::Flex,
+        palette::Palette,
+        render::{MapRenderer, View},
+    };
+    let Some(out) = std::env::var_os("REXULT_SHOTS").map(std::path::PathBuf::from) else { return };
+    for (code, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        for (kind, name) in [(18u8, "bake"), (21u8, "lab")] {
+            for slot in 0..8u8 {
+                let mut m = WorldMap::load(&g).unwrap();
+                m.add_initial_state(&g, &infos).unwrap();
+                m.place_npcs(Some(slot));
+                // 附近有器具（烤爐或坩堝）的那一位。
+                let gear: &[u16] = if kind == 18 { &[831, 664] } else { &[995] };
+                let Some(who) = m.npcs.iter().position(|n| {
+                    !n.unused
+                        && n.action == Some(kind)
+                        && rexult_data::map::chunks_near(i32::from(n.cur.0), i32::from(n.cur.1), 12)
+                            .any(|c| m.objects[c].iter().any(|o| gear.contains(&o.shape) && rexult_data::map::dist((o.tx, o.ty), n.cur) < 12))
+                }) else {
+                    continue;
+                };
+                let at = m.npcs[who].cur;
+                let pal = Palette::from_flex(&Flex::open(g.file("PALETTES.FLX").unwrap()).unwrap(), 0).unwrap();
+                let r = MapRenderer::new(&Flex::open(g.file("SHAPES.VGA").unwrap()).unwrap(), infos.clone(), pal);
+                m.table_dims = [633, 890, 1003, 1018, 1000, 283, 407, 971, 847, 964, 333].into_iter().map(|s| (s, infos.dims(s, 0))).collect();
+                m.potion_frames = r.shape_frames(340).clamp(2, 255) as u8;
+                let col = rexult_data::walk::Collision::build(&m, &infos);
+                m.settle_heights(&col);
+                let closed = m.closed_door_tiles(&infos);
+                let mut s = 11u64;
+                let mut rand = move |n: u32| {
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
+                    (s % u64::from(n.max(1))) as u32
+                };
+                for _ in 0..1500 {
+                    m.roam_npcs(&col, &closed, at, &mut rand);
+                    m.advance_npcs(1, &col, &|s, f| r.has_frame(s, f));
+                    m.apply_poses(&|s, f| r.has_frame(s, f));
+                }
+                let made = m.objects.iter().flatten().filter(|o| o.temporary && matches!(o.shape, 658 | 863 | 377 | 340)).count();
+                eprintln!("{code} {name}: 暫時的麵團、食物、藥水 {made} 個");
+                let me = m.npcs[who].cur;
+                let tx = i32::from(me.0) - 12;
+                let ty = i32::from(me.1) - 9;
+                let lift = col.ceiling(i32::from(me.0), i32::from(me.1), i32::from(m.npcs[who].tz)).map_or(255, |c| c.clamp(1, 255) as u8);
+                let c = r.render(&m, View { tx, ty, w: 24, h: 18, lift_cutoff: lift, layers: rexult_data::map::ALL_LAYERS });
+                let path = out.join(format!("{code}_{name}_{slot}.png"));
+                let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&path).unwrap()), c.width * 3, c.height * 3);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut big = Vec::new();
+                for y in 0..c.height as usize * 3 {
+                    for x in 0..c.width as usize * 3 {
+                        let i = ((y / 3) * c.width as usize + x / 3) * 4;
+                        big.extend_from_slice(&c.rgba[i..i + 4]);
+                    }
+                }
+                enc.write_header().unwrap().write_image_data(&big).unwrap();
+                eprintln!("{} → {}", path.display(), me.0);
+                break;
+            }
+        }
+    }
+}

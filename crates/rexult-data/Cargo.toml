@@ -12,3 +12,6 @@ fontdue = "0.9"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+png = "0.17"

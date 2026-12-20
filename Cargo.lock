@@ -6367,6 +6367,7 @@ name = "rexult-data"
 version = "0.1.0"
 dependencies = [
  "fontdue",
+ "png 0.17.16",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
