@@ -1,0 +1,10 @@
+# 黑門：不列顛一帶，白天到傍晚、夜裡，中間把聖者搬到另一頭。
+seed 7
+slot 3
+avatar 939 1154
+ticks 3000
+every 250
+at 1000 slot 4
+at 1800 slot 5
+at 2000 avatar 948 1155
+at 2400 slot 6

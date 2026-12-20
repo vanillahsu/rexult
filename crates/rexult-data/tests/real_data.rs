@@ -3080,3 +3080,27 @@ fn clerks_leave_their_desk_and_sit_back_down() {
         assert!(stood && sat_again, "{}", g.kind.code());
     }
 }
+
+/// 錄製重播：同一份腳本在同一份資料上跑兩次，每個檢查點的雜湊都一樣；也和 `tests/golden` 裡存的基準一樣。
+/// 改了模擬規則、行為真的不同時會在這裡失敗；確定是有意的改動，就用 `REXULT_BLESS=1 cargo test` 重新取得基準。
+#[test]
+fn replays_are_deterministic_and_match_the_golden_traces() {
+    use rexult_data::replay::{compare, render, run, Script};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for (game, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let script = Script::parse(&std::fs::read_to_string(root.join(format!("replay/{game}.txt"))).unwrap()).unwrap();
+        let first = run(&g, &script).unwrap();
+        let second = run(&g, &script).unwrap();
+        assert_eq!(first, second, "{game}：同一份腳本跑兩次結果不同（有非確定的來源）");
+        assert!(first.windows(2).any(|w| w[0].1 != w[1].1), "{game}：世界完全沒動");
+        let golden = root.join(format!("golden/{game}.txt"));
+        if std::env::var_os("REXULT_BLESS").is_some() {
+            std::fs::create_dir_all(golden.parent().unwrap()).unwrap();
+            std::fs::write(&golden, render(&first)).unwrap();
+        }
+        if let Ok(want) = std::fs::read_to_string(&golden) {
+            assert_eq!(compare(&first, &want), None, "{game}：和基準不同");
+        }
+    }
+}

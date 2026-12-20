@@ -44,6 +44,7 @@ pub mod patch;
 pub mod patrol;
 pub mod projectile;
 pub mod render;
+pub mod replay;
 pub mod save;
 pub mod script;
 pub mod shape;

@@ -1,0 +1,9 @@
+# 蛇島：開場附近，同樣走過幾個時段。
+seed 11
+slot 3
+avatar 132 48
+ticks 3000
+every 250
+at 1000 slot 4
+at 1800 slot 5
+at 2400 slot 6
