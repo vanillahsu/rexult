@@ -6379,6 +6379,7 @@ dependencies = [
  "cpal",
  "gpui-kit",
  "objc2-app-kit 0.3.2",
+ "png 0.17.16",
  "rexult-audio",
  "rexult-data",
  "rexult-ui",

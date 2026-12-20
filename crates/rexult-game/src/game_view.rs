@@ -590,6 +590,10 @@ pub struct GameView {
     show_cstats: bool,
     /// 隊伍頭像列：0 關、1 靠左、2 靠下。
     face_stats: u8,
+    /// 扒竊作弊（Ctrl-Alt-P）：雙擊任何人都是看他的物品。
+    pickpocket: bool,
+    /// 下一次畫完世界要存成圖（Ctrl-Alt-S）。
+    screenshot: bool,
     /// 按了 `T`／`K` 等下一次點擊。
     pick: Option<keys::Pick>,
     /// 按著 Shift 走：中速（Exult `Shift-方向鍵`）。
@@ -996,6 +1000,8 @@ impl GameView {
             show_stats: false,
             show_cstats: false,
             face_stats: 0,
+            pickpocket: false,
+            screenshot: false,
             pick: None,
             key_slow: false,
             split: None,
@@ -3478,7 +3484,7 @@ impl GameView {
             let Some(target) = l.map.npcs.iter().find(|x| x.num == n) else { return };
             let name = target.name.clone();
             // 與 Exult 相同：已經開著物品視窗、或在戰鬥模式時，雙擊隊友是看他的物品；否則是對話。
-            if clicks >= 2 && target.follow && (self.show_inventory || self.combat) {
+            if clicks >= 2 && (self.pickpocket || target.follow && (self.show_inventory || self.combat)) {
                 self.npc_view = Some(n);
                 self.status = format!("{name}的物品").into();
                 cx.notify();
@@ -6385,8 +6391,29 @@ impl GameView {
             }
         }
         effects::flash_and_shake(&mut c, self.lightning, self.quake, &mut self.rng);
+        if std::mem::take(&mut self.screenshot) {
+            self.status = save_screenshot(&c).into();
+        }
         self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale));
         self.dirty = false;
+    }
+}
+
+/// 把世界畫面存成 `exultNNN.png`（Exult 的 `make_screenshot`，放在 rexult 資料夾）；回傳要顯示的訊息。
+fn save_screenshot(c: &rexult_data::font::Canvas) -> String {
+    let dir = crate::paths::data_dir();
+    let Some(path) = (0..1000).map(|i| dir.join(format!("exult{i:03}.png"))).find(|p| !p.exists()) else { return "截圖失敗：檔名用完了".into() };
+    let write = || -> Result<(), Box<dyn std::error::Error>> {
+        std::fs::create_dir_all(&dir)?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&path)?), c.width, c.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&c.rgba)?;
+        Ok(())
+    };
+    match write() {
+        Ok(()) => format!("截圖：{}", path.display()),
+        Err(e) => format!("截圖失敗：{e}"),
     }
 }
 

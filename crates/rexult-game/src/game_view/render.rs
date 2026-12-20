@@ -331,14 +331,25 @@ impl Render for GameView {
                                 t.close_all();
                                 cx.notify();
                             }
-                            "s" if ev.keystroke.modifiers.control => t.save_game(cx),
-                            "r" if ev.keystroke.modifiers.control => t.load_game(cx),
+                            "s" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.save_game(cx),
+                            "r" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.load_game(cx),
                             // 作弊鍵（Exult 預設）：和作弊選單同一組動作。
                             "g" if ev.keystroke.modifiers.alt => t.cheat("1", cx),
                             "h" if ev.keystroke.modifiers.alt => t.cheat("2", cx),
                             "i" if ev.keystroke.modifiers.alt => t.cheat("3", cx),
                             "h" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat("4", cx),
                             "l" if ev.keystroke.modifiers.control => t.cheat("5", cx),
+                            // Exult：Ctrl-Alt-P 扒竊、Ctrl-Alt-S 截圖。
+                            "p" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => {
+                                t.pickpocket = !t.pickpocket;
+                                t.status = if t.pickpocket { "扒竊：開（雙擊任何人看他的物品）" } else { "扒竊：關" }.into();
+                                cx.notify();
+                            }
+                            "s" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => {
+                                t.screenshot = true;
+                                t.dirty = true;
+                                cx.notify();
+                            }
                             // Exult：Ctrl-G 換性別。
                             "g" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.set_gender(!t.female, cx),
                             "m" if ev.keystroke.modifiers.control => t.cheat("6", cx),
