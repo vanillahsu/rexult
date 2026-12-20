@@ -349,7 +349,7 @@ impl Render for GameView {
                             "h" if ev.keystroke.modifiers.alt => t.cheat("2", cx),
                             "i" if ev.keystroke.modifiers.alt => t.cheat("3", cx),
                             "h" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat("4", cx),
-                            "l" if ev.keystroke.modifiers.control => t.cheat("5", cx),
+                            "l" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.cheat("5", cx),
                             // Exult：Ctrl-Alt-P 扒竊、Ctrl-Alt-S 截圖。
                             "p" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => {
                                 t.pickpocket = !t.pickpocket;
@@ -366,6 +366,13 @@ impl Render for GameView {
                             "+" | "=" | "-" | "_" if ev.keystroke.modifiers.platform => t.change_zoom(matches!(k, "+" | "="), cx),
                             // Exult：Alt 加減亮度。
                             "+" | "=" | "-" | "_" if ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.control => t.change_gamma(matches!(k, "+" | "="), cx),
+                            // 日夜與天氣用 Exult 的調色盤（預設關）。
+                            "l" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => {
+                                t.exult_palette = !t.exult_palette;
+                                t.status = if t.exult_palette { "日夜調色盤：Exult" } else { "日夜調色盤：簡化色調" }.into();
+                                t.dirty = true;
+                                cx.notify();
+                            }
                             // Exult：Ctrl-G 換性別。
                             "g" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.set_gender(!t.female, cx),
                             "m" if ev.keystroke.modifiers.control => t.cheat("6", cx),

@@ -279,6 +279,7 @@ mod hunger;
 mod hurt;
 mod keys;
 mod monsters;
+mod palettes;
 mod picture;
 mod placing;
 mod portraits;
@@ -304,6 +305,8 @@ pub(crate) struct Loaded {
     pub(crate) map: WorldMap,
     pub(crate) renderer: MapRenderer,
     red: Option<Palette>,
+    /// `PALETTES.FLX` 的前 13 個（Exult 的日夜、天氣、光源調色盤）；讀不到的留空。
+    palettes: Vec<Palette>,
     pub(crate) col: Arc<Collision>,
     pub(crate) infos: ShapeInfos,
     /// 給 usecode VM 查地圖用。
@@ -598,6 +601,8 @@ pub struct GameView {
     gamma: f32,
     /// 倍率增減（Cmd 加減；Exult 的 scaleval）。
     zoom: i32,
+    /// 用 Exult 的調色盤畫日夜與天氣（Ctrl-Alt-L 切換；預設關，用簡化色調）。
+    exult_palette: bool,
     /// 下一次畫完世界要存成圖（Ctrl-Alt-S）。
     screenshot: bool,
     /// 按了 `T`／`K` 等下一次點擊。
@@ -836,6 +841,7 @@ impl GameView {
             let col = Arc::new(Collision::build(&map, &infos));
             // 第 8 個調色盤是受傷時閃的紅色（Exult `PALETTE_RED`）；讀不到就不閃。
             let red = game.file("PALETTES.FLX").ok().and_then(|p| Flex::open(p).ok()).and_then(|f| Palette::from_flex(&f, 8).ok());
+            let palettes: Vec<Palette> = game.file("PALETTES.FLX").ok().and_then(|p| Flex::open(p).ok()).map(|f| (0..13).filter_map(|i| Palette::from_flex(&f, i).ok()).collect()).unwrap_or_default();
             let mut renderer = MapRenderer::new(&shapes, infos.clone(), pal);
             if let Ok(t) = game.file("XFORM.TBL").map_err(e).and_then(|p| Flex::open(p).map_err(e)) {
                 renderer.set_xforms(&t);
@@ -906,6 +912,7 @@ impl GameView {
                 map,
                 renderer,
                 red,
+                palettes,
                 col,
                 infos,
                 shared_infos,
@@ -1011,6 +1018,7 @@ impl GameView {
             pickpocket: false,
             gamma: 1.0,
             zoom: 0,
+            exult_palette: false,
             screenshot: false,
             pick: None,
             key_slow: false,
@@ -6346,10 +6354,12 @@ impl GameView {
         // 閃紅的那一格整個換調色盤，日夜和天氣的色調也蓋掉（Exult）。
         let red = l.red.as_ref().filter(|_| self.hurt.screen()).cloned();
         let flashing = red.is_some();
+        let time_pal = if self.exult_palette && !flashing { self.time_palette(l, avatar, view.lift_cutoff) } else { None };
+        let using_pal = time_pal.is_some();
         if flashing {
             self.hurt.drawn();
         }
-        l.renderer.instead.replace(red);
+        l.renderer.instead.replace(red.or(time_pal));
         let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
         l.renderer.slide.set(None);
         l.renderer.instead.replace(None);
@@ -6380,7 +6390,7 @@ impl GameView {
         } else {
             night
         };
-        if night > 0.0 && !flashing {
+        if night > 0.0 && !flashing && !using_pal {
             let (kr, kg, kb) = (1.0 - 0.5 * night, 1.0 - 0.45 * night, 1.0 - 0.2 * night);
             for px in c.rgba.as_chunks_mut::<4>().0 {
                 px[0] = (px[0] as f32 * kr) as u8;
@@ -6396,7 +6406,7 @@ impl GameView {
             }
         }
         // 陰天／多雲：整體變暗；霧：往灰白混合。Exult 只在清晨和白天換這兩種調色盤，室內外都一樣。
-        if !flashing && !dungeon && (5 * 60..20 * 60).contains(&self.clock) && matches!(self.weather.0, 4..=6) {
+        if !flashing && !using_pal && !dungeon && (5 * 60..20 * 60).contains(&self.clock) && matches!(self.weather.0, 4..=6) {
             let (k, fog) = match self.weather.0 {
                 4 => (0.9, 0.35),
                 5 => (0.9, 0.0),

@@ -16,3 +16,6 @@ key l
 key escape
 wait 500
 digest
+key ctrl-alt-l
+wait 500
+digest

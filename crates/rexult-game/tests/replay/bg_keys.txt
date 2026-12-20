@@ -34,3 +34,7 @@ digest
 key alt-=
 key alt--
 digest
+key ctrl-alt-l
+wait 500
+digest
+key ctrl-alt-l
