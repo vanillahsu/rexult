@@ -1,6 +1,6 @@
 //! 烘焙與實驗室（Exult `Bake_schedule`、`Lab_schedule` 的簡化版）：在器具之間走動、彎腰、伸手，
 //! 攪坩堝、翻書、拿麵粉。烘焙的人會在工作桌上揉出麵團、放進烤爐烤成食物（377），再擺到展示桌上，擺滿四個就收掉重擺；
-//! 都是暫時物件，不經過手上（Exult 是先拿在手上走過去）。不做藥水。
+//! 都是暫時物件，不經過手上（Exult 是先拿在手上走過去）。實驗室的人走到實驗桌，桌上有藥水就拿走一瓶、沒有就放一瓶。
 
 use std::collections::HashSet;
 
@@ -106,6 +106,7 @@ pub(crate) fn step(n: &mut Npc, progress: &mut Forge, center: (u16, u16), object
             tick(if done == 2 { 20 + (ware.rand)(20) as u8 } else { 3 }, false, false)
         }
         (false, _) => {
+            ware.changed |= use_potion(objects, ware, target);
             progress.step = 0;
             tick(8, true, false)
         }
@@ -119,9 +120,12 @@ pub struct Ware<'a, 'r> {
     /// 這一步動到了物件（要重算）。
     pub changed: bool,
     pub rand: &'r mut dyn FnMut(u32) -> u32,
+    /// 藥水（340）有幾個影格（最後一格不用）。
+    pub potion_frames: u8,
 }
 
 const FOOD: u16 = 377;
+const POTION: u16 = 340;
 /// 展示桌上最多擺幾個。
 const SHELF: usize = 4;
 
@@ -187,6 +191,20 @@ fn display(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, center: (u16, 
     true
 }
 
+/// 實驗桌：桌上已經有藥水就拿走一瓶，沒有就放一瓶（隨機影格，不用最後一格；Exult `Lab_schedule::use_potion`）。
+fn use_potion(objects: &mut [Vec<FixedObject>], ware: &mut Ware<'_, '_>, table: (u16, u16)) -> bool {
+    let (z, w, h) = top_of(objects, ware, table);
+    let on_table = |o: &FixedObject| o.shape == POTION && (table.0 as i32 - o.tx as i32).abs() < w && (table.1 as i32 - o.ty as i32).abs() < h;
+    if let Some(&at) = nearby(objects, table, on_table).first() {
+        return remove(objects, POTION, at);
+    }
+    // 桌面上隨便挑一格。
+    let spot = (crate::map::wrap(table.0 as i32 - (ware.rand)(w as u32) as i32), crate::map::wrap(table.1 as i32 - (ware.rand)(h as u32) as i32));
+    let frame = (ware.rand)(u32::from(ware.potion_frames.saturating_sub(1)).max(1)) as u8;
+    add(objects, POTION, frame, (spot.0, spot.1, z));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,7 +230,7 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (seed >> 16) % n.max(1)
         };
-        let mut ware = Ware { dough: (658, 0), dims: &dims, changed: false, rand: &mut rand };
+        let mut ware = Ware { dough: (658, 0), dims: &dims, changed: false, rand: &mut rand, potion_frames: 8 };
         let (col, closed) = (Collision::open(), HashSet::new());
         let mut progress = Forge::default();
         let count = |m: &WorldMap, shape: u16| m.objects.iter().flatten().filter(|o| o.shape == shape).count();
@@ -234,5 +252,37 @@ mod tests {
         assert!(dough, "揉出過麵團");
         assert!((1..=SHELF).contains(&shelved), "展示桌上擺過食物但不超過 {SHELF}：{shelved}");
         assert!(cleared || shelved < SHELF);
+    }
+
+    /// 實驗室的人走到實驗桌：桌上沒有藥水就放一瓶，有就拿走，所以桌上最多一瓶。
+    #[test]
+    fn a_lab_worker_sets_and_takes_potions_on_the_table() {
+        let mut m = WorldMap { objects: vec![Vec::new(); 192 * 192], ..Default::default() };
+        m.objects[chunk_index(103, 100)].push(FixedObject { kind: ObjKind::Loose, tx: 103, ty: 100, tz: 0, shape: 1018, frame: 0, quality: 0, temporary: false });
+        let who = m.spawn_monster(String::new(), 721, 0, (104, 102, 0), 1, &MonsterInfo::default());
+        m.npcs[who].action = Some(21);
+        let dims: Dims = std::collections::HashMap::from([(1018, (1, 1, 2))]);
+        let (col, closed) = (Collision::open(), HashSet::new());
+        let mut progress = Forge::default();
+        let mut seed = 9u32;
+        let mut rand = move |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % n.max(1)
+        };
+        let mut ware = Ware { dough: (658, 0), dims: &dims, changed: false, rand: &mut rand, potion_frames: 8 };
+        let (mut placed, mut taken, mut last) = (false, false, 0usize);
+        for _ in 0..3000 {
+            let mut n = m.npcs[who].clone();
+            let _ = step(&mut n, &mut progress, (104, 102), &mut m.objects, &col, &closed, &mut ware);
+            if let Some(g) = n.path_goal.filter(|_| !n.path.is_empty()) {
+                n.cur = g;
+                n.path.clear();
+            }
+            m.npcs[who] = n;
+            let now = m.objects.iter().flatten().filter(|o| o.shape == POTION).count();
+            assert!(now <= 1, "桌上不會堆藥水：{now}");
+            (placed, taken, last) = (placed || now > last, taken || now < last, now);
+        }
+        assert!(placed && taken, "放過也拿過：{placed} {taken}");
     }
 }

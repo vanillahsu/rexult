@@ -314,6 +314,8 @@ pub struct WorldMap {
     pub bed_spread: (u8, u8),
     /// 烘焙的麵團外形（Exult：黑門 658 影格 0–2；蛇島 863 影格 16–18）。
     pub dough: (u16, u8),
+    /// 藥水（340）的影格數；載入圖形後由遊戲填入。
+    pub potion_frames: u8,
     /// NPC 工作改變了擋路的東西（礦石敲開），碰撞資料要重算。
     pub reshaped: bool,
     /// 這一輪想執行「靠近」usecode（事件 0）的 NPC 索引，由 `roam_npcs` 填入、遊戲端取走。
@@ -459,6 +461,7 @@ impl WorldMap {
             table_dims: Default::default(),
             bed_spread: (3, 16),
             dough: (658, 0),
+            potion_frames: 8,
             reshaped: false,
             barkers: Vec::new(),
             eye: None,

@@ -843,6 +843,7 @@ impl GameView {
             let red = game.file("PALETTES.FLX").ok().and_then(|p| Flex::open(p).ok()).and_then(|f| Palette::from_flex(&f, 8).ok());
             let palettes: Vec<Palette> = game.file("PALETTES.FLX").ok().and_then(|p| Flex::open(p).ok()).map(|f| (0..13).filter_map(|i| Palette::from_flex(&f, i).ok()).collect()).unwrap_or_default();
             let mut renderer = MapRenderer::new(&shapes, infos.clone(), pal);
+            map.potion_frames = renderer.shape_frames(340).clamp(2, 255) as u8;
             if let Ok(t) = game.file("XFORM.TBL").map_err(e).and_then(|p| Flex::open(p).map_err(e)) {
                 renderer.set_xforms(&t);
             }

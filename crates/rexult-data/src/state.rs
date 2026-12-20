@@ -1959,7 +1959,7 @@ impl WorldMap {
             if matches!(kind, 18 | 21) {
                 let mut progress = roam.forge;
                 // 器具不齊就原地伸手。
-                let mut ware = crate::craft::Ware { dough: self.dough, dims: &self.table_dims, changed: false, rand: &mut *rand };
+                let mut ware = crate::craft::Ware { dough: self.dough, dims: &self.table_dims, changed: false, rand: &mut *rand, potion_frames: self.potion_frames };
                 let tick = crate::craft::step(n, &mut progress, center, &mut self.objects, col, closed, &mut ware).unwrap_or(forge::Tick { pause: 8, swinging: true, bowing: false });
                 self.reshaped |= ware.changed;
                 if let Some(roam) = &mut n.roam {
