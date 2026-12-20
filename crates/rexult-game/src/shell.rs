@@ -81,13 +81,15 @@ pub struct Shell {
     focus: FocusHandle,
     /// 選資料夾後找不到遊戲時顯示的說明。
     notice: Option<String>,
+    /// 提示是好消息（已指定譯文資料夾）而不是錯誤：用淡綠色。
+    notice_ok: bool,
 }
 
 impl Shell {
     pub fn new(games: Vec<GameDir>, start: Option<GameKind>, load: Loader, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let games: Vec<_> = games.into_iter().map(|g| (g, None)).collect();
         let only = (games.len() == 1).then(|| games.first().map(|g| g.0.kind)).flatten();
-        let mut shell = Self { games, load, stage: Stage::Pick, selected: 0, focus: cx.focus_handle(), notice: None };
+        let mut shell = Self { games, load, stage: Stage::Pick, selected: 0, focus: cx.focus_handle(), notice: None, notice_ok: false };
         match start.or(only).and_then(|k| shell.games.iter().position(|g| g.0.kind == k)) {
             Some(i) => shell.play(i, window, cx),
             None => shell.show_picker(window, cx),
@@ -171,9 +173,13 @@ impl Shell {
                 match crate::paths::resolve_translations_dir(&dir) {
                     Some(found) => {
                         crate::paths::save_translations_dir(&found);
+                        t.notice_ok = true;
                         t.notice = Some(format!("已指定譯文資料夾：{}（下次開始遊戲時套用）", found.display()));
                     }
-                    None => t.notice = Some(format!("「{}」裡找不到譯文檔（bg.zh-TW.json、si.zh-TW.json）。請選含有它們的資料夾，或它的上一層。", dir.display())),
+                    None => {
+                        t.notice_ok = false;
+                        t.notice = Some(format!("「{}」裡找不到譯文檔（bg.zh-TW.json、si.zh-TW.json）。請選含有它們的資料夾，或它的上一層。", dir.display()));
+                    }
                 }
                 cx.notify();
             })
@@ -194,11 +200,13 @@ impl Shell {
         let game = match found {
             Some(g) if g.kind == kind => g,
             Some(g) => {
+                self.notice_ok = false;
                 self.notice = Some(format!("「{}」是{}的資料夾，不是{name}。請重新選擇{name}的資料夾。", dir.display(), kind_name(g.kind)));
                 cx.notify();
                 return;
             }
             None => {
+                self.notice_ok = false;
                 self.notice = Some(format!("「{}」底下找不到遊戲。請選{name}含有 STATIC 的資料夾（或直接含 USECODE 的那層）。", dir.display()));
                 cx.notify();
                 return;
@@ -275,7 +283,7 @@ impl Render for Shell {
             layer = layer.child(div().text_color(rgb(0xffe8a0)).child("找不到 Ultima VII 遊戲資料"));
         }
         if let Some(notice) = &self.notice {
-            layer = layer.child(div().max_w(px(640.)).text_color(rgb(0xe08070)).child(notice.clone()));
+            layer = layer.child(div().max_w(px(640.)).text_color(rgb(if self.notice_ok { 0x9ad88a } else { 0xe08070 })).child(notice.clone()));
         }
         let missing = self.missing();
         for (k, kind) in missing.iter().enumerate() {
