@@ -26,6 +26,19 @@ impl Default for Light {
     }
 }
 
+impl Light {
+    /// 一天裡 `minute`（0..1440）分鐘時的陽光：日出日落（約 6 點與 18 點）時太陽低、影子長又淡，
+    /// 正午影子短又深；夜裡沒有日光影子，只剩環境遮蔽。`indoors` 時影子減半（只當作接地的陰影）。
+    pub fn at(minute: u32, indoors: bool) -> Self {
+        let hours = minute as f32 / 60.0;
+        // 太陽高度 0..1：6 點升起、正午最高、18 點落下。
+        let sun = (std::f32::consts::PI * (hours - 6.0) / 12.0).sin().max(0.0);
+        let base = Self::default();
+        let strength = base.shadow_strength * (0.35 + 0.65 * sun) * if sun > 0.0 { 1.0 } else { 0.0 };
+        Self { shadow_per_height: 1.7 - 1.2 * sun, shadow_strength: if indoors { strength * 0.5 } else { strength }, ..base }
+    }
+}
+
 /// 在 `canvas`（與 `height` 同大）上套光影。`height` 每像素一個位元組。
 pub fn shade(canvas: &mut Canvas, height: &[u8], light: Light) {
     let (w, h) = (canvas.width as i32, canvas.height as i32);
@@ -96,6 +109,15 @@ mod tests {
 
     fn px(c: &Canvas, x: u32, y: u32) -> u8 {
         c.rgba[((y * c.width + x) * 4) as usize]
+    }
+
+    #[test]
+    fn the_sun_makes_longer_fainter_shadows_at_the_edges_of_the_day() {
+        let (dawn, noon, night) = (Light::at(6 * 60 + 30, false), Light::at(12 * 60, false), Light::at(0, false));
+        assert!(dawn.shadow_per_height > noon.shadow_per_height, "早晨影子比正午長");
+        assert!(dawn.shadow_strength < noon.shadow_strength, "早晨影子比正午淡");
+        assert_eq!(night.shadow_strength, 0.0, "夜裡沒有日光影子");
+        assert!(Light::at(12 * 60, true).shadow_strength < noon.shadow_strength, "室內減半");
     }
 
     #[test]

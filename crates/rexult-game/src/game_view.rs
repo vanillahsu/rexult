@@ -541,6 +541,8 @@ pub struct GameView {
     cursor_pos: Option<Point<Pixels>>,
     status: SharedString,
     dirty: bool,
+    /// 深度圖光影（按 L 切換；預設關，畫面維持原版樣子）。
+    shadows: bool,
     /// 遊戲畫面（圖像區）在視窗中的範圍，用來把滑鼠位置換成世界座標。
     surface_bounds: Bounds<Pixels>,
     pre_bounds: Bounds<Pixels>,
@@ -936,6 +938,7 @@ impl GameView {
             cursor_pos: None,
             status: "方向鍵移動；右鍵點一下走過去、按住朝滑鼠方向走；雙擊 NPC 或按空白鍵對話".into(),
             dirty: true,
+            shadows: false,
             surface_bounds: Bounds::default(),
             pre_bounds: Bounds::default(),
             img_bounds: Bounds::default(),
@@ -2479,6 +2482,14 @@ impl GameView {
             }
         }
         self.drag = None;
+    }
+
+    /// 開關深度圖光影（陰影與環境遮蔽）。
+    fn toggle_shadows(&mut self, cx: &mut Context<Self>) {
+        self.shadows = !self.shadows;
+        self.status = format!("光影：{}", if self.shadows { "開" } else { "關" }).into();
+        self.dirty = true;
+        cx.notify();
     }
 
     /// 換下一種像素放大方式，做好的影像都丟掉重做。
@@ -6027,6 +6038,7 @@ impl GameView {
         self.lift_cutoff = view.lift_cutoff;
         let me = l.map.npcs.first().map(|a| a.display_pos());
         l.renderer.slide.set(slide.zip(me).map(|(s, m)| (m.0, m.1, -s.0, -s.1)));
+        l.renderer.want_height.set(self.shadows);
         l.renderer.outlined.replace(outlined);
         // 閃紅的那一格整個換調色盤，日夜和天氣的色調也蓋掉（Exult）。
         let red = l.red.as_ref().filter(|_| self.hurt.screen()).cloned();
@@ -6036,6 +6048,12 @@ impl GameView {
         }
         l.renderer.instead.replace(red);
         let mut c = l.renderer.render_with(&l.map, view, &self.overlays());
+        l.renderer.want_height.set(false);
+        // 深度圖光影：在裁切與日夜色調之前套，高度圖與畫面同大。
+        if self.shadows {
+            let sun = rexult_data::lighting::Light::at(self.clock, indoors);
+            rexult_data::lighting::shade(&mut c, &l.renderer.height.borrow(), sun);
+        }
         l.renderer.slide.set(None);
         l.renderer.instead.replace(None);
         l.renderer.outlined.borrow_mut().clear();

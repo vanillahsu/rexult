@@ -338,6 +338,7 @@ impl Render for GameView {
                             "f5" => t.save_game(cx),
                             "f9" => t.load_game(cx),
                             "v" => t.cycle_scaling(cx),
+                            "l" => t.toggle_shadows(cx),
                             "h" => {
                                 t.show_help = !t.show_help;
                                 cx.notify();
@@ -379,7 +380,7 @@ impl Render for GameView {
                             "方向鍵：移動　空白鍵：與附近的人對話",
                             "C：戰鬥模式（雙擊敵人攻擊）　S：法術　P：狀態　F：全螢幕",
                             "視窗：拖邊框移動，右鍵或 Esc 關閉　M：音樂與語音開關　F5/F9：快速存檔/讀檔　O：存檔欄位",
-                            "V：切換畫質（原始像素／銳利放大／平滑放大）　F2 或 Ctrl-H：作弊選單",
+                            "V：切換畫質（原始像素／銳利放大／平滑放大）　L：光影（陰影與環境遮蔽）　F2 或 Ctrl-H：作弊選單",
                             "1–8：聖者與隊友的物品　B：法術書　Z：狀態　W：懷錶　X：六分儀　Ctrl-S/R：快速存讀檔",
                         ];
                         d.child(
