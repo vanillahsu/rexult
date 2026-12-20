@@ -3028,3 +3028,55 @@ fn waiters_set_plates_and_serve_food_to_diners() {
         assert!(foods > 0, "{}", g.kind.code());
     }
 }
+
+/// 辦公的人坐在桌前，隔一陣子站起來走去桌邊整理文具，再回來坐下。
+#[test]
+fn clerks_leave_their_desk_and_sit_back_down() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for dir in ["/Library/Application Support/Exult/blackgate", "/Library/Application Support/Exult/serpentisle"] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let has = |_: u16, _: u8| true;
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        m.place_npcs(Some(3));
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        m.settle_heights(&col);
+        let closed = m.closed_door_tiles(&infos);
+        // 每位有辦公日程的人都先排成辦公。
+        let clerks: Vec<usize> = (1..m.npcs.len()).filter(|&i| !m.npcs[i].unused && m.npcs[i].schedule.iter().any(|e| e.kind == 30)).collect();
+        for &i in &clerks {
+            let at = m.npcs[i].schedule.iter().find(|e| e.kind == 30).map(|e| (e.tx, e.ty));
+            if let Some(at) = at {
+                m.npcs[i].cur = at;
+            }
+            m.npcs[i].set_activity(30, &has);
+        }
+        m.settle_heights(&col);
+        m.assign_seats(&has);
+        let seated: Vec<usize> = clerks.iter().copied().filter(|&i| m.npcs[i].draw.is_some()).collect();
+        let Some(&at) = seated.first().map(|&i| &m.npcs[i].cur) else { continue };
+        let mut seed = 5u32;
+        let mut rand = move |n: u32| {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) % n.max(1)
+        };
+        let (mut stood, mut sat_again) = (false, false);
+        let mut up = std::collections::HashSet::new();
+        for _ in 0..4000 {
+            m.roam_npcs(&col, &closed, at, &mut rand);
+            m.advance_npcs(1, &col, &has);
+            m.assign_seats(&has);
+            for &i in &seated {
+                if m.npcs[i].draw.is_none() {
+                    stood = true;
+                    up.insert(i);
+                } else if up.contains(&i) {
+                    sat_again = true;
+                }
+            }
+        }
+        eprintln!("{}: 辦公的 {} 位（坐著 {}），站起來過：{stood}，坐回去：{sat_again}", g.kind.code(), clerks.len(), seated.len());
+        assert!(stood && sat_again, "{}", g.kind.code());
+    }
+}

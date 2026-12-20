@@ -14,7 +14,7 @@ use crate::forge::{self, Forge};
 use crate::game::GameDir;
 use crate::map::{FixedObject, ObjKind, ShapeInfos, WorldMap, CHUNKS_PER_SIDE, PATH_MARK_SHAPE};
 use crate::patrol::{self, PathMark, Patrol};
-use crate::waiter;
+use crate::{desk, waiter};
 use crate::{fmt_err, Result};
 use std::collections::HashMap;
 
@@ -1070,7 +1070,7 @@ impl WorldMap {
             crate::game::GameKind::BlackGate => vec![696, 1011, 363, 312],
             crate::game::GameKind::SerpentIsle => vec![696, 1011],
         };
-        self.table_dims = [971, 633, 847, 890, 964, 333, 1018, 1003].into_iter().map(|s| (s, infos.dims(s, 0))).collect();
+        self.table_dims = [971, 633, 847, 890, 964, 333, 1018, 1003, 1000, 283, 407].into_iter().map(|s| (s, infos.dims(s, 0))).collect();
         self.podium_shapes = if game.kind == crate::game::GameKind::BlackGate { vec![697] } else { vec![697, 776] };
         self.bed_spread = if game.kind == crate::game::GameKind::BlackGate { (3, 16) } else { (7, 20) };
 
@@ -1438,6 +1438,9 @@ impl WorldMap {
             if n.action == Some(23) && kind != Some(23) {
                 self.waiters.remove(&idx);
             }
+            if n.action == Some(30) && kind != Some(30) {
+                self.desks.remove(&idx);
+            }
             n.action = kind;
             n.draw = None;
             n.path.clear();
@@ -1608,14 +1611,14 @@ impl WorldMap {
             if self.npcs.iter().any(|n| n.action == Some(23)) { self.npcs.iter().filter(|n| !n.unused && n.shape != 0).map(|n| n.draw.map_or(n.cur, |d| (d.0, d.1))).collect() } else { Vec::new() };
         let kids: Vec<(usize, (u16, u16), u8)> = self.npcs.iter().enumerate().filter(|(_, n)| !n.unused && n.shape != 0 && n.action == Some(25)).map(|(i, n)| (i, n.cur, n.tz)).collect();
         for (i, n) in self.npcs.iter_mut().enumerate() {
-            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || n.draw.is_some() || n.immobile() || on_errand == Some(i) {
+            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.scripted || (n.draw.is_some() && n.action != Some(30)) || n.immobile() || on_errand == Some(i) {
                 continue;
             }
             // 打起來的巡邏者交給戰鬥處理，打完才接著走。
             if matches!(n.action, Some(27 | 29)) && n.opponent.is_some() {
                 continue;
             }
-            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 31)) else {
+            let Some(kind) = n.action.filter(|k| matches!(k, 1 | 2 | 3 | 34 | 4 | 6 | 7 | 8 | 9 | 11 | 12 | 13 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 25 | 27 | 28 | 29 | 30 | 31)) else {
                 n.roam = None;
                 continue;
             };
@@ -1637,6 +1640,35 @@ impl WorldMap {
             }
             // 鏡頭看著的那一帶也要動（Exult 的活動範圍跟著 camera actor）。
             if gap > RANGE && self.eye.is_none_or(|e| crate::map::dist(n.cur, e) > RANGE) {
+                continue;
+            }
+            // 辦公（Exult `Desk_schedule`）：坐著的人隔一陣子走去桌邊整理文具再回來坐下。
+            if kind == 30 {
+                // 還在趕往座位或正在走。
+                if n.path_goal.is_some_and(|g| g != n.cur) && !n.path.is_empty() {
+                    continue;
+                }
+                let mut desk = self.desks.remove(&i).unwrap_or_default();
+                let mut scene = desk::Scene { objects: &mut self.objects, col, closed, dims: &self.table_dims, rand, reshaped: false };
+                desk::step(n, &mut desk, &mut scene);
+                self.reshaped |= scene.reshaped;
+                let reach = desk::reaching(&desk);
+                self.desks.insert(i, desk);
+                let swinging = reach && n.draw.is_none();
+                n.roam
+                    .get_or_insert(Roam {
+                        center: n.cur,
+                        home: None,
+                        pause: 0,
+                        patrol: Patrol::default(),
+                        talked: false,
+                        work: None,
+                        swinging: false,
+                        grown: 0,
+                        forge: Forge::default(),
+                        bowing: false,
+                    })
+                    .swinging = swinging;
                 continue;
             }
             // 34 = 走過來盤問的衛兵。
@@ -2126,6 +2158,9 @@ impl WorldMap {
         let idle = matches!(kind, 6 | 8 | 13 | 17 | 18 | 21 | 23 | 28) && n.roam.is_some_and(|r| !r.swinging);
         let f = if matches!(kind, 13 | 18 | 21) && n.roam.is_some_and(|r| r.bowing) {
             n.facing + 11
+        } else if kind == 30 && n.draw.is_none() {
+            // 辦公的人站起來走動、在桌邊伸手（沒坐著就不擺坐姿）。
+            n.facing + if n.roam.is_some_and(|r| r.swinging) { 5 } else { 0 }
         } else if idle {
             n.facing
         } else if let Some((seq, spin)) = anim_for(kind, n.num as u8) {

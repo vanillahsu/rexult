@@ -236,6 +236,8 @@ pub struct WorldMap {
     pub waiters: std::collections::HashMap<usize, crate::waiter::Waiter>,
     /// 旅店用餐的人 → 離下次吃東西還有幾個 tick。
     pub meals: std::collections::HashMap<usize, u8>,
+    /// 辦公的人的工作進度。
+    pub desks: std::collections::HashMap<usize, crate::desk::Desk>,
     pub table_dims: crate::waiter::Dims,
     /// 床單影格範圍（Exult `spread0`、`spread1`：黑門 3–16、蛇島 7–20）；奇數是鋪好的，偶數是睡亂的。
     pub bed_spread: (u8, u8),
@@ -373,6 +375,7 @@ impl WorldMap {
             duel_swings: Default::default(),
             waiters: Default::default(),
             meals: Default::default(),
+            desks: Default::default(),
             table_dims: Default::default(),
             bed_spread: (3, 16),
             reshaped: false,
