@@ -18,11 +18,15 @@ pub struct Light {
     pub occlusion_strength: f32,
     /// 日光方向的亮部補光（讓向光面略亮）。
     pub highlight: f32,
+    /// 越高越亮：每單位高度提亮多少（牆頂亮、牆腳暗，立體感最直接的線索）。
+    pub height_gain: f32,
+    /// 坡面朝向光源的明暗對比（法線光照）。
+    pub facing: f32,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Self { shadow_per_height: 1.1, reach: 28, shadow_strength: 0.55, occlusion_strength: 0.5, highlight: 0.08 }
+        Self { shadow_per_height: 1.1, reach: 28, shadow_strength: 0.62, occlusion_strength: 0.7, highlight: 0.08, height_gain: 0.012, facing: 0.1 }
     }
 }
 
@@ -73,11 +77,11 @@ pub fn shade(canvas: &mut Canvas, height: &[u8], light: Light) {
             // 環境遮蔽：周圍比自己高很多（牆角、物件腳邊）就變暗。
             let mut occ = 0.0f32;
             for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
-                for r in [2, 4] {
+                for r in [2, 4, 7] {
                     if let Some(hq) = at(x + dx * r, y + dy * r) {
                         let d = hq - hp - 1;
                         if d > 0 {
-                            occ += (d as f32 / 6.0).min(1.0) / 16.0;
+                            occ += (d as f32 / 6.0).min(1.0) / 20.0;
                         }
                     }
                 }
@@ -87,7 +91,13 @@ pub fn shade(canvas: &mut Canvas, height: &[u8], light: Light) {
                 (Some(a), Some(b)) if hp > a && hp >= b => light.highlight,
                 _ => 0.0,
             };
-            let dark = (shadow * light.shadow_strength + occ.min(1.0) * light.occlusion_strength).min(0.8);
+            // 法線光照：往右下升高的坡面朝向左上的太陽（亮），往左上升高的背光（暗）。
+            let slope = match (at(x + 1, y + 1), at(x - 1, y - 1), at(x + 1, y - 1), at(x - 1, y + 1)) {
+                (Some(a), Some(b), Some(c), Some(d)) => ((a - b) + (c - d)).clamp(-6, 6) as f32 / 6.0,
+                _ => 0.0,
+            };
+            let lit = lit + slope * light.facing + (hp as f32).min(40.0) * light.height_gain;
+            let dark = (shadow * light.shadow_strength + occ.min(1.0) * light.occlusion_strength).min(0.85);
             for c in 0..3 {
                 let v = f32::from(canvas.rgba[i * 4 + c]);
                 // 影子帶一點冷色：藍色少減一點。
