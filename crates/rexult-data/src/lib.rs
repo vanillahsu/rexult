@@ -14,6 +14,7 @@
 
 pub mod ambient;
 pub mod barge;
+pub mod bell;
 pub mod bodies;
 pub mod book;
 pub mod breakable;

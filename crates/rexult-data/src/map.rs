@@ -293,6 +293,10 @@ pub struct WorldMap {
     pub practice: std::collections::HashMap<usize, crate::practice::Practice>,
     /// 這個 tick 練習出的手（畫面層取走：出手動作、射箭、聲音）。
     pub practice_swings: Vec<crate::practice::PracticeSwing>,
+    /// 正在應鈴的人（顧店、服務生）。
+    /// 剛收工、要走去附近隨機一處再回來的決鬥者（Exult `Duel_schedule::now_what`）。
+    pub breakoff: std::collections::HashSet<usize>,
+    pub bell_calls: std::collections::HashMap<usize, crate::bell::Call>,
     /// 服務生的工作進度與桌子的佔地（Exult `Waiter_schedule`）。
     pub waiters: std::collections::HashMap<usize, crate::waiter::Waiter>,
     /// 手上拿著東西的人：NPC 物件的 `(tx, ty, tz)` → 拿的 shape（畫面用；每次 `sync_npc_objects` 重建）。
@@ -438,6 +442,8 @@ impl WorldMap {
             duel_swings: Default::default(),
             practice: Default::default(),
             practice_swings: Vec::new(),
+            breakoff: Default::default(),
+            bell_calls: Default::default(),
             waiters: Default::default(),
             held_draw: Default::default(),
             meals: Default::default(),

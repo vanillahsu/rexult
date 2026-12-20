@@ -142,6 +142,10 @@ pub struct Npc {
     pub draw: Option<(u16, u16, u8)>,
     /// 手上拿著的東西（畫在手上：武器、工具）；畫面層每回合依穿戴與日程設定，不存檔。
     pub in_hand: Option<u16>,
+    /// 施法的樣子（Exult `casting_mode`）：0 沒有、1 剛開始（等第一步動作）、2 顯示施法影格（外形 859 疊在手上）。
+    pub cast: u8,
+    /// 施法顯示的計時：script 結束後再留幾個 tick。
+    pub cast_age: u8,
     /// 睡著的那張床的被單（tile x、y、z、shape）；起床時要把床鋪好（Exult `Sleep_schedule::ending`）。
     pub bed: Option<(u16, u16, u8, u16)>,
     /// 玩家（或劇情）選的攻擊方式（[`crate::combat::mode`]）。
@@ -281,6 +285,9 @@ pub struct Roam {
     /// 這位農夫催生過幾次作物（Exult 最多四次）。
     grown: u8,
 }
+
+/// 施法時疊在手上的外形（Exult `Spellbook_object::execute_spell` 的 `begin_casting(859)`）。
+pub const CASTING_SHAPE: u16 = 859;
 
 /// Exult `Farmer_schedule`／`Miner_schedule` 的工作對象：還沒割的作物（423，每 4 格影格一組、第 3 格是割過的）、
 /// 還沒敲成碎屑的礦石（915／916）。
@@ -888,6 +895,8 @@ fn read_npcs(data: &[u8], infos: &ShapeInfos, game_bg: bool, skipped: &mut usize
             action: None,
             draw: None,
             in_hand: None,
+            cast: 0,
+            cast_age: 0,
             bed: None,
         });
         // 隨身物品（新遊戲：iflag1 非 0 且未停用時存在）。
@@ -1439,8 +1448,13 @@ impl WorldMap {
                 n.opponent = None;
                 self.practice.remove(&idx);
             }
+            if matches!(n.action, Some(7 | 23)) && !matches!(kind, Some(7 | 23)) {
+                self.bell_calls.remove(&idx);
+            }
             if n.action == Some(23) && kind != Some(23) {
-                self.waiters.remove(&idx);
+                if let Some(mut w) = self.waiters.remove(&idx) {
+                    waiter::put_down(&mut self.objects, &mut w, (n.cur.0, n.cur.1, n.tz));
+                }
             }
             if n.action == Some(30) && kind != Some(30) {
                 self.desks.remove(&idx);
@@ -1593,6 +1607,8 @@ impl WorldMap {
         self.seek_foes(col, closed);
         self.seek_duelists(rand);
         self.practise(col, closed, rand);
+        self.answer_bells(col, closed);
+        self.walk_off(col, closed, rand);
         // 玩遊戲的孩子彼此追逐。
         // 旅店用餐（Exult `Eat_at_inn_schedule`）：坐在桌邊的人，2 格內的食物（377）每隔 5–17 秒有 1/5 機會被吃掉一份。
         for (i, n) in self.npcs.iter().enumerate() {
@@ -1620,6 +1636,9 @@ impl WorldMap {
                 continue;
             }
             // 打起來的巡邏者交給戰鬥處理，打完才接著走。
+            if self.bell_calls.contains_key(&i) {
+                continue;
+            }
             if matches!(n.action, Some(27 | 29)) && (n.opponent.is_some() || self.practice.contains_key(&i)) {
                 continue;
             }
@@ -2134,6 +2153,18 @@ impl WorldMap {
         }
     }
 
+    /// 收工的決鬥者走去日程位置附近 12 格內隨機一處（Exult：`start` 加上 ±12 格，找得到空位才走），歇完再回來找對手。
+    fn walk_off(&mut self, col: &crate::walk::Collision, closed: &std::collections::HashSet<(u16, u16)>, rand: &mut dyn FnMut(u32) -> u32) {
+        let mut who: Vec<usize> = self.breakoff.drain().collect();
+        who.sort_unstable();
+        for i in who {
+            let Some(n) = self.npcs.get_mut(i).filter(|n| n.action == Some(27) && !n.unused && !n.scripted) else { continue };
+            let home = n.roam.map_or(n.cur, |r| r.center);
+            let spot = (crate::map::wrap(i32::from(home.0) + rand(25) as i32 - 12), crate::map::wrap(i32::from(home.1) + rand(25) as i32 - 12));
+            forge::approach(n, col, closed, spot, (0, 0));
+        }
+    }
+
     /// 讓這個人歇 `pause` 個 tick（走動類日程的暫停）。
     pub fn rest(&mut self, who: usize, pause: u8) {
         if let Some(roam) = self.npcs.get_mut(who).and_then(|n| n.roam.as_mut()) {
@@ -2156,6 +2187,7 @@ impl WorldMap {
             if let Some(roam) = &mut n.roam {
                 roam.pause = pause;
             }
+            self.breakoff.insert(i);
         }
     }
 
@@ -2402,7 +2434,9 @@ impl WorldMap {
                 Some(13) if n.roam.is_some_and(|r| r.swinging) => Some(623),
                 _ => None,
             };
-            n.in_hand = if n.num == 0 {
+            n.in_hand = if n.cast == 2 {
+                Some(CASTING_SHAPE)
+            } else if n.num == 0 {
                 avatar_hand
             } else if tool.is_some() {
                 tool
@@ -2618,6 +2652,8 @@ impl WorldMap {
             action: None,
             draw: None,
             in_hand: None,
+            cast: 0,
+            cast_age: 0,
             bed: None,
         });
         num
@@ -3089,6 +3125,29 @@ mod duel_pairing_tests {
         i
     }
 
+    /// 分開的決鬥者各自走到原位附近 12 格內的另一處，不是呆站在原地。
+    #[test]
+    fn parted_duellists_walk_off_to_a_nearby_spot() {
+        let mut m = WorldMap::default();
+        let (a, b) = (duelist(&mut m, (100, 100, 0)), duelist(&mut m, (105, 100, 0)));
+        m.seek_duelists(&mut |_| 2);
+        for _ in 0..8 {
+            m.duel_swung(a, 20);
+        }
+        assert_eq!(m.breakoff.len(), 2, "兩個都要走開");
+        let mut seed = 1u32;
+        let mut rand = move |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % n.max(1)
+        };
+        m.walk_off(&crate::walk::Collision::open(), &Default::default(), &mut rand);
+        assert!(m.breakoff.is_empty());
+        for i in [a, b] {
+            let goal = m.npcs[i].path_goal.expect("有目的地");
+            assert!(crate::map::dist(goal, m.npcs[i].cur) <= 12 + 12 && goal != m.npcs[i].cur, "{goal:?}");
+        }
+    }
+
     /// 24 格內還沒有對手的決鬥者兩兩配對；滿 8 招分開、歇一陣子；換了日程對手就放掉。
     #[test]
     fn duellists_pair_up_spar_eight_times_and_part() {
@@ -3109,5 +3168,32 @@ mod duel_pairing_tests {
         m.npcs[a].action = Some(11);
         m.seek_duelists(&mut |_| 2);
         assert_eq!((m.npcs[a].opponent.is_some(), m.npcs[b].opponent), (true, None), "離開日程的人由換日程那一步放掉；留下的馬上放掉");
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    use crate::monsters::MonsterInfo;
+
+    /// 施法影格蓋過手上的東西；工具蓋過身上的武器；沒事的人手上是空的。
+    #[test]
+    fn casting_tools_and_weapons_take_turns_in_hand() {
+        let mut m = WorldMap::default();
+        let ready = HashMap::from([(602u16, crate::monsters::slot::LHAND)]);
+        let who = m.spawn_monster(String::new(), 721, 0, (100, 100, 0), 1, &MonsterInfo::default());
+        m.npcs[who].num = 5;
+        m.npcs[who].items.push(Item::new(602, 0, 1));
+        m.hold_weapons(&ready, None);
+        assert_eq!(m.npcs[who].in_hand, Some(602), "身上的劍");
+        m.npcs[who].action = Some(8);
+        m.hold_weapons(&ready, None);
+        assert_eq!(m.npcs[who].in_hand, Some(624), "礦工的鎬");
+        m.npcs[who].cast = 2;
+        m.hold_weapons(&ready, None);
+        assert_eq!(m.npcs[who].in_hand, Some(CASTING_SHAPE), "施法影格");
+        (m.npcs[who].cast, m.npcs[who].action) = (1, None);
+        m.hold_weapons(&ready, None);
+        assert_eq!(m.npcs[who].in_hand, Some(602), "剛開始施法還沒顯示");
     }
 }

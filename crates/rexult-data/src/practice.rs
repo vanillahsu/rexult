@@ -110,6 +110,7 @@ impl WorldMap {
             if full || p.swings.is_multiple_of(8) {
                 self.practice.remove(&i);
                 self.rest(i, 30 + rand(40) as u8);
+                self.breakoff.insert(i);
             } else {
                 self.practice.insert(i, p);
             }

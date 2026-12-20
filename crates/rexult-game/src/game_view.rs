@@ -1425,11 +1425,12 @@ impl GameView {
                 }
             }
         }
+        // 手上的武器（Exult `Actor::paint_weapon`）；聖者看自己的穿戴。
+        let avatar_hand = self.worn.iter().find(|w| w.0 == rexult_data::monsters::slot::LHAND || w.0 == rexult_data::monsters::slot::BOTH).map(|w| w.1);
+        self.casting_tick();
         let Ok(l) = &mut self.data else { return };
         let r = &l.renderer;
         let has = |s, f| r.has_frame(s, f);
-        // 手上的武器（Exult `Actor::paint_weapon`）；聖者看自己的穿戴。
-        let avatar_hand = self.worn.iter().find(|w| w.0 == rexult_data::monsters::slot::LHAND || w.0 == rexult_data::monsters::slot::BOTH).map(|w| w.1);
         l.map.hold_weapons(&l.ready, avatar_hand);
         l.map.advance_npcs(1, &l.col, &has);
         l.map.assign_furniture(&l.infos, &has);
@@ -3624,6 +3625,13 @@ impl GameView {
     fn run_object(&mut self, ci: usize, i: usize, cx: &mut Context<Self>) {
         use rexult_data::map::ObjKind;
         use rexult_data::vm::WorldObj;
+        if let Ok(l) = &mut self.data {
+            let o = l.map.objects[ci][i];
+            // 搖櫃檯的鈴：顧店或服務生的人會過來（Exult 的增強功能）。
+            if o.shape == rexult_data::bell::BELL_SHAPE && o.frame == rexult_data::bell::BELL_FRAME {
+                l.map.ring_bell((o.tx, o.ty, o.tz));
+            }
+        }
         let Ok(l) = &self.data else { return };
         let item = l.map.objects[ci][i];
         let (ix, iy) = (item.tx as i32, item.ty as i32);
@@ -3968,7 +3976,33 @@ impl GameView {
         // Exult 施法時會把視窗全部收起來。
         self.close_all();
         self.status = format!("施放第 {} 圈法術 #{}", circle, spell % 8 + 1).into();
+        // 施法的樣子：第一步動作開始就在手上疊出施法影格，script 跑完再留一下（Exult `begin_casting`）。
+        if let Ok(l) = &mut self.data {
+            if let Some(a) = l.map.npcs.first_mut() {
+                (a.cast, a.cast_age) = (1, 0);
+            }
+        }
         self.run_function(0x640 + spell as u16, (x, y, z), (0, 0), 1, Caller::Npc(0), cx);
+    }
+
+    /// 施法影格的進退（Exult `Usecode_script::handle_event`、`Actor::end_casting_mode`）：
+    /// 有 script 在跑就顯示；script 結束後再留 2 個 tick；開始後 8 個 tick 都沒有 script（法術沒有動作）就放棄。
+    fn casting_tick(&mut self) {
+        let Ok(l) = &mut self.data else { return };
+        for (i, n) in l.map.npcs.iter_mut().enumerate().filter(|(_, n)| n.cast != 0) {
+            let busy = self.scripts.iter().any(|r| r.target == scripts::Target::Npc(i) && !r.script.done());
+            match (n.cast, busy) {
+                (1, true) => (n.cast, n.cast_age) = (2, 0),
+                (2, true) => n.cast_age = 0,
+                (_, false) => {
+                    n.cast_age += 1;
+                    if n.cast_age > if n.cast == 2 { 2 } else { 8 } {
+                        (n.cast, n.cast_age) = (0, 0);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// 執行 script 排定的 usecode 呼叫。

@@ -1,7 +1,8 @@
 //! 服務生（Exult `Waiter_schedule` 的簡化版）：在旅店裡找「旅店用餐」的客人，走到旁邊把盤子（717）擺上桌，
 //! 湊滿 4 位客人（或沒有更多客人）就到備料桌（桌子、爐子、鍋）忙一陣子，再把食物（377）端到各客人的盤子上；
 //! 閒下來在櫃檯邊等，不時收走沒人坐的盤子。
-//! 不做：手上拿東西（瓶、杯、鍋）、鈴聲呼叫、街燈維護、台詞。
+//! 空檔會撿附近的瓶、杯、鍋帶著走（最多 4 件），到備料桌或客人的桌子旁放下；日程結束時放回腳邊。
+//! 不做：街燈維護、台詞。鈴聲呼叫在 `bell.rs`。
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +11,8 @@ use crate::map::{FixedObject, ObjKind};
 use crate::state::{chunk_index, facing_toward, nearby, Npc};
 use crate::walk::Collision;
 
+/// 服務生會撿著走的東西：瓶、杯、鍋（Exult `waiter_shapes`）。
+const ITEMS: [u16; 3] = [616, 628, 944];
 const PLATE: u16 = 717;
 const FOOD: u16 = 377;
 const CHAIRS: [u16; 2] = [873, 292];
@@ -49,6 +52,38 @@ pub struct Waiter {
     prepped: u8,
     /// 要收的盤子。
     plate: Option<(u16, u16)>,
+    /// 手上帶著的瓶、杯、鍋（外形、影格）。
+    carried: Vec<(u16, u8)>,
+}
+
+/// 撿起 `from` 附近 `within` 格內同一層的瓶、杯、鍋，離開地圖進到手上。
+fn pick_up(scene: &mut Scene, from: (u16, u16), floor: u8, within: i32) -> Option<(u16, u8)> {
+    let at = nearby(scene.objects, from, |o| ITEMS.contains(&o.shape) && o.tz / 5 == floor && !o.temporary).into_iter().find(|&p| crate::map::dist(p, from) <= within)?;
+    let list = scene.objects.get_mut(chunk_index(at.0, at.1))?;
+    let i = list.iter().position(|o| (o.tx, o.ty) == at && ITEMS.contains(&o.shape) && o.tz / 5 == floor)?;
+    let o = list.remove(i);
+    scene.reshaped = true;
+    Some((o.shape, o.frame))
+}
+
+/// 把手上的東西放到桌面上（桌子範圍內隨機一格，桌面高度）。
+fn drop_on(scene: &mut Scene, table: (u16, u16), item: (u16, u8)) -> bool {
+    let Some(t) = scene.objects.get(chunk_index(table.0, table.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == table && scene.dims.contains_key(&o.shape))).cloned() else { return false };
+    let (w, h, top) = scene.dims.get(&t.shape).copied().unwrap_or((1, 1, 0));
+    let x = crate::map::wrap(i32::from(t.tx) - (scene.rand)(w.max(1) as u32) as i32);
+    let y = crate::map::wrap(i32::from(t.ty) - (scene.rand)(h.max(1) as u32) as i32);
+    add(scene.objects, item.0, item.1, (x, y, t.tz.saturating_add(top.clamp(0, 255) as u8)));
+    scene.reshaped = true;
+    true
+}
+
+/// 日程結束：手上的東西放在腳邊（Exult 是直接刪掉；這裡不讓東西憑空消失）。
+pub(crate) fn put_down(objects: &mut [Vec<FixedObject>], w: &mut Waiter, at: (u16, u16, u8)) {
+    for (shape, frame) in w.carried.drain(..) {
+        if let Some(list) = objects.get_mut(chunk_index(at.0, at.1)) {
+            list.push(FixedObject { kind: ObjKind::Loose, tx: at.0, ty: at.1, tz: at.2, shape, frame, quality: 0, temporary: false });
+        }
+    }
 }
 
 /// 這一步需要的世界資訊。
@@ -211,6 +246,18 @@ pub(crate) fn step(n: &mut Npc, w: &mut Waiter, scene: &mut Scene) -> Option<Tic
                 return rest(6);
             }
             n.facing = facing_toward(me, table);
+            // 帶著的東西常放在備料桌上；手上不滿又有東西就撿起來。
+            if !w.carried.is_empty() && (scene.rand)(3) != 0 {
+                if let Some(item) = w.carried.pop() {
+                    if !drop_on(scene, table, item) {
+                        w.carried.push(item);
+                    }
+                }
+            } else if w.carried.len() < 4 && (scene.rand)(2) == 0 {
+                if let Some(item) = pick_up(scene, me, floor, 4) {
+                    w.carried.push(item);
+                }
+            }
             w.prepped += 1;
             // 忙個 2–4 輪（Exult 隨機決定要不要再多弄一點）。
             if w.prepped >= 2 && (scene.rand)(3) != 0 {
@@ -252,6 +299,19 @@ pub(crate) fn step(n: &mut Npc, w: &mut Waiter, scene: &mut Scene) -> Option<Tic
                     scene.reshaped = true;
                 }
             }
+            // 上完菜隨手把帶著的東西放在客人的桌上，或撿起旁邊的一件。
+            if (scene.rand)(2) == 0 {
+                let table = tables(scene.objects, at, &EATING_TABLES, true).into_iter().next();
+                if let (Some(table), Some(item)) = (table, w.carried.last().copied()) {
+                    if drop_on(scene, table, item) {
+                        w.carried.pop();
+                    }
+                }
+            } else if w.carried.len() < 4 {
+                if let Some(item) = pick_up(scene, me, floor, 4) {
+                    w.carried.push(item);
+                }
+            }
             w.state = State::Bring;
             gesture(5 + (scene.rand)(5) as u8)
         }
@@ -261,6 +321,19 @@ pub(crate) fn step(n: &mut Npc, w: &mut Waiter, scene: &mut Scene) -> Option<Tic
             if let Some(post) = post.filter(|&p| crate::map::dist(me, p) > 2) {
                 if go(n, scene, post) {
                     return rest(0);
+                }
+            }
+            // 手上不滿，附近 12 格內有瓶杯鍋就走過去撿（Exult `walk_to_random_item(12)`）。
+            if w.carried.len() < 3 && (scene.rand)(2) == 0 {
+                let found = nearby(scene.objects, me, |o| ITEMS.contains(&o.shape) && o.tz / 5 == floor && !o.temporary).into_iter().find(|&p| crate::map::dist(p, me) <= 12);
+                if let Some(item) = found {
+                    if crate::map::dist(me, item) > 3 && go(n, scene, item) {
+                        return rest(0);
+                    }
+                    if let Some(got) = pick_up(scene, me, floor, 3) {
+                        w.carried.push(got);
+                        return gesture(4);
+                    }
                 }
             }
             // 有沒人坐的盤子（客人走了）就去收。
