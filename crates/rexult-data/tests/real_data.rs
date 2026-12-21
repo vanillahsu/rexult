@@ -3630,7 +3630,7 @@ fn zz_si_flags() {
     let home = std::env::var("HOME").unwrap_or_default();
     let Ok(bytes) = std::fs::read(format!("{home}/Library/Application Support/rexult/si.sav.roof-bug")) else { return };
     let Ok(sd) = SaveData::from_bytes(&bytes) else { return };
-    let set: Vec<usize> = (0..sd.gflags.len() * 8).filter(|&i| sd.gflags[i / 8] >> (i % 8) & 1 != 0).collect();
+    let set: Vec<usize> = (0..sd.gflags.len()).filter(|&i| sd.gflags[i] != 0).collect();
     eprintln!("旗標 {} 個：{:x?}", set.len(), set.iter().filter(|&&f| (0x30..0xc0).contains(&f) || (0x1c0..0x1e0).contains(&f)).collect::<Vec<_>>());
     for n in 1..4 {
         eprintln!("NPC {n}: 旗標 {:#x}", sd.npc_flags.get(n).copied().unwrap_or(0));
@@ -3638,5 +3638,54 @@ fn zz_si_flags() {
     for (n, sch) in sd.npc_schedules.iter().flatten().filter(|(n, _)| *n < 4) {
         eprintln!("日程 #{n}: {sch:?}");
     }
+    eprintln!("蛋 2110 hatched = {:?}，共 {} 顆", sd.eggs_hatched.get(2110), sd.eggs_hatched.len());
     eprintln!("party? 日程表總共改過 {} 人", sd.npc_schedules.as_ref().map_or(0, Vec::len));
+}
+
+/// 診斷：蛇島試煉終點附近的蛋。
+#[test]
+#[ignore = "診斷"]
+fn zz_trial_eggs() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    for (i, e) in m.eggs.iter().enumerate().filter(|(_, e)| (e.tx as i32 - 809).abs() <= 12 && (e.ty as i32 - 2233).abs() <= 12) {
+        eprintln!("蛋 {i}: ({},{},{}) 種類 {} 條件 {} 距離 {} 範圍 {:?} 一次 {} 資料 {} {} {}", e.tx, e.ty, e.tz, e.kind, e.criteria, e.distance, e.area, e.once, e.data1, e.data2, e.data3);
+    }
+}
+
+/// 診斷：蛇島試煉終點蛋的函式在新遊戲狀態下做什麼。
+#[test]
+#[ignore = "診斷"]
+fn zz_trial_egg_run() {
+    use rexult_data::vm::{Stop, Vm, WorldObj};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
+    let mut vm = Vm::for_game(&g, None).unwrap();
+    vm.step_limit = 200_000;
+    for f in [0x18usize] {
+        vm.set_flag(f, true);
+    }
+    let obj = WorldObj { shape: 275, frame: 7, quality: 2, pos: (809, 2233, 0), removed: false, created: false, placed: false, temporary: false };
+    vm.load_objects(vec![obj]);
+    vm.start(2018, Vm::obj_ref(0), 3, &[]).unwrap();
+    for _ in 0..200 {
+        match vm.run() {
+            Stop::Click => {}
+            Stop::Number(ask) => vm.provide_number(ask.default),
+            Stop::Choice => vm.choose(0).unwrap_or(()),
+            s => {
+                eprintln!("結束：{s:?} 中止原因 {:?}", vm.last_abort);
+                break;
+            }
+        }
+        for e in vm.drain_events() {
+            eprintln!("事件 {e:?}");
+        }
+    }
+    for e in vm.drain_events() {
+        eprintln!("事件 {e:?}");
+    }
+    eprintln!("旗標 0x4a = {}", vm.flag(0x4a));
 }
