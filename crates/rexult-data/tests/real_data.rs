@@ -3621,3 +3621,22 @@ fn zz_load_party() {
         }
     }
 }
+
+/// 診斷：蛇島存檔的旗標與同伴的日程（只讀）。
+#[test]
+#[ignore = "診斷：讀使用者存檔（只讀不寫）"]
+fn zz_si_flags() {
+    use rexult_data::save::SaveData;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let Ok(bytes) = std::fs::read(format!("{home}/Library/Application Support/rexult/si.sav.roof-bug")) else { return };
+    let Ok(sd) = SaveData::from_bytes(&bytes) else { return };
+    let set: Vec<usize> = (0..sd.gflags.len() * 8).filter(|&i| sd.gflags[i / 8] >> (i % 8) & 1 != 0).collect();
+    eprintln!("旗標 {} 個：{:x?}", set.len(), set.iter().filter(|&&f| (0x30..0xc0).contains(&f) || (0x1c0..0x1e0).contains(&f)).collect::<Vec<_>>());
+    for n in 1..4 {
+        eprintln!("NPC {n}: 旗標 {:#x}", sd.npc_flags.get(n).copied().unwrap_or(0));
+    }
+    for (n, sch) in sd.npc_schedules.iter().flatten().filter(|(n, _)| *n < 4) {
+        eprintln!("日程 #{n}: {sch:?}");
+    }
+    eprintln!("party? 日程表總共改過 {} 人", sd.npc_schedules.as_ref().map_or(0, Vec::len));
+}
