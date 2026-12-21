@@ -3345,3 +3345,64 @@ fn zz_workshops() {
         }
     }
 }
+
+/// 長時間模擬（目視／數字檢查用）：跑好幾天，看物件總數與暫時物件有沒有一路長大、有沒有 NPC 卡死不動。
+/// `cargo test --release -p rexult-data --test real_data zz_soak -- --ignored --nocapture`
+#[test]
+#[ignore = "長時間模擬，印出數字"]
+fn zz_soak() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for (code, dir, at) in [("bg", "/Library/Application Support/Exult/blackgate", (939u16, 1154u16)), ("si", "/Library/Application Support/Exult/serpentisle", (2374, 1893))] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        m.place_npcs(Some(3));
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        m.settle_heights(&col);
+        let closed = m.closed_door_tiles(&infos);
+        let mut s = 99u64;
+        let mut rand = move |n: u32| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % u64::from(n.max(1))) as u32
+        };
+        if let Some(a) = m.npcs.first_mut() {
+            a.cur = at;
+        }
+        let mut last: Vec<((u16, u16), u32)> = m.npcs.iter().map(|n| (n.cur, 0)).collect();
+        let mut stuck_max = vec![0u32; m.npcs.len()];
+        for tick in 1..=72_000u32 {
+            if tick % 3000 == 0 {
+                m.step_npcs(((tick / 3000) % 8) as u8, 0, &col);
+            }
+            m.roam_npcs(&col, &closed, at, &mut rand);
+            m.advance_npcs(1, &col, &|_, _| true);
+            m.assign_furniture(&infos, &|_, _| true);
+            for (i, n) in m.npcs.iter().enumerate() {
+                let Some(l) = last.get_mut(i) else { continue };
+                if n.cur == l.0 {
+                    l.1 += 1;
+                    if n.path_goal.is_some_and(|g| g != n.cur) && !n.path.is_empty() && rexult_data::map::dist(n.cur, at) <= 40 {
+                        stuck_max[i] = stuck_max[i].max(l.1);
+                    }
+                } else {
+                    *l = (n.cur, 0);
+                }
+            }
+            if tick % 12_000 == 0 {
+                let all: usize = m.objects.iter().map(Vec::len).sum();
+                let temp: usize = m.objects.iter().flatten().filter(|o| o.temporary).count();
+                eprintln!("{code} tick {tick}: 物件 {all}（暫時 {temp}）");
+            }
+        }
+        let mut worst: Vec<(u32, usize, (u16, u16))> = stuck_max.iter().enumerate().filter(|(_, &v)| v > 600).map(|(i, &v)| (v, i, m.npcs[i].cur)).collect();
+        worst.sort_by(|a, b| b.cmp(a));
+        for w in worst.iter().take(5) {
+            let n = &m.npcs[w.1];
+            eprintln!("  #{} 外形 {} 日程 {:?} 位置 {:?} 目標 {:?} 路徑 {} 步 腳本 {}", w.1, n.shape, n.action, n.cur, n.path_goal, n.path.len(), n.scripted);
+        }
+        eprintln!("{code}: 聖者 40 格內有路要走卻原地超過 600 個 tick 的 NPC {} 位，最久的：{:?}", worst.len(), &worst[..worst.len().min(8)]);
+    }
+}
