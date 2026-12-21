@@ -244,4 +244,43 @@ mod tests {
             assert_eq!(render(&first), want, "{name}：和基準不同");
         }
     }
+
+    /// 診斷：把使用者存檔（只讀進記憶體，不寫回）套進遊戲，看隊友讀檔後站在哪、什麼高度。
+    /// `cargo test -p rexult-game party_after_load -- --ignored --nocapture`
+    #[gpui_kit::test]
+    #[ignore = "診斷：讀使用者存檔（只讀）"]
+    fn party_after_load(cx: &mut TestAppContext) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        for (name, dir) in [
+            ("bg.sav", "/Library/Application Support/Exult/blackgate"),
+            ("si.sav", "/Library/Application Support/Exult/serpentisle"),
+            ("si.sav.bak-before-orb-fix", "/Library/Application Support/Exult/serpentisle"),
+        ] {
+            let Ok(bytes) = std::fs::read(format!("{home}/Library/Application Support/rexult/{name}")) else { continue };
+            let Ok(sd) = rexult_data::save::SaveData::from_bytes(&bytes) else { continue };
+            let Ok(game) = GameDir::detect(dir, None) else { continue };
+            crate::audio::SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::clock::use_virtual();
+            cx.update(gpui_kit::init);
+            let (view, vcx) = cx.add_window_view(|window, cx| GameView::new(&game, window, cx));
+            view.update(vcx, |t, cx| {
+                t.ending = None;
+                t.start_game(false, cx);
+            });
+            advance_by(vcx, 3000, IDLE_STEP_MS);
+            view.update(vcx, |t, cx| t.apply_save(sd.clone(), cx));
+            for round in 0..6 {
+                view.read_with(vcx, |t, _| {
+                    if let Ok(l) = &t.data {
+                        let a = &l.map.npcs[0];
+                        eprintln!("{name} r{round}: 聖者 {:?} tz {}", a.cur, a.tz);
+                        for (i, n) in l.map.npcs.iter().enumerate().skip(1).take(10).filter(|(_, n)| n.follow) {
+                            eprintln!("   #{i} {:?} tz {} 動作 {:?} held {}", n.cur, n.tz, n.action, n.held);
+                        }
+                    }
+                });
+                advance_by(vcx, 1000, STEP_MS);
+            }
+        }
+    }
 }

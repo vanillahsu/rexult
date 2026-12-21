@@ -3516,11 +3516,12 @@ fn zz_party_roof() {
 fn zz_read_saves() {
     use rexult_data::save::SaveData;
     let home = std::env::var("HOME").unwrap_or_default();
-    for name in ["bg", "si"] {
-        let Ok(bytes) = std::fs::read(format!("{home}/Library/Application Support/rexult/{name}.sav")) else { continue };
+    for name in ["bg", "si", "si.sav.bak-before-orb-fix"] {
+        let file = if name.contains('.') { name.to_string() } else { format!("{name}.sav") };
+        let Ok(bytes) = std::fs::read(format!("{home}/Library/Application Support/rexult/{file}")) else { continue };
         let Ok(sd) = SaveData::from_bytes(&bytes) else { continue };
         eprintln!("{name}: 聖者 {:?} 時鐘 {}", sd.avatar, sd.clock);
-        for p in sd.npc_places.iter().flatten().filter(|p| p.pos.2 > 0 || p.num < 9) {
+        for p in sd.npc_places.iter().flatten().filter(|p| rexult_data::map::dist((p.pos.0, p.pos.1), (sd.avatar.0, sd.avatar.1)) < 40) {
             eprintln!("  #{} 位置 {:?} 行程 {} held {}", p.num, p.pos, p.kind, p.held);
         }
     }
@@ -3549,4 +3550,74 @@ fn settle_heights_brings_party_members_down() {
     m.settle_heights(&col);
     assert_eq!(col.lift_at(at.0 as i32, at.1 as i32, m.npcs[i].tz as i32, 3), Some(m.npcs[i].tz as i32), "隊友被放回能站的高度");
     assert!(m.npcs[i].tz < 5, "隊友不在屋頂高度：{}", m.npcs[i].tz);
+}
+
+/// 照使用者存檔的聖者位置模擬讀檔後隊友怎麼走（只讀存檔）。
+#[test]
+#[ignore = "診斷：讀使用者存檔（只讀不寫）"]
+fn zz_load_party() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    use rexult_data::save::SaveData;
+    let home = std::env::var("HOME").unwrap_or_default();
+    for (name, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
+        let Ok(bytes) = std::fs::read(format!("{home}/Library/Application Support/rexult/{name}.sav")) else { continue };
+        let Ok(sd) = SaveData::from_bytes(&bytes) else { continue };
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        sd.apply_world(&mut m);
+        let slot = ((sd.clock % 1440) / 180) as u8;
+        m.place_npcs(Some(slot));
+        m.npcs[0].cur = (sd.avatar.0, sd.avatar.1);
+        m.npcs[0].tz = sd.avatar.2;
+        let mates: Vec<usize> = sd.npc_places.iter().flatten().filter(|p| p.kind == 31 || (name == "si" && p.num <= 2)).map(|p| p.num as usize).collect();
+        eprintln!("{name}: 隊友 {mates:?} 聖者 {:?}", sd.avatar);
+        for &i in &mates {
+            let n = &m.npcs[i];
+            eprintln!("  placed #{i}: {:?} tz {} home_z {}", n.cur, n.tz, n.home_z);
+        }
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        for &i in &mates {
+            m.npcs[i].follow = true;
+        }
+        let (at, az) = ((sd.avatar.0, sd.avatar.1), sd.avatar.2);
+        for t in 0..400 {
+            for &i in &mates {
+                let n = &mut m.npcs[i];
+                let d = rexult_data::map::dist(n.cur, at);
+                if d > 24 {
+                    n.cur = at;
+                    n.tz = az;
+                    n.path.clear();
+                    n.path_goal = None;
+                } else if d > 7 || n.tz.abs_diff(az) > 2 {
+                    let stale = n.path_goal.is_none_or(|g| rexult_data::map::dist(g, at) > 1) || n.path.is_empty();
+                    if stale {
+                        match col.find_path_to(n.cur, at, n.tz as i32, az as i32, 20_000) {
+                            Some(mut p) if p.len() > 1 => {
+                                p.reverse();
+                                p.remove(0);
+                                n.path_goal = p.first().copied();
+                                n.path = p;
+                            }
+                            _ => {
+                                n.path.clear();
+                                n.path_goal = None;
+                            }
+                        }
+                    }
+                } else if d <= 6 {
+                    n.path.clear();
+                    n.path_goal = None;
+                }
+            }
+            m.advance_npcs(1, &col, &|_, _| true);
+            if t % 100 == 99 {
+                for &i in &mates {
+                    eprintln!("  t{t} #{i}: {:?} tz {}", m.npcs[i].cur, m.npcs[i].tz);
+                }
+            }
+        }
+    }
 }
