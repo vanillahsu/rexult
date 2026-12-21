@@ -453,6 +453,11 @@ impl Music {
         self.current = Some(t);
     }
 
+    /// 曲子還在放（靜音時不算；放完了、或根本沒放都是 false）。回呼搶不到鎖時當作還在放，下一輪再看。
+    pub fn is_playing(&self) -> bool {
+        !self.muted && self.player.try_lock().map_or(true, |p| p.playing)
+    }
+
     /// 目前曲號的下一首／上一首（只在有內容的項目間移動）。
     pub fn step(&mut self, dir: i64) {
         let Some(n) = self.songs.as_ref().map(|s| s.len()) else { return };
