@@ -1,0 +1,6 @@
+# 蛇島：麵包店，烘焙工的循環。
+seed 5
+slot 0
+avatar 2374 1893
+ticks 2400
+every 300
