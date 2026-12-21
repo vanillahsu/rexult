@@ -3304,7 +3304,7 @@ fn zz_workshops() {
                     }
                     let made: Vec<_> = m.objects.iter().flatten().filter(|o| o.temporary && matches!(o.shape, 658 | 863 | 377 | 340)).map(|o| (o.shape, o.frame)).collect();
                     let me = m.npcs[who].cur;
-                    eprintln!("{code} {name} tick {tick}: 工人在 {me:?}，暫時物件 {made:?}");
+                    eprintln!("{code} {name} tick {tick}: 工人在 {me:?}（外形 {} 影格 {}），暫時物件 {made:?}", m.npcs[who].shape, m.npcs[who].frame);
                     if tick == 1200 && kind == 23 {
                         let tz = m.npcs[who].tz;
                         let mut here: Vec<_> = rexult_data::map::chunks_near(i32::from(me.0), i32::from(me.1), 2)
