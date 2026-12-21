@@ -699,11 +699,16 @@ fn usecode_eggs_run() {
             };
             match r {
                 Stop::Done(_) => done += 1,
-                Stop::Aborted => aborted += 1,
+                Stop::Aborted => {
+                    aborted += 1;
+                    // 中止都該是 usecode 自己的 `abort`（條件不符、已經觸發過），不是我們的 VM 壞了。
+                    assert!(vm.last_abort.as_ref().is_some_and(|a| matches!(&a.2, rexult_data::vm::Value::Str(s) if s == "abort executed")), "函式 {} 不是自己中止的：{:?}", e.data2, vm.last_abort);
+                }
                 Stop::StepLimit => limit += 1,
                 _ => click += 1,
             }
         }
+        assert!(!vm.warnings.iter().any(|w| w.contains("不支援的 opcode") || w.contains("超出範圍")), "{dir}：VM 遇到不支援的指令：{:?}", vm.warnings);
         for (k, v) in &vm.unimplemented {
             *unimpl.entry(k.clone()).or_default() += v;
         }
