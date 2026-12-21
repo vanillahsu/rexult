@@ -221,6 +221,10 @@ impl GameView {
             if self.battle == 0 {
                 self.battle_over(cx);
             }
+        } else if self.music.current.is_some_and(|t| [10, 11, 12].iter().any(|&s| i64::try_from(t) == Ok(self.combat_track(s)))) {
+            // 打鬥沒有我們在算，曲子卻還是交戰曲（劇情或蛋放的、存檔讀回來的）：和 Exult `danger_music` 一樣，
+            // 附近沒有敵人了就換成「脫離危險」那首，不要一直放下去。
+            self.combat_song(18, false);
         }
         if self.battle > 0 {
             self.gore.length += 1;
