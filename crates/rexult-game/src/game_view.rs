@@ -5722,6 +5722,13 @@ impl GameView {
         for p in sd.npc_places.iter().flatten() {
             let Some(n) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == p.num as usize) else { continue };
             n.alignment = p.alignment;
+            // 隊友照存檔時的位置站著，不回日程位置再走一趟（走的途中可能爬到別的高度）。
+            if p.kind == 31 && !p.held {
+                n.cur = (p.pos.0, p.pos.1);
+                n.tz = p.pos.2;
+                n.path.clear();
+                n.path_goal = None;
+            }
             if p.held {
                 n.cur = (p.pos.0, p.pos.1);
                 n.tz = p.pos.2;

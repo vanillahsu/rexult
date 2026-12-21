@@ -3411,3 +3411,142 @@ fn zz_soak() {
         eprintln!("{code}: 聖者 40 格內有路要走卻原地超過 600 個 tick 的 NPC {} 位，最久的：{:?}", worst.len(), &worst[..worst.len().min(8)]);
     }
 }
+
+/// 讀檔後隊友會不會跑到屋頂上：隊友先回日程位置，再照遊戲裡的跟隨規則走向聖者。
+/// `cargo test --release -p rexult-data --test real_data zz_party_roof -- --ignored --nocapture`
+#[test]
+#[ignore = "診斷：印出隊友高度異常的情形"]
+fn zz_party_roof() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    for (code, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
+        let Ok(g) = GameDir::detect(dir, None) else { continue };
+        let infos = ShapeInfos::load(&g).unwrap();
+        let mut m = WorldMap::load(&g).unwrap();
+        m.add_initial_state(&g, &infos).unwrap();
+        let col = rexult_data::walk::Collision::build(&m, &infos);
+        let mut spots: Vec<(u16, u16)> = Vec::new();
+        for slot in 0..8u8 {
+            m.place_npcs(Some(slot));
+            for n in m.npcs.iter().skip(1).filter(|n| n.num > 0 && !n.unused && n.tz == 0 && col.lift_at(n.cur.0 as i32, n.cur.1 as i32, 0, 3) == Some(0)) {
+                spots.push(n.cur);
+            }
+        }
+        spots.sort_unstable();
+        spots.dedup();
+        let step = (spots.len() / 300).max(1);
+        let (mut bad_place, mut bad_walk, mut total) = (0, 0, 0);
+        for &at in spots.iter().step_by(step) {
+            for slot in [1u8, 3, 5] {
+                m.place_npcs(Some(slot));
+                let m2 = &mut m;
+                let mates: Vec<usize> = (1..4).filter(|&i| m2.npcs.get(i).is_some_and(|n| n.num > 0 && !n.unused)).collect();
+                for &i in &mates {
+                    m2.npcs[i].follow = true;
+                }
+                m2.npcs[0].cur = at;
+                m2.npcs[0].tz = 0;
+                total += 1;
+                for &i in &mates {
+                    let n = &m2.npcs[i];
+                    if col.lift_at(n.cur.0 as i32, n.cur.1 as i32, n.tz as i32, 3) != Some(n.tz as i32) {
+                        bad_place += 1;
+                        if bad_place <= 6 {
+                            eprintln!(
+                                "{code}: #{i} num {} 外形 {} 位置 {:?} tz {} lift_at {:?} 日程數 {}",
+                                n.num,
+                                n.shape,
+                                n.cur,
+                                n.tz,
+                                col.lift_at(n.cur.0 as i32, n.cur.1 as i32, n.tz as i32, 3),
+                                n.schedule.len()
+                            );
+                        }
+                    }
+                }
+                for _ in 0..600 {
+                    for &i in &mates {
+                        let n = &mut m2.npcs[i];
+                        let d = rexult_data::map::dist(n.cur, at);
+                        if d > 24 {
+                            n.cur = at;
+                            n.tz = 0;
+                            n.path.clear();
+                            n.path_goal = None;
+                        } else if d > 7 || n.tz > 2 {
+                            let stale = n.path_goal.is_none_or(|g| rexult_data::map::dist(g, at) > 1) || n.path.is_empty();
+                            if stale {
+                                match col.find_path_to(n.cur, at, n.tz as i32, 0, 20_000) {
+                                    Some(mut p) if p.len() > 1 => {
+                                        p.reverse();
+                                        p.remove(0);
+                                        n.path_goal = p.first().copied();
+                                        n.path = p;
+                                    }
+                                    _ => {
+                                        n.path.clear();
+                                        n.path_goal = None;
+                                    }
+                                }
+                            }
+                        } else if d <= 6 {
+                            n.path.clear();
+                            n.path_goal = None;
+                        }
+                    }
+                    m2.advance_npcs(1, &col, &|_, _| true);
+                }
+                for &i in &mates {
+                    let n = &m2.npcs[i];
+                    if n.tz > 2 {
+                        bad_walk += 1;
+                        if bad_walk <= 12 {
+                            eprintln!("{code}: 化身 {at:?} 時段 {slot}：隊友 #{i} 停在 {:?} 高度 {}", n.cur, n.tz);
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("{code}: 取樣 {total} 組；回日程位置後腳下站不住 {bad_place} 人次；走完 600 tick 高度 > 2 的 {bad_walk} 人次");
+    }
+}
+
+/// 唯讀地看使用者的存檔：聖者與隊友存在哪、高度多少。
+#[test]
+#[ignore = "診斷：讀使用者存檔（只讀不寫）"]
+fn zz_read_saves() {
+    use rexult_data::save::SaveData;
+    let home = std::env::var("HOME").unwrap_or_default();
+    for name in ["bg", "si"] {
+        let Ok(bytes) = std::fs::read(format!("{home}/Library/Application Support/rexult/{name}.sav")) else { continue };
+        let Ok(sd) = SaveData::from_bytes(&bytes) else { continue };
+        eprintln!("{name}: 聖者 {:?} 時鐘 {}", sd.avatar, sd.clock);
+        for p in sd.npc_places.iter().flatten().filter(|p| p.pos.2 > 0 || p.num < 9) {
+            eprintln!("  #{} 位置 {:?} 行程 {} held {}", p.num, p.pos, p.kind, p.held);
+        }
+    }
+}
+
+/// 讀檔時隊友腳下站不住（高度跑到屋頂之類）要拉回能站的高度；一般居民不受影響。
+#[test]
+fn settle_heights_brings_party_members_down() {
+    use rexult_data::map::{ShapeInfos, WorldMap};
+    let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
+    let infos = ShapeInfos::load(&g).unwrap();
+    let mut m = WorldMap::load(&g).unwrap();
+    m.add_initial_state(&g, &infos).unwrap();
+    let col = rexult_data::walk::Collision::build(&m, &infos);
+    let at = (939u16, 1154u16);
+    let (i, ok) = (1usize, col.lift_at(at.0 as i32, at.1 as i32, 0, 3) == Some(0));
+    if !ok {
+        return;
+    }
+    m.npcs[i].cur = at;
+    m.npcs[i].tz = 2;
+    m.npcs[i].held = true;
+    m.npcs[i].schedule_type = 31;
+    m.npcs[i].path.clear();
+    m.npcs[i].path_goal = None;
+    m.settle_heights(&col);
+    assert_eq!(col.lift_at(at.0 as i32, at.1 as i32, m.npcs[i].tz as i32, 3), Some(m.npcs[i].tz as i32), "隊友被放回能站的高度");
+    assert!(m.npcs[i].tz < 5, "隊友不在屋頂高度：{}", m.npcs[i].tz);
+}

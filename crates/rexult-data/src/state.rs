@@ -191,6 +191,11 @@ impl Npc {
         self.stand(has_frame);
     }
 
+    /// 隊友（讀檔時 `follow` 還沒依隊伍旗標更新，所以也認跟隨行程 31）。
+    pub fn in_party(&self) -> bool {
+        self.follow || self.schedule_type == 31
+    }
+
     /// 停在目前位置，暫時不照日程走。
     pub fn hold(&mut self) {
         self.held = true;
@@ -1387,7 +1392,7 @@ impl WorldMap {
     pub fn settle_heights(&mut self, col: &crate::walk::Collision) {
         let mut changed = false;
         for n in &mut self.npcs {
-            if n.unused || n.shape == 0 || n.num == 0 || n.follow || n.monster || n.held || n.draw.is_some() || !n.path.is_empty() || n.path_goal.is_some_and(|g| g != n.cur) {
+            if n.unused || n.shape == 0 || n.num == 0 || n.monster || (n.held && !n.in_party()) || n.draw.is_some() || !n.path.is_empty() || n.path_goal.is_some_and(|g| g != n.cur) {
                 continue;
             }
             let (x, y, z) = (n.cur.0 as i32, n.cur.1 as i32, n.tz as i32);
@@ -1398,7 +1403,9 @@ impl WorldMap {
             if n.action.and_then(pose_for).is_some() && beside(z) {
                 continue;
             }
-            if let Some(best) = (0..16).filter(|&h| col.lift_at(x, y, h, 3) == Some(h) && beside(h)).min_by_key(|&h| ((h - z).abs(), h)) {
+            // 隊友只往下找：往上最近的可站高度常是屋頂。
+            let party = n.in_party();
+            if let Some(best) = (0..16).filter(|&h| (!party || h <= z) && col.lift_at(x, y, h, 3) == Some(h) && beside(h)).min_by_key(|&h| ((h - z).abs(), h)) {
                 n.tz = best as u8;
                 changed = true;
             }
