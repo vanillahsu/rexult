@@ -3260,18 +3260,23 @@ fn zz_workshops() {
     for (code, dir) in [("bg", "/Library/Application Support/Exult/blackgate"), ("si", "/Library/Application Support/Exult/serpentisle")] {
         let Ok(g) = GameDir::detect(dir, None) else { continue };
         let infos = ShapeInfos::load(&g).unwrap();
-        for (kind, name) in [(18u8, "bake"), (21u8, "lab")] {
+        for (kind, name) in [(18u8, "bake"), (21u8, "lab"), (13, "smith"), (19, "sew"), (6, "farm"), (26, "inn"), (23, "waiter"), (30, "desk")] {
             for slot in 0..8u8 {
                 let mut m = WorldMap::load(&g).unwrap();
                 m.add_initial_state(&g, &infos).unwrap();
                 m.place_npcs(Some(slot));
                 // 附近有器具（烤爐或坩堝）的那一位。
-                let gear: &[u16] = if kind == 18 { &[831, 664] } else { &[995] };
+                let gear: &[u16] = match kind {
+                    18 => &[831, 664],
+                    21 => &[995],
+                    _ => &[],
+                };
                 let Some(who) = m.npcs.iter().position(|n| {
                     !n.unused
                         && n.action == Some(kind)
-                        && rexult_data::map::chunks_near(i32::from(n.cur.0), i32::from(n.cur.1), 12)
-                            .any(|c| m.objects[c].iter().any(|o| gear.contains(&o.shape) && rexult_data::map::dist((o.tx, o.ty), n.cur) < 12))
+                        && (gear.is_empty()
+                            || rexult_data::map::chunks_near(i32::from(n.cur.0), i32::from(n.cur.1), 12)
+                                .any(|c| m.objects[c].iter().any(|o| gear.contains(&o.shape) && rexult_data::map::dist((o.tx, o.ty), n.cur) < 12)))
                 }) else {
                     continue;
                 };
@@ -3300,6 +3305,16 @@ fn zz_workshops() {
                     let made: Vec<_> = m.objects.iter().flatten().filter(|o| o.temporary && matches!(o.shape, 658 | 863 | 377 | 340)).map(|o| (o.shape, o.frame)).collect();
                     let me = m.npcs[who].cur;
                     eprintln!("{code} {name} tick {tick}: 工人在 {me:?}，暫時物件 {made:?}");
+                    if tick == 1200 && kind == 23 {
+                        let tz = m.npcs[who].tz;
+                        let mut here: Vec<_> = rexult_data::map::chunks_near(i32::from(me.0), i32::from(me.1), 2)
+                            .flat_map(|c| m.objects[c].iter())
+                            .filter(|o| rexult_data::map::dist((o.tx, o.ty), me) <= 1)
+                            .map(|o| (o.shape, o.frame, o.tx, o.ty, o.tz))
+                            .collect();
+                        here.sort();
+                        eprintln!("  服務生 tz={tz} 腳邊：{here:?}");
+                    }
                     if tick == 600 {
                         let mut near: Vec<_> = rexult_data::map::chunks_near(i32::from(me.0), i32::from(me.1), 20)
                             .flat_map(|c| m.objects[c].iter())

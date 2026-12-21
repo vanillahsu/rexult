@@ -14,6 +14,7 @@ mod clock;
 mod game_view;
 mod mouse;
 mod paths;
+mod prefs;
 mod shell;
 
 /// 依序找：選單指定的譯文資料夾（只對 `translations/` 底下的檔）、目前目錄、執行檔往上幾層（從 target/release 直接執行時能找到專案的 translations/）。

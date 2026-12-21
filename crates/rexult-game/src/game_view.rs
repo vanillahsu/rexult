@@ -971,6 +971,7 @@ impl GameView {
             }
         }
         let inv0: Vec<Item> = data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or_else(Vec::new, |a| a.items.clone());
+        let prefs = crate::prefs::Prefs::load();
         let mut v = Self {
             data,
             focus: cx.focus_handle(),
@@ -1015,11 +1016,11 @@ impl GameView {
             show_spells: false,
             show_stats: false,
             show_cstats: false,
-            face_stats: 0,
+            face_stats: prefs.face_stats,
             pickpocket: false,
-            gamma: 1.0,
-            zoom: 0,
-            exult_palette: false,
+            gamma: prefs.gamma,
+            zoom: prefs.zoom,
+            exult_palette: prefs.exult_palette,
             screenshot: false,
             pick: None,
             key_slow: false,
@@ -2619,10 +2620,16 @@ impl GameView {
         cx.notify();
     }
 
+    /// 把顯示偏好寫進 `prefs.txt`。
+    pub(super) fn save_prefs(&self) {
+        crate::prefs::Prefs { gamma: self.gamma, zoom: self.zoom, face_stats: self.face_stats, exult_palette: self.exult_palette }.save();
+    }
+
     /// Cmd 加減：放大縮小畫面（Exult `increase_scaleval`），範圍由視窗大小與 2–8 倍決定。
     pub(super) fn change_zoom(&mut self, up: bool, cx: &mut Context<Self>) {
         self.zoom = (self.zoom + if up { 1 } else { -1 }).clamp(-6, 6);
         self.status = format!("倍率調整：{:+}", self.zoom).into();
+        self.save_prefs();
         cx.notify();
     }
 
@@ -2630,6 +2637,7 @@ impl GameView {
     pub(super) fn change_gamma(&mut self, up: bool, cx: &mut Context<Self>) {
         self.gamma = (self.gamma + if up { 0.1 } else { -0.1 }).clamp(0.4, 2.5);
         self.status = format!("亮度：{:.1}", self.gamma).into();
+        self.save_prefs();
         self.dirty = true;
         cx.notify();
     }

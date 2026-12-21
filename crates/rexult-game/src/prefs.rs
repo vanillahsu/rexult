@@ -1,0 +1,80 @@
+//! 顯示偏好（亮度、畫面倍率、頭像列版式、Exult 調色盤）：存成資料夾裡的 `prefs.txt`，每行 `名稱 值`，下次開遊戲接著用。
+//! 測試時不讀不寫，免得動到使用者的檔案。
+
+use std::path::PathBuf;
+
+/// 頭像列的樣子有幾種（0 是關）。
+pub const FACE_MODES: u8 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prefs {
+    pub gamma: f32,
+    pub zoom: i32,
+    pub face_stats: u8,
+    pub exult_palette: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { gamma: 1.0, zoom: 0, face_stats: 0, exult_palette: false }
+    }
+}
+
+fn path() -> PathBuf {
+    crate::paths::data_dir().join("prefs.txt")
+}
+
+impl Prefs {
+    /// 讀檔；沒有檔、讀不懂的行都用預設值，數值夾在合理範圍內。
+    pub fn parse(text: &str) -> Prefs {
+        let mut p = Prefs::default();
+        for line in text.lines() {
+            let mut it = line.split_whitespace();
+            let (Some(k), Some(v)) = (it.next(), it.next()) else { continue };
+            match k {
+                "gamma" => p.gamma = v.parse::<f32>().map_or(1.0, |g| g.clamp(0.4, 2.5)),
+                "zoom" => p.zoom = v.parse::<i32>().map_or(0, |z| z.clamp(-6, 6)),
+                "face_stats" => p.face_stats = v.parse::<u8>().map_or(0, |f| f.min(FACE_MODES - 1)),
+                "exult_palette" => p.exult_palette = v == "1",
+                _ => {}
+            }
+        }
+        p
+    }
+
+    pub fn render(&self) -> String {
+        format!("gamma {:.1}\nzoom {}\nface_stats {}\nexult_palette {}\n", self.gamma, self.zoom, self.face_stats, u8::from(self.exult_palette))
+    }
+
+    pub fn load() -> Prefs {
+        if cfg!(test) {
+            return Prefs::default();
+        }
+        std::fs::read_to_string(path()).map(|t| Prefs::parse(&t)).unwrap_or_default()
+    }
+
+    /// 寫檔失敗就算了（偏好不重要）。
+    pub fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let p = path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(p, self.render());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefs_round_trip_and_junk_falls_back() {
+        let p = Prefs { gamma: 1.3, zoom: -2, face_stats: 3, exult_palette: true };
+        assert_eq!(Prefs::parse(&p.render()), p);
+        let q = Prefs::parse("gamma 99\nzoom x\nface_stats 200\nfoo\nexult_palette 0\n");
+        assert_eq!(q, Prefs { gamma: 2.5, zoom: 0, face_stats: FACE_MODES - 1, exult_palette: false });
+    }
+}

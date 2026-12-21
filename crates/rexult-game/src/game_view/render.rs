@@ -370,6 +370,7 @@ impl Render for GameView {
                             "l" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => {
                                 t.exult_palette = !t.exult_palette;
                                 t.status = if t.exult_palette { "日夜調色盤：Exult" } else { "日夜調色盤：簡化色調" }.into();
+                                t.save_prefs();
                                 t.dirty = true;
                                 cx.notify();
                             }

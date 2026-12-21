@@ -3,7 +3,7 @@
 use super::*;
 
 /// 頭像列的樣子：關、靠左直排、靠下橫排（Exult 還有更多種，這裡取最常用的兩種）。
-const FACE_MODES: u8 = 5;
+use crate::prefs::FACE_MODES;
 /// 戰鬥數值視窗的座標（Exult `CombatStats_gump`）：欄位起點、欄距、各列的 y。
 const COL_X: f32 = 110.0;
 const COL_DX: f32 = 29.0;
@@ -26,6 +26,7 @@ impl GameView {
     /// `R`：頭像列換下一種樣子。
     pub(super) fn cycle_face_stats(&mut self, cx: &mut Context<Self>) {
         self.face_stats = (self.face_stats + 1) % FACE_MODES;
+        self.save_prefs();
         self.status = match self.face_stats {
             0 => "隊伍頭像：關",
             1 => "隊伍頭像：上方靠左",
