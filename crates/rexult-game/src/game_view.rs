@@ -5803,7 +5803,10 @@ impl GameView {
         self.day = world.day;
         if sd.world.is_some() {
             (self.light, self.ambient, self.combat) = (world.light, world.ambient, world.combat);
+            // 存檔時正在放交戰曲（危險、挨打）的話，讀回來沒有戰鬥也沒有人會把它關掉：改放主角附近的曲子。
+            let fighting = |track: u16| (10..=12).any(|t| i64::from(track) == if self.is_si { t - 9 } else { t });
             match world.music {
+                Some((track, _)) if fighting(track) => self.play_area_music(),
                 Some((track, repeat)) => self.music.play(i64::from(track), repeat),
                 None => self.music.play(255, false),
             }

@@ -3639,6 +3639,7 @@ fn zz_si_flags() {
         eprintln!("日程 #{n}: {sch:?}");
     }
     eprintln!("蛋 2110 hatched = {:?}，共 {} 顆", sd.eggs_hatched.get(2110), sd.eggs_hatched.len());
+    eprintln!("存檔時的音樂：{:?}", sd.world.as_ref().and_then(|w| w.music));
     eprintln!("party? 日程表總共改過 {} 人", sd.npc_schedules.as_ref().map_or(0, Vec::len));
 }
 
@@ -3664,9 +3665,7 @@ fn zz_trial_egg_run() {
     let Ok(g) = GameDir::detect("/Library/Application Support/Exult/serpentisle", None) else { return };
     let mut vm = Vm::for_game(&g, None).unwrap();
     vm.step_limit = 200_000;
-    for f in [0x18usize] {
-        vm.set_flag(f, true);
-    }
+    vm.set_flag(0x18, true);
     let obj = WorldObj { shape: 275, frame: 7, quality: 2, pos: (809, 2233, 0), removed: false, created: false, placed: false, temporary: false };
     vm.load_objects(vec![obj]);
     vm.start(2018, Vm::obj_ref(0), 3, &[]).unwrap();
