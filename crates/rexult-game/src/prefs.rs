@@ -12,11 +12,13 @@ pub struct Prefs {
     pub zoom: i32,
     pub face_stats: u8,
     pub exult_palette: bool,
+    /// 上次是不是全螢幕。
+    pub fullscreen: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { gamma: 1.0, zoom: 0, face_stats: 0, exult_palette: false }
+        Prefs { gamma: 1.0, zoom: 0, face_stats: 0, exult_palette: false, fullscreen: false }
     }
 }
 
@@ -36,6 +38,7 @@ impl Prefs {
                 "zoom" => p.zoom = v.parse::<i32>().map_or(0, |z| z.clamp(-6, 6)),
                 "face_stats" => p.face_stats = v.parse::<u8>().map_or(0, |f| f.min(FACE_MODES - 1)),
                 "exult_palette" => p.exult_palette = v == "1",
+                "fullscreen" => p.fullscreen = v == "1",
                 _ => {}
             }
         }
@@ -43,7 +46,7 @@ impl Prefs {
     }
 
     pub fn render(&self) -> String {
-        format!("gamma {:.1}\nzoom {}\nface_stats {}\nexult_palette {}\n", self.gamma, self.zoom, self.face_stats, u8::from(self.exult_palette))
+        format!("gamma {:.1}\nzoom {}\nface_stats {}\nexult_palette {}\nfullscreen {}\n", self.gamma, self.zoom, self.face_stats, u8::from(self.exult_palette), u8::from(self.fullscreen))
     }
 
     pub fn load() -> Prefs {
@@ -72,9 +75,9 @@ mod tests {
 
     #[test]
     fn prefs_round_trip_and_junk_falls_back() {
-        let p = Prefs { gamma: 1.3, zoom: -2, face_stats: 3, exult_palette: true };
+        let p = Prefs { gamma: 1.3, zoom: -2, face_stats: 3, exult_palette: true, fullscreen: true };
         assert_eq!(Prefs::parse(&p.render()), p);
         let q = Prefs::parse("gamma 99\nzoom x\nface_stats 200\nfoo\nexult_palette 0\n");
-        assert_eq!(q, Prefs { gamma: 2.5, zoom: 0, face_stats: FACE_MODES - 1, exult_palette: false });
+        assert_eq!(q, Prefs { gamma: 2.5, zoom: 0, face_stats: FACE_MODES - 1, exult_palette: false, fullscreen: false });
     }
 }

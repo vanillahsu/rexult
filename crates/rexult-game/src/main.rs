@@ -81,7 +81,11 @@ fn main() {
         cx.set_menus(vec![gpui::Menu { name: "rexult".into(), items: vec![gpui::MenuItem::action("離開 rexult", game_view::Quit)], disabled: false }]);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions { title: Some("rexult".into()), ..Default::default() }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1240.), px(780.)), cx))),
+            window_bounds: Some(if prefs::Prefs::load().fullscreen {
+                WindowBounds::Fullscreen(Bounds::centered(None, size(px(1240.), px(780.)), cx))
+            } else {
+                WindowBounds::Windowed(Bounds::centered(None, size(px(1240.), px(780.)), cx))
+            }),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| shell::Shell::new(games, start, load, window, cx))).map(|(handle, _)| handle).ok();

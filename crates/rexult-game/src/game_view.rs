@@ -603,6 +603,8 @@ pub struct GameView {
     zoom: i32,
     /// 用 Exult 的調色盤畫日夜與天氣（Ctrl-Alt-L 切換；預設關，用簡化色調）。
     exult_palette: bool,
+    /// 全螢幕（只拿來存偏好；實際狀態在視窗上）。
+    fullscreen: bool,
     /// 下一次畫完世界要存成圖（Ctrl-Alt-S）。
     screenshot: bool,
     /// 按了 `T`／`K` 等下一次點擊。
@@ -1021,6 +1023,7 @@ impl GameView {
             gamma: prefs.gamma,
             zoom: prefs.zoom,
             exult_palette: prefs.exult_palette,
+            fullscreen: prefs.fullscreen,
             screenshot: false,
             pick: None,
             key_slow: false,
@@ -2622,7 +2625,7 @@ impl GameView {
 
     /// 把顯示偏好寫進 `prefs.txt`。
     pub(super) fn save_prefs(&self) {
-        crate::prefs::Prefs { gamma: self.gamma, zoom: self.zoom, face_stats: self.face_stats, exult_palette: self.exult_palette }.save();
+        crate::prefs::Prefs { gamma: self.gamma, zoom: self.zoom, face_stats: self.face_stats, exult_palette: self.exult_palette, fullscreen: self.fullscreen }.save();
     }
 
     /// Cmd 加減：放大縮小畫面（Exult `increase_scaleval`），範圍由視窗大小與 2–8 倍決定。

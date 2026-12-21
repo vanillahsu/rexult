@@ -283,6 +283,8 @@ impl Render for GameView {
                         // F4 在 macOS 被系統佔走，所以另外接 Cmd-Ctrl-F（macOS 的全螢幕慣例）。
                         if k == "f4" || (k == "enter" && m.alt) || (k == "f" && m.platform && m.control) {
                             window.toggle_fullscreen();
+                            t.fullscreen = !window.is_fullscreen();
+                            t.save_prefs();
                             return;
                         }
                         if t.talking {

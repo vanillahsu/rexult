@@ -10,6 +10,18 @@ const THIEF_LINES: (usize, usize) = (0x10, 0x13);
 const LAMP_ON_LINES: (usize, usize) = (0x63, 0x66);
 const LAMP_OFF_LINE: (usize, usize) = (0x67, 0x67);
 const CANDLE_LINE: (usize, usize) = (0x68, 0x68);
+const CLOSE_SHUTTERS: (usize, usize) = (0x71, 0x73);
+const OPEN_SHUTTERS: (usize, usize) = (0x74, 0x76);
+
+/// 百葉窗開關時喊的話（Exult `Street_maintenance_schedule::now_what`）：黑門 290、291 一律是開，蛇島看影格。
+fn shutter_lines(shape: u16, frame: u8, black_gate: bool) -> Option<(usize, usize)> {
+    match shape {
+        322 | 372 => Some(CLOSE_SHUTTERS),
+        290 | 291 if black_gate || frame <= 3 => Some(OPEN_SHUTTERS),
+        290 | 291 => Some(CLOSE_SHUTTERS),
+        _ => None,
+    }
+}
 /// 兩件差事之間至少隔幾個 tick（30 秒），走不到時幾個 tick 後放棄。
 const ERRAND_REST: u32 = 120;
 const ERRAND_GIVE_UP: u32 = 80;
@@ -170,6 +182,7 @@ impl GameView {
     fn tend(&mut self, e: &Errand) {
         let night = !(9..18).contains(&(self.clock / 60));
         let candle = 30 + self.rand(27) as u8;
+        let black_gate = !self.is_si;
         let chunk = (e.at.1 as usize / 16) * 192 + e.at.0 as usize / 16;
         let Ok(l) = &mut self.data else { return };
         let Some(o) = l.map.objects.get_mut(chunk).and_then(|v| v.iter_mut().find(|o| o.shape == e.shape && (o.tx, o.ty, o.tz) == e.at)) else { return };
@@ -184,7 +197,11 @@ impl GameView {
             }
             _ => {
                 let call = scripts::Call { function: e.shape, at: e.at, shape: e.shape, frame: o.frame, event: 1, npc: None };
+                let lines = shutter_lines(e.shape, o.frame, black_gate);
                 self.calls.push(call);
+                if let Some(lines) = lines {
+                    self.shout(e.npc, lines);
+                }
                 return;
             }
         };
@@ -200,7 +217,16 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{chores, take_gold, Item};
+    use super::{chores, shutter_lines, take_gold, Item};
+
+    #[test]
+    fn shutters_talk_by_game_and_frame() {
+        assert_eq!(shutter_lines(322, 0, true), Some((0x71, 0x73)));
+        assert_eq!(shutter_lines(290, 5, true), Some((0x74, 0x76)));
+        assert_eq!(shutter_lines(290, 2, false), Some((0x74, 0x76)));
+        assert_eq!(shutter_lines(290, 5, false), Some((0x71, 0x73)));
+        assert_eq!(shutter_lines(526, 0, false), None);
+    }
 
     #[test]
     fn lamps_are_lit_at_night_and_put_out_by_day() {
