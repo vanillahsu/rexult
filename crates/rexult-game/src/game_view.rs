@@ -5753,6 +5753,21 @@ impl GameView {
         l.map.apply_poses(&|s, f| r.has_frame(s, f));
         l.map.sync_npc_objects();
         l.col = Arc::new(Collision::build(&l.map, &l.infos));
+        // 還在做存檔時那件事的人（行程沒變）站回存檔時的位置，不要被日程資料的高度丟到別處
+        // （日程表的座標沒有可靠的高度，蛇島小屋裡的兩位同伴會被放到屋頂）。腳下站不住的格子不採用。
+        for p in sd.npc_places.iter().flatten() {
+            let Some(n) = l.map.npcs.iter_mut().take(l.base_npcs).find(|n| n.num == p.num as usize) else { continue };
+            let (x, y, z) = (i32::from(p.pos.0), i32::from(p.pos.1), i32::from(p.pos.2));
+            if n.unused || n.monster || n.held || p.kind != n.action.unwrap_or(n.schedule_type) || (n.cur, n.tz) == ((p.pos.0, p.pos.1), p.pos.2) {
+                continue;
+            }
+            if l.col.lift_at(x, y, z, 3) == Some(z) {
+                n.cur = (p.pos.0, p.pos.1);
+                n.tz = p.pos.2;
+                n.path.clear();
+                n.path_goal = None;
+            }
+        }
         l.map.settle_heights(&l.col);
         self.closed_doors = l.map.closed_door_tiles(&l.infos);
         self.inventory = sd.inventory_tree.clone().unwrap_or_else(|| sd.inventory.iter().map(|&(s, f, q)| Item::new(s, f, q)).collect());
