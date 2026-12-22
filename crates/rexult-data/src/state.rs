@@ -187,6 +187,12 @@ impl Npc {
             return;
         }
         self.action = Some(kind);
+        // 劇情重新設定行程（例如再次雙擊 NPC 排入 TALK=3）時，要清除已交談記號，否則他不會再開口。
+        if matches!(kind, 3 | 34) {
+            if let Some(roam) = &mut self.roam {
+                roam.talked = false;
+            }
+        }
         self.hold();
         self.stand(has_frame);
     }

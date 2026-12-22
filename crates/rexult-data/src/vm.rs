@@ -1145,6 +1145,8 @@ impl Vm {
         self.found_answer = false;
         self.awaiting_choice = false;
         self.awaiting_target = false;
+        self.awaiting_number = None;
+        self.menu = None;
         self.initializing_loop = false;
         self.reading = None;
     }
