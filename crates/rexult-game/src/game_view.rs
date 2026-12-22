@@ -5852,6 +5852,9 @@ impl GameView {
         self.forget_gore();
         self.hurt = Default::default();
         self.sounds.clear();
+        self.music.hush_ambient();
+        self.ambient_source = 0;
+        self.ambient_wait = 0;
         self.errands = Default::default();
         self.trod.clear();
         self.strode.clear();

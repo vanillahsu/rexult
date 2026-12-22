@@ -70,6 +70,8 @@ impl GameView {
         }
         l.map.sync_npc_objects();
         self.specials.remove(&num);
+        self.scripts.retain(|r| r.target != super::scripts::Target::Npc(num));
+        self.calls.retain(|c| c.npc != Some(num));
         self.status = format!("{name}倒下了").into();
         self.talk.update(cx, |t, _| t.set_npc_flag(num, 4));
         self.dirty = true;

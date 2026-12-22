@@ -1120,10 +1120,10 @@ impl GameView {
     pub(crate) fn saved_tasks(&self) -> Tasks {
         let Ok(l) = &self.data else { return Tasks::default() };
         let renumber = |n: usize| -> Option<u32> {
+            l.map.npcs.get(n).filter(|m| !m.unused)?;
             if n < l.base_npcs {
                 return Some(n as u32);
             }
-            l.map.npcs.get(n).filter(|m| !m.unused)?;
             let rank = l.map.npcs.iter().take(n).skip(l.base_npcs).filter(|m| !m.unused).count();
             Some((l.base_npcs + rank) as u32)
         };
@@ -1165,9 +1165,11 @@ impl GameView {
         self.scripts.clear();
         self.calls.clear();
         self.item_calls.clear();
+        let alive = |n: usize| self.data.as_ref().ok().and_then(|l| l.map.npcs.get(n)).is_some_and(|m| !m.unused);
         for s in tasks.iter().flat_map(|t| &t.scripts) {
             let target = match s.target {
-                SavedTarget::Npc(n) => Target::Npc(n as usize),
+                SavedTarget::Npc(n) if alive(n as usize) => Target::Npc(n as usize),
+                SavedTarget::Npc(_) => continue,
                 SavedTarget::Obj { pos: (x, y, z), shape } => Target::Obj { x, y, z, shape },
                 SavedTarget::Virtual { pos: (x, y, z), shape, frame } => Target::Virtual { x, y, z, shape, frame },
                 SavedTarget::Carried { owner, shape, frame, quality } => {
@@ -1183,6 +1185,9 @@ impl GameView {
             self.scripts.push(Running { target, script, wait: u64::from(s.wait) });
         }
         for c in tasks.iter().flat_map(|t| &t.calls) {
+            if c.npc.is_some_and(|n| !alive(n as usize)) {
+                continue;
+            }
             self.calls.push(Call { function: c.function, at: c.at, shape: c.shape, frame: c.frame, event: i64::from(c.event), npc: c.npc.map(|n| n as usize) });
         }
         self.mark_scripted();
