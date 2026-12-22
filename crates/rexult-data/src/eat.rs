@@ -40,7 +40,7 @@ pub(crate) struct Scene<'a> {
 
 /// 2 格內最近的食物。
 fn closest_food(objects: &[Vec<FixedObject>], at: (u16, u16)) -> Option<(u16, u16)> {
-    nearby(objects, at, |o| o.shape == FOOD).into_iter().filter(|&p| crate::map::dist(p, at) <= REACH).min_by_key(|&p| crate::map::dist(p, at))
+    nearby(objects, at, |o| o.shape == FOOD && o.temporary).into_iter().filter(|&p| crate::map::dist(p, at) <= REACH).min_by_key(|&p| crate::map::dist(p, at))
 }
 
 impl Eat {

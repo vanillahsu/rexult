@@ -673,7 +673,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             if n.swing == 0 {
                 n.swing = swing_ticks(dexterity);
                 out.swings.push(Swing { npc: i, weapon: weapon_shape, to: tpos, shooting: false, duel: dueling });
-                used = (weapon_shape, None);
+                if !dueling {
+                    used = (weapon_shape, None);
+                }
                 if let Some(dealt) = strike(hit_bonus(field.hit_flags, [weapon_shape]), skill, defence, strength, points(weapon_shape), prot, roll).filter(|_| !dueling) {
                     damage = dealt;
                     hit = Some(power_of(weapon_shape));

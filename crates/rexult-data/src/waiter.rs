@@ -60,7 +60,7 @@ pub struct Waiter {
 fn pick_up(scene: &mut Scene, from: (u16, u16), floor: u8, within: i32) -> Option<(u16, u8)> {
     let at = nearby(scene.objects, from, |o| ITEMS.contains(&o.shape) && o.tz / 5 == floor && !o.temporary).into_iter().find(|&p| crate::map::dist(p, from) <= within)?;
     let list = scene.objects.get_mut(chunk_index(at.0, at.1))?;
-    let i = list.iter().position(|o| (o.tx, o.ty) == at && ITEMS.contains(&o.shape) && o.tz / 5 == floor)?;
+    let i = list.iter().position(|o| (o.tx, o.ty) == at && ITEMS.contains(&o.shape) && o.tz / 5 == floor && !o.temporary)?;
     let o = list.remove(i);
     scene.reshaped = true;
     Some((o.shape, o.frame))
@@ -72,7 +72,7 @@ fn drop_on(scene: &mut Scene, table: (u16, u16), item: (u16, u8)) -> bool {
     let (w, h, top) = scene.dims.get(&t.shape).copied().unwrap_or((1, 1, 0));
     let x = crate::map::wrap(i32::from(t.tx) - (scene.rand)(w.max(1) as u32) as i32);
     let y = crate::map::wrap(i32::from(t.ty) - (scene.rand)(h.max(1) as u32) as i32);
-    add(scene.objects, item.0, item.1, (x, y, t.tz.saturating_add(top.clamp(0, 255) as u8)));
+    add_object(scene.objects, item.0, item.1, (x, y, t.tz.saturating_add(top.clamp(0, 255) as u8)), false);
     scene.reshaped = true;
     true
 }
@@ -127,14 +127,18 @@ pub(crate) fn find_near(objects: &[Vec<FixedObject>], at: (u16, u16), shape: u16
 }
 
 pub(crate) fn add(objects: &mut [Vec<FixedObject>], shape: u16, frame: u8, at: (u16, u16, u8)) {
+    add_object(objects, shape, frame, at, true);
+}
+
+pub(crate) fn add_object(objects: &mut [Vec<FixedObject>], shape: u16, frame: u8, at: (u16, u16, u8), temporary: bool) {
     if let Some(list) = objects.get_mut(chunk_index(at.0, at.1)) {
-        list.push(FixedObject { kind: ObjKind::Loose, tx: at.0, ty: at.1, tz: at.2, shape, frame, quality: 0, temporary: true });
+        list.push(FixedObject { kind: ObjKind::Loose, tx: at.0, ty: at.1, tz: at.2, shape, frame, quality: 0, temporary });
     }
 }
 
 pub(crate) fn remove(objects: &mut [Vec<FixedObject>], shape: u16, at: (u16, u16)) -> bool {
     let Some(list) = objects.get_mut(chunk_index(at.0, at.1)) else { return false };
-    let Some(i) = list.iter().position(|o| (o.tx, o.ty) == at && o.shape == shape) else { return false };
+    let Some(i) = list.iter().position(|o| (o.tx, o.ty) == at && o.shape == shape && o.temporary) else { return false };
     list.remove(i);
     true
 }
@@ -155,20 +159,18 @@ pub(crate) fn place_plate(objects: &mut [Vec<FixedObject>], dims: &Dims, rand: &
             continue;
         };
         let tz = objects.get(chunk_index(t.0, t.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == t && EATING_TABLES.contains(&o.shape))).map_or(0, |o| o.tz);
-        let (fx, fy) = (i32::from(t.0) - w.max(1) + 1, i32::from(t.1) - h.max(1) + 1);
         let (fw, fh) = (w.max(1), h.max(1));
-        let (cx, cy) = (i32::from(customer.0), i32::from(customer.1));
+        let (dx, dy) = (crate::map::delta(i32::from(t.0), i32::from(customer.0)), crate::map::delta(i32::from(t.1), i32::from(customer.1)));
+        let (lo_x, lo_y) = (-(fw - 1), -(fh - 1));
         // 離桌子超過 2 格就不是這一桌。
-        let gap = (fx - cx).max(0).max(cx - (fx + fw - 1)).max((fy - cy).max(0).max(cy - (fy + fh - 1)));
+        let gap = (lo_x - dx).max(0).max(dx).max((lo_y - dy).max(0).max(dy));
         if gap > 2 {
             continue;
         }
-        let spot = if cy >= fy && cy < fy + fh { (if cx <= fx { fx } else { fx + fw - 1 }, cy) } else { (cx, if cy <= fy { fy } else { fy + fh - 1 }) };
-        if spot.0 < fx || spot.0 >= fx + fw || spot.1 < fy || spot.1 >= fy + fh {
-            continue;
-        }
+        let sx = dx.clamp(lo_x, 0);
+        let sy = dy.clamp(lo_y, 0);
         let frame = 4 + rand(2) as u8;
-        let at = (crate::map::wrap(spot.0), crate::map::wrap(spot.1), tz.saturating_add(top.clamp(0, 255) as u8));
+        let at = (crate::map::wrap(i32::from(t.0) + sx), crate::map::wrap(i32::from(t.1) + sy), tz.saturating_add(top.clamp(0, 255) as u8));
         add(objects, PLATE, frame, at);
         return Some(at);
     }
@@ -365,10 +367,13 @@ pub(crate) fn step(n: &mut Npc, w: &mut Waiter, scene: &mut Scene) -> Option<Tic
                 return rest(0);
             }
             n.facing = facing_toward(me, plate);
-            // 盤子和上面的食物一起收走。
-            let food = nearby(scene.objects, plate, |o| o.shape == FOOD).into_iter().find(|&p| crate::map::dist(p, plate) <= 2);
-            if let Some(food) = food {
-                remove(scene.objects, FOOD, food);
+            // 盤子和上面的暫時食物一起收走（避開附近正在用餐的人）。
+            let occupied = scene.people.iter().any(|&q| q != me && crate::map::dist(plate, q) <= 2);
+            if !occupied {
+                let food = nearby(scene.objects, plate, |o| o.shape == FOOD && o.temporary).into_iter().find(|&p| crate::map::dist(p, plate) <= 2);
+                if let Some(food) = food {
+                    remove(scene.objects, FOOD, food);
+                }
             }
             remove(scene.objects, PLATE, plate);
             scene.reshaped = true;

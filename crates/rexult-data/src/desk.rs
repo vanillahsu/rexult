@@ -124,7 +124,7 @@ pub(crate) fn step(n: &mut Npc, d: &mut Desk, scene: &mut Scene) {
                 let (w, h) = (w.max(1), h.max(1));
                 let x = crate::map::wrap(i32::from(table.tx) - (scene.rand)(w as u32) as i32);
                 let y = crate::map::wrap(i32::from(table.ty) - (scene.rand)(h as u32) as i32);
-                let frame = FRAMES[(scene.rand)(FRAMES.len() as u32) as usize];
+                let frame = FRAMES.get((scene.rand)(FRAMES.len() as u32) as usize % FRAMES.len()).copied().unwrap_or(0);
                 if let Some(list) = scene.objects.get_mut(chunk_index(x, y)) {
                     list.push(FixedObject { kind: ObjKind::Loose, tx: x, ty: y, tz: table.tz.saturating_add(top.clamp(0, 255) as u8), shape: ITEM, frame, quality: 0, temporary: true });
                     scene.reshaped = true;

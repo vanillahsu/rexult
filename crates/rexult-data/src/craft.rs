@@ -173,7 +173,9 @@ fn into_oven(objects: &mut [Vec<FixedObject>], dough: (u16, u8), center: (u16, u
 /// 展示桌：把烤好的食物擺上去；擺滿了就全收掉（Exult `clear_display`）。
 fn display(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, center: (u16, u16), table: (u16, u16)) -> bool {
     let (z, w, h) = top_of(objects, ware, table);
-    let on_table = |o: &FixedObject| o.shape == FOOD && o.temporary && (table.0 as i32 - o.tx as i32).abs() < w && (table.1 as i32 - o.ty as i32).abs() < h;
+    let on_table = |o: &FixedObject| {
+        o.shape == FOOD && o.temporary && (0..w).contains(&crate::map::delta(i32::from(o.tx), i32::from(table.0))) && (0..h).contains(&crate::map::delta(i32::from(o.ty), i32::from(table.1)))
+    };
     let shown = nearby(objects, table, on_table);
     if shown.len() >= SHELF {
         let mut gone = false;
@@ -195,7 +197,9 @@ fn display(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, center: (u16, 
 /// 實驗桌：桌上已經有藥水就拿走一瓶，沒有就放一瓶（隨機影格，不用最後一格；Exult `Lab_schedule::use_potion`）。
 fn use_potion(objects: &mut [Vec<FixedObject>], ware: &mut Ware<'_, '_>, table: (u16, u16)) -> bool {
     let (z, w, h) = top_of(objects, ware, table);
-    let on_table = |o: &FixedObject| o.shape == POTION && (table.0 as i32 - o.tx as i32).abs() < w && (table.1 as i32 - o.ty as i32).abs() < h;
+    let on_table = |o: &FixedObject| {
+        o.shape == POTION && o.temporary && (0..w).contains(&crate::map::delta(i32::from(o.tx), i32::from(table.0))) && (0..h).contains(&crate::map::delta(i32::from(o.ty), i32::from(table.1)))
+    };
     if let Some(&at) = nearby(objects, table, on_table).first() {
         return remove(objects, POTION, at);
     }

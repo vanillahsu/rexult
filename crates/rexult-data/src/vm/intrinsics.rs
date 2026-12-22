@@ -1069,7 +1069,10 @@ impl Vm {
                 let Some(c) = self.pos_of(&p(0)) else { return Value::Array(vec![]) };
                 // shape 給成陣列時取第一項（Exult `find_nearby`：修「閃電鞭獻祭」等銀種子的呼叫）。
                 let shape = match p(1) {
-                    Value::Array(a) => a.first().map_or(0, Value::int),
+                    Value::Array(a) => {
+                        let Some(first) = a.first() else { return Value::Array(vec![]) };
+                        first.int()
+                    }
                     v => v.int(),
                 };
                 let mask = p(3).int();

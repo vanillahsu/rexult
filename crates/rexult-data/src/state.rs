@@ -2296,9 +2296,21 @@ impl WorldMap {
             self.duel_swings.remove(&i);
             let Some(n) = self.npcs.get_mut(i) else { continue };
             n.opponent = None;
-            if let Some(roam) = &mut n.roam {
-                roam.pause = pause;
-            }
+            n.roam
+                .get_or_insert(Roam {
+                    center: n.cur,
+                    home: n.path_goal.or(Some(n.cur)),
+                    pause: 0,
+                    patrol: Patrol::default(),
+                    talked: false,
+                    work: None,
+                    swinging: false,
+                    grown: 0,
+                    forge: Forge::default(),
+                    bowing: false,
+                    steal_wait: 0,
+                })
+                .pause = pause;
             self.breakoff.insert(i);
         }
     }
@@ -2421,7 +2433,7 @@ impl WorldMap {
                 let top = sheet.copied().unwrap_or(bed);
                 // 小個子（孩童）往床頭偏一點，不被被單蓋住（Exult `calculate_bed_offset`）。
                 let delta = if n.monster { 0 } else { (infos.dims(n.shape, n.frame).2 - 4).min(0) };
-                let pos = (top.tx.wrapping_add_signed(delta as i16), top.ty.wrapping_add_signed(delta as i16), bed.tz + zs.max(1) as u8);
+                let pos = (crate::map::wrap(i32::from(top.tx) + delta), crate::map::wrap(i32::from(top.ty) + delta), bed.tz + zs.max(1) as u8);
                 let want = if bed.shape == 696 || bed.shape == 363 { 32 } else { 0 };
                 // 該方向沒有睡姿影格時試其他方向；都沒有就不對齊（維持原樣）。
                 let Some(face) = [want, 0, 16, 32, 48].into_iter().find(|f| has_frame(n.shape, f + 13)) else {
@@ -3293,7 +3305,15 @@ mod duel_pairing_tests {
         m.duel_swung(a, 40);
         assert_eq!((m.npcs[a].opponent, m.npcs[b].opponent), (None, None), "第 8 招兩個一起分開");
         assert!(m.duel_swings.is_empty());
-        // 一個換了日程，另一個的對手就放掉。
+        // 剛分開時還在休息（pause = 40），不能立刻重新配對。
+        m.seek_duelists(&mut |_| 2);
+        assert_eq!((m.npcs[a].opponent, m.npcs[b].opponent), (None, None), "休息期間不重新配對");
+        for i in [a, b] {
+            if let Some(roam) = &mut m.npcs[i].roam {
+                roam.pause = 0;
+            }
+        }
+        // 休息結束後重新配對；一個換了日程，另一個的對手就放掉。
         m.seek_duelists(&mut |_| 2);
         assert_eq!(m.npcs[a].opponent, Some(b));
         m.npcs[a].action = Some(11);
