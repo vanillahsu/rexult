@@ -34,7 +34,7 @@ impl Prefs {
             let mut it = line.split_whitespace();
             let (Some(k), Some(v)) = (it.next(), it.next()) else { continue };
             match k {
-                "gamma" => p.gamma = v.parse::<f32>().map_or(1.0, |g| g.clamp(0.4, 2.5)),
+                "gamma" => p.gamma = v.parse::<f32>().ok().filter(|g| g.is_finite()).map_or(1.0, |g| g.clamp(0.4, 2.5)),
                 "zoom" => p.zoom = v.parse::<i32>().map_or(0, |z| z.clamp(-6, 6)),
                 "face_stats" => p.face_stats = v.parse::<u8>().map_or(0, |f| f.min(FACE_MODES - 1)),
                 "exult_palette" => p.exult_palette = v == "1",

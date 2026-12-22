@@ -79,7 +79,7 @@ impl GameView {
         let light = if self.cheats.infravision {
             0
         } else if self.ambient {
-            u32::MAX / 2
+            1000
         } else if matches!(base(hour, dungeon), DUSK | NIGHT) || matches!(base(hour + 1, dungeon), DUSK | NIGHT) {
             self.light_around(l, avatar, lift_cutoff, dungeon)
         } else {

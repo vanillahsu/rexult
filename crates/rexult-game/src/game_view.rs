@@ -4000,12 +4000,13 @@ impl GameView {
 
     /// 進遊戲時放主角附近那顆音樂蛋的曲子（曲 4–7 是雨聲、夜晚之類的環境音，Exult 的 FM 模式也不播）。
     fn play_area_music(&mut self) {
+        let skip = |t: i64| [9, 10, 11, 12, 15, 16, 17, 18].iter().any(|&s| t == self.combat_track(s));
         let start = self.data.as_ref().ok().and_then(|l| {
             let (ax, ay) = l.map.npcs.first().map(|a| (a.cur.0 as i32, a.cur.1 as i32))?;
             l.map
                 .eggs
                 .iter()
-                .filter(|e| e.kind == 2)
+                .filter(|e| e.kind == 2 && !skip((e.data1 & 0xff) as i64))
                 .min_by_key(|e| rexult_data::map::delta(ax, e.tx.into()).abs().max(rexult_data::map::delta(ay, e.ty.into()).abs()))
                 .map(|e| (e.data1 & 0xff) as i64)
         });

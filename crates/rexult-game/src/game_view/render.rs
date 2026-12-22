@@ -76,8 +76,8 @@ impl Render for GameView {
                     .child(div().font_weight(FontWeight::BOLD).child(format!("遊戲時間 {clock}")))
                     .child(div().text_sm().text_color(muted).child(self.status.clone()))
                     .child(div().flex_1())
-                    .child(Button::new("save").label("存檔（F5）").on_click(cx.listener(|t, _, _, cx| t.save_game(cx))))
-                    .child(Button::new("load").label("讀檔（F9）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
+                    .child(Button::new("save").label("存檔（Ctrl-S）").on_click(cx.listener(|t, _, _, cx| t.save_game(cx))))
+                    .child(Button::new("load").label("讀檔（Ctrl-R）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
                     .child(Button::new("music-prev").label("◀").on_click(cx.listener(|t, _, _, cx| {
                         t.music.step(-1);
                         cx.notify();
@@ -116,7 +116,7 @@ impl Render for GameView {
                         cx.notify();
                     })))
                     .child(Button::new("notes").label(if self.notes_new { "筆記（N）＊" } else { "筆記（N）" }).on_click(cx.listener(|t, _, _, cx| t.toggle_notes(cx))))
-                    .child(Button::new("spells").label("法術（S）").on_click(cx.listener(|t, _, _, cx| {
+                    .child(Button::new("spells").label("法術（B）").on_click(cx.listener(|t, _, _, cx| {
                         t.toggle_spells(cx);
                     })))
                     .child(Button::new("inv").label(format!("背包（I）{}", self.pack_count())).on_click(cx.listener(|t, _, _, cx| {
@@ -348,7 +348,7 @@ impl Render for GameView {
                             "r" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.load_game(cx),
                             // 作弊鍵（Exult 預設）：和作弊選單同一組動作。
                             "g" if ev.keystroke.modifiers.alt => t.cheat("1", cx),
-                            "h" if ev.keystroke.modifiers.alt => t.cheat("2", cx),
+                            "h" if ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.control => t.cheat("2", cx),
                             "i" if ev.keystroke.modifiers.alt => t.cheat("3", cx),
                             "h" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat("4", cx),
                             "l" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.cheat("5", cx),
@@ -378,7 +378,9 @@ impl Render for GameView {
                             }
                             // Exult：Ctrl-G 換性別。
                             "g" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.set_gender(!t.female, cx),
-                            "m" if ev.keystroke.modifiers.control => t.cheat("6", cx),
+                            "m" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat("8", cx),
+                            "d" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.write_minimap(cx),
+                            "m" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.cheat("6", cx),
                             "t" if ev.keystroke.modifiers.control => t.cheat("7", cx),
                             "f3" if ev.keystroke.modifiers.shift => t.write_minimap(cx),
                             "f3" => t.cheat("8", cx),
@@ -443,8 +445,8 @@ impl Render for GameView {
                             "空白鍵：與附近的人對話（戰鬥中是暫停）　C：戰鬥模式　T：點選目標　K：用鑰匙（蛇島是鑰匙圈）",
                             "I／1–8：聖者與隊友的物品　B：法術書　Z：狀態　R：隊伍頭像　L：戰鬥數值（蛇島）　N：筆記本",
                             "F：吃東西　G：算盤　W：懷錶　X：六分儀　M：地圖　P：開鎖器　O：月亮之球（黑門）　J：下顎骨（蛇島）",
-                            "S：存檔欄位　Ctrl-S／Ctrl-R 或 F5／F9：快速存讀檔　Cmd-Ctrl-F／Alt-Enter：全螢幕　V：畫質　Shift-V：音樂與語音開關",
-                            "F2 或 Ctrl-H：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　F3：傳送地圖",
+                            "S：存檔欄位　Ctrl-S／Ctrl-R（或 F5／F9）：快速存讀檔　Cmd-Ctrl-F／Alt-Enter：全螢幕　V：畫質　Shift-V：音樂與語音開關",
+                            "Ctrl-H（或 F2）：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　Ctrl-Alt-M（或 F3）：傳送地圖　Ctrl-Alt-D（或 Shift-F3）：小地圖 PNG",
                         ];
                         d.child(
                             v_flex()

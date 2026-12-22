@@ -234,12 +234,16 @@ impl GameView {
     /// 瞬移的怪物在原地留下的火場；不怕火的永遠燒（Exult `Fire_field_effect`）。壽命到了由 [`Self::wear_off`] 收掉。
     fn leave_fire(&mut self, i: usize, at: (u16, u16), z: u8, int: u32) {
         let shape = if self.is_si { 561 } else { 895 };
-        let Ok(l) = &mut self.data else { return };
-        let safe = l.map.npcs.get(i).is_some_and(|n| l.monsters.get(&n.shape).is_some_and(|m| m.immune & 2 != 0));
-        l.map.add_temporary(shape, 0, (at.0, at.1, z));
+        let safe = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(i).map(|n| l.monsters.get(&n.shape).is_some_and(|m| m.immune & 2 != 0))).unwrap_or(false);
         // Exult 的一個計時點是 3–5 秒；這裡的 tick 是 0.25 秒。
-        let life = if safe || int == 0 { 40_000 } else { (self.rand(int) + int + 10) * 16 };
-        self.fires.push((shape, at, life));
+        let life = if safe || int == 0 { 40_000 } else { self.rand(int).saturating_add(int).saturating_add(10).saturating_mul(16) };
+        if let Some(existing) = self.fires.iter_mut().find(|(s, p, _)| *s == shape && *p == at) {
+            existing.2 = life;
+        } else {
+            let Ok(l) = &mut self.data else { return };
+            l.map.add_temporary(shape, 0, (at.0, at.1, z));
+            self.fires.push((shape, at, life));
+        }
         self.dirty = true;
     }
 

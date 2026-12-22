@@ -197,11 +197,11 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
   | Alt-Q、Alt-X、Cmd-Q | 離開 | | |
   | Alt 加 +／−、Cmd 加 +／− | 調亮度、調畫面倍率 | | |
   | Alt 加方向鍵、Home | 捲動畫面 16 格、回到聖者身上 | | |
-  | Ctrl-Alt-S、Shift-F3 | 世界畫面存成 PNG、整張地圖縮成 192×192 存檔（放在 rexult 資料夾） | | |
+  | Ctrl-Alt-S、Ctrl-Alt-D／Shift-F3 | 世界畫面存成 PNG、整張地圖縮成 192×192 存檔（放在 rexult 資料夾） | | |
   | Ctrl-G | 換性別 | | |
-  | F2、Ctrl-H | 作弊選單 | | |
+  | Ctrl-H、F2 | 作弊選單 | | |
   | Alt-G、Alt-H、Alt-I | 無敵、任意搬物、夜視 | | |
-  | Ctrl-L、Ctrl-M、Ctrl-T、F3 | 全隊升級、金幣 +100、時間快轉、地圖傳送 | | |
+  | Ctrl-L、Ctrl-M、Ctrl-T、Ctrl-Alt-M／F3 | 全隊升級、金幣 +100、時間快轉、地圖傳送 | | |
   | Ctrl-Alt-H、Ctrl-Alt-P、Ctrl-Alt-E | 全隊補滿、扒竊（雙擊任何人看物品）、直接看結局 | | |
 - 盜賊會靠近聖者摸走金子；畫面上閒著的人晚上會去點燈、白天熄燈、換蠟燭（黑門還會開關百葉窗）。
 - 亮度（Alt 加減）、畫面倍率（Cmd 加減）、頭像列樣子（R）、Exult 調色盤（Ctrl-Alt-L）、全螢幕會記在 rexult 資料夾的 `prefs.txt`，下次開遊戲接著用。

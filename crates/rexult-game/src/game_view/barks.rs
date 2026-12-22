@@ -65,7 +65,7 @@ impl GameView {
         self.music.play(self.combat_track(track), repeat);
     }
 
-    fn combat_track(&self, track: i64) -> i64 {
+    pub(super) fn combat_track(&self, track: i64) -> i64 {
         if self.is_si {
             track - 9
         } else {
@@ -225,7 +225,7 @@ impl GameView {
             // 打鬥沒有我們在算，曲子卻還是交戰曲（劇情或蛋放的、存檔讀回來的）：和 Exult `danger_music` 一樣，
             // 附近沒有敵人了就換成「脫離危險」那首，不要一直放下去。
             self.combat_song(18, false);
-        } else if self.music.current.is_some_and(|t| [9, 15, 16, 17, 18].iter().any(|&s| i64::try_from(t) == Ok(self.combat_track(s)))) && !self.music.is_playing() {
+        } else if self.music.current.is_some_and(|t| [9, 15, 16, 17, 18].iter().any(|&s| i64::try_from(t) == Ok(self.combat_track(s)))) && !self.music.muted && !self.music.is_playing() {
             // 收尾的曲子（勝利、脫離危險）只放一遍：放完回到主角附近的區域音樂。
             self.play_area_music();
         }
