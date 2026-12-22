@@ -1482,11 +1482,13 @@ impl GameView {
         for s in practice {
             self.begin_strike(s.npc, Some(s.weapon), s.to, s.shooting);
             let arrived = s.shooting.then(|| self.shoot(s.npc, s.to, s.weapon, Some(rexult_data::practice::ARROW), false)).flatten();
-            if let Some(num) = self.swing_sound(s.npc, Some(s.weapon)) {
-                if arrived.is_some() {
-                    self.sounds.push(1, num, sounds::SWING);
-                } else {
-                    self.queue_swing(num, Some(s.weapon), s.shooting);
+            if self.audible(s.npc) {
+                if let Some(num) = self.swing_sound(s.npc, Some(s.weapon)) {
+                    if arrived.is_some() {
+                        self.sounds.push(1, num, sounds::SWING);
+                    } else {
+                        self.queue_swing(num, Some(s.weapon), s.shooting);
+                    }
                 }
             }
         }
@@ -2147,6 +2149,14 @@ impl GameView {
         cx.notify();
     }
 
+    /// 出手、打中、格擋等聲音只有夠近才聽得到，免得遠處的決鬥或練習一直在背景響。
+    pub(super) fn audible(&self, npc: usize) -> bool {
+        const HEAR_RANGE: i32 = 24;
+        let Ok(l) = &self.data else { return false };
+        let (Some(a), Some(n)) = (l.map.npcs.first(), l.map.npcs.get(npc)) else { return false };
+        rexult_data::map::dist(n.cur, a.cur) <= HEAR_RANGE
+    }
+
     fn swing_sound(&self, npc: usize, weapon: Option<u16>) -> Option<i64> {
         let l = self.data.as_ref().ok()?;
         let own = || l.map.npcs.get(npc).and_then(|n| l.monsters.get(&n.shape)).and_then(|m| m.sfx);
@@ -2399,19 +2409,23 @@ impl GameView {
         }
         for s in &out.swings {
             self.begin_strike(s.npc, s.weapon, s.to, s.shooting);
-            if let Some(num) = self.swing_sound(s.npc, s.weapon) {
-                if arrivals.contains_key(&s.npc) {
-                    self.sounds.push(1, num, sounds::SWING);
-                } else {
-                    self.queue_swing(num, s.weapon, s.shooting);
+            if self.audible(s.npc) {
+                if let Some(num) = self.swing_sound(s.npc, s.weapon) {
+                    if arrivals.contains_key(&s.npc) {
+                        self.sounds.push(1, num, sounds::SWING);
+                    } else {
+                        self.queue_swing(num, s.weapon, s.shooting);
+                    }
                 }
             }
         }
-        for &(_, attacker, weapon, ranged) in &out.struck {
-            if let Some(num) = self.hit_sound(weapon, ranged) {
-                let shooting = out.swings.iter().any(|s| s.npc == attacker && s.shooting);
-                let wait = self.impact_wait(Some(weapon), shooting, arrivals.get(&attacker).copied());
-                self.queue_hit(num, wait);
+        for &(victim, attacker, weapon, ranged) in &out.struck {
+            if self.audible(victim) {
+                if let Some(num) = self.hit_sound(weapon, ranged) {
+                    let shooting = out.swings.iter().any(|s| s.npc == attacker && s.shooting);
+                    let wait = self.impact_wait(Some(weapon), shooting, arrivals.get(&attacker).copied());
+                    self.queue_hit(num, wait);
+                }
             }
         }
         for &(victim, attacker, absorbed) in &out.blocked {

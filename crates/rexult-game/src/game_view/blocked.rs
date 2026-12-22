@@ -15,9 +15,11 @@ impl GameView {
     }
 
     fn block_after(&mut self, wait: u32, npc: usize, absorbed: bool) {
-        // 黑門 5 號；蛇島是 `bgconv` 換過的編號。
-        let num = if self.is_si { 61 } else { 5 };
-        self.sounds.push(wait, num, sounds::BLOCKED);
+        if self.audible(npc) {
+            // 黑門 5 號；蛇島是 `bgconv` 換過的編號。
+            let num = if self.is_si { 61 } else { 5 };
+            self.sounds.push(wait, num, sounds::BLOCKED);
+        }
         if absorbed {
             self.hurt.outline(npc);
             self.dirty = true;
