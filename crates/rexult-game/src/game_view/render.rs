@@ -282,9 +282,10 @@ impl Render for GameView {
                         let m = &ev.keystroke.modifiers;
                         // F4 在 macOS 被系統佔走，所以另外接 Cmd-Ctrl-F（macOS 的全螢幕慣例）。
                         if k == "f4" || (k == "enter" && m.alt) || (k == "f" && m.platform && m.control) {
-                            window.toggle_fullscreen();
                             t.fullscreen = !window.is_fullscreen();
                             t.save_prefs();
+                            // 延後到本次按鍵事件處理結束再切全螢幕，避免 macOS 在 keyDown 內同步重入。
+                            window.defer(cx, |w, _| w.toggle_fullscreen());
                             return;
                         }
                         if t.talking {

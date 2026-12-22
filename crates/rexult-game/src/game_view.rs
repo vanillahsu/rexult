@@ -6487,7 +6487,8 @@ impl GameView {
         if std::mem::take(&mut self.screenshot) {
             self.status = save_screenshot(&c, "exult").into();
         }
-        self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale));
+        // CPU 放大倍率限制在 4 倍以內（1280×800）：再大交給 GPU img().w().h() 縮放，避免全螢幕卡頓或爆圖集。
+        self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale.min(4)));
         self.dirty = false;
     }
 }
