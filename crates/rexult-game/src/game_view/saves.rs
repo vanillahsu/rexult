@@ -105,29 +105,55 @@ impl GameView {
 
     pub(super) fn saves_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let slots = self.saves.open.as_ref()?;
-        let button = |id: (&'static str, usize), text: &'static str| div().id(id).cursor_pointer().px_2().text_color(rgb(0x1b3fa6)).font_weight(FontWeight::BOLD).child(text);
         let rows = slots.iter().enumerate().map(|(n, slot)| {
             let confirm = self.saves.overwrite == Some(n);
             let text = slot.as_ref().map_or_else(|| "（空的）".to_string(), |s| format!("{}　{}", s.summary, s.age));
             h_flex()
                 .gap_2()
-                .child(div().w(px(70.)).child(if n == 0 { "快速".to_string() } else { format!("欄位 {}", n + 1) }))
-                .child(div().w(px(300.)).child(text))
+                .items_center()
+                .child(div().w(px(70.)).text_sm().text_color(rgb(theme::PARCHMENT_MUTED)).child(if n == 0 { "快速".to_string() } else { format!("欄位 {}", n + 1) }))
+                .child(div().w(px(300.)).text_sm().child(text))
                 // 還在主選單時沒有可存的進度。
-                .when(!self.choosing, |d| d.child(button(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx)))))
-                .when(slot.is_some(), |d| d.child(button(("load", n), "讀").on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, false, cx)))))
+                .when(!self.choosing, |d| d.child(theme::parchment_btn(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx)))))
+                .when(slot.is_some(), |d| d.child(theme::parchment_btn(("load", n), "讀").on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, false, cx)))))
         });
         let panel = v_flex()
             .gap_2()
-            .p_4()
-            .bg(rgb(0xe8dab0))
+            .p_5()
+            .bg(rgb(theme::PARCHMENT_BG))
             .border_2()
-            .border_color(rgb(0x6b4a1c))
-            .rounded_md()
-            .text_color(rgb(0x2b1a0a))
-            .child(div().text_lg().font_weight(FontWeight::BOLD).child("存檔／讀檔（按 O 或 Esc 關閉）"))
-            .children(rows);
-        Some(div().id("saves-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(panel).into_any_element())
+            .border_color(rgb(theme::PARCHMENT_BORDER))
+            .rounded_sm()
+            .text_color(rgb(theme::PARCHMENT_INK))
+            .child(div().text_lg().font_weight(FontWeight::BOLD).child("存檔／讀檔"))
+            .children(rows)
+            .child(h_flex().pt_1().child(theme::parchment_btn("saves-close", "關閉（O / Esc）").on_click(cx.listener(|t, _, _, cx| {
+                t.close_saves();
+                cx.notify();
+            }))));
+        Some(
+            div()
+                .id("saves-overlay")
+                .occlude()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(theme::BACKDROP))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|t, _, _, cx| {
+                        t.close_saves();
+                        cx.notify();
+                    }),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
     }
 }
 
