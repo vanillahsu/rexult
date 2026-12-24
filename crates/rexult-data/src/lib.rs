@@ -33,6 +33,7 @@ pub mod font;
 pub mod forge;
 pub mod formation;
 pub mod game;
+pub mod guide;
 pub mod intrinsics;
 pub mod items;
 pub mod light;

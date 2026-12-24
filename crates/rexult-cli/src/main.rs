@@ -33,6 +33,7 @@ rexult — Ultima VII（DOS）資料工具
   rexult paperdoll <遊戲目錄> -o <圖.png> [--scale N]   蛇島：輸出主角紙娃娃疊圖（檢查用）
   rexult dialog  <遊戲目錄> -o <圖.png> [--face N] [--scale N]  輸出對話框預覽 PNG
   rexult fill    <翻譯檔.json>        相同原文自動套用已有譯文
+  rexult inspect-save <存檔.sav>      檢查 RXSV1/RXSV2 存檔狀態與異常（死亡 NPC 腳本、排程不一致）
 
 <遊戲目錄> 可為安裝根目錄或其 STATIC 子目錄。--merge 會保留 -o 檔案中既有的譯文。";
 
@@ -146,6 +147,55 @@ fn write_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32, scale: u32) ->
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()?.write_image_data(&buf)?;
     Ok(())
+}
+
+fn format_save_report(raw: &[u8]) -> R<String> {
+    use rexult_data::save::{SaveData, SavedTarget};
+    use std::fmt::Write;
+    let version = if raw.starts_with(b"RXSV2") {
+        "RXSV2"
+    } else if raw.starts_with(b"RXSV1") {
+        "RXSV1"
+    } else {
+        "UNKNOWN"
+    };
+    let sd = SaveData::from_bytes(raw)?;
+    let mut out = String::new();
+    let slot = (sd.clock % 1440) / 180;
+    let _ = writeln!(out, "format={version} bytes={}", raw.len());
+    let _ = writeln!(out, "avatar=({}, {}, {}) facing={} clock={} slot={slot} female={}", sd.avatar.0, sd.avatar.1, sd.avatar.2, sd.facing, sd.clock, sd.female);
+    if let Some(w) = &sd.world {
+        let _ = writeln!(out, "world: day={} light={} ambient={} combat={} music={:?} foes={:?} eggs={} timers={}", w.day, w.light, w.ambient, w.combat, w.music, w.foes, w.eggs.len(), w.timers.len());
+    }
+    let _ = writeln!(
+        out,
+        "counts: objects={} contents={} monsters={} barges={} npc_places={}",
+        sd.objects.len(),
+        sd.contents.len(),
+        sd.monsters.as_ref().map_or(0, Vec::len),
+        sd.barges.as_ref().map_or(0, Vec::len),
+        sd.npc_places.as_ref().map_or(0, Vec::len),
+    );
+    let dead: Vec<usize> = sd.npc_flags.iter().enumerate().filter(|&(_, f)| f & (1 << 4) != 0).map(|(i, _)| i).collect();
+    let _ = writeln!(out, "dead_npcs ({}): {:?}", dead.len(), dead);
+    if let Some(tasks) = &sd.tasks {
+        let _ = writeln!(out, "tasks: scripts={} calls={}", tasks.scripts.len(), tasks.calls.len());
+        for (i, s) in tasks.scripts.iter().enumerate() {
+            let is_dead = matches!(s.target, SavedTarget::Npc(n) if sd.npc_flags.get(n as usize).is_some_and(|f| f & (1 << 4) != 0));
+            let warn = if is_dead { " [WARN: DEAD NPC]" } else { "" };
+            let _ = writeln!(out, "  script {i}: target={:?} wait={} no_halt={} ops={:?}{warn}", s.target, s.wait, s.no_halt, s.ops);
+        }
+    }
+    if let Some(places) = &sd.npc_places {
+        let talk_npcs: Vec<_> = places.iter().filter(|p| p.kind == 3).collect();
+        let _ = writeln!(out, "npcs_with_talk_schedule ({}):", talk_npcs.len());
+        for p in talk_npcs {
+            let is_dead = sd.npc_flags.get(p.num as usize).is_some_and(|f| f & (1 << 4) != 0);
+            let warn = if is_dead { " [WARN: DEAD NPC]" } else { "" };
+            let _ = writeln!(out, "  npc {}: pos={:?} held={} align={}{warn}", p.num, p.pos, p.held, p.alignment);
+        }
+    }
+    Ok(out)
 }
 
 fn run() -> R<()> {
@@ -642,6 +692,11 @@ fn run() -> R<()> {
                 }
             }
         }
+        "inspect-save" => {
+            let path = PathBuf::from(a.pos.get(1).ok_or("inspect-save 需要存檔路徑")?);
+            let raw = std::fs::read(&path)?;
+            print!("{}", format_save_report(&raw)?);
+        }
         _ => return Err(format!("未知子命令 {cmd}").into()),
     }
     Ok(())
@@ -683,5 +738,19 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn format_save_report_flags_dead_npc_script() {
+        use rexult_data::save::{SaveData, SavedScript, SavedTarget, Tasks};
+        let mut sd = SaveData { clock: 912, avatar: (807, 2260, 0), facing: 32, ..SaveData::default() };
+        sd.npc_flags = vec![0; 5];
+        sd.npc_flags[2] = 1 << 4; // dead NPC
+        sd.tasks = Some(Tasks { scripts: vec![SavedScript { target: SavedTarget::Npc(2), wait: 1, ip: 0, no_halt: true, must_finish: false, ops: Vec::new() }], calls: Vec::new() });
+        let raw = sd.to_bytes();
+        let report = super::format_save_report(&raw).unwrap();
+        assert!(report.contains("format=RXSV2"));
+        assert!(report.contains("avatar=(807, 2260, 0)"));
+        assert!(report.contains("[WARN: DEAD NPC]"));
     }
 }

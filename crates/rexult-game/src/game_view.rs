@@ -299,6 +299,7 @@ mod flights;
 mod front;
 mod gear;
 mod guards;
+mod guide;
 mod gump_windows;
 mod gumps;
 #[cfg(test)]
@@ -731,6 +732,9 @@ pub struct GameView {
     /// 筆記本與旗標對應的自動筆記文字。
     notebook: rexult_data::notebook::Notebook,
     autonotes: std::collections::HashMap<u16, String>,
+    guide: rexult_data::guide::Guide,
+    show_guide: bool,
+    guide_hints: std::collections::HashMap<usize, usize>,
     show_notes: bool,
     notes_page: usize,
     /// 有還沒看過的新筆記（工具列提示）。
@@ -1080,6 +1084,9 @@ impl GameView {
             spell_bookmark: None,
             notebook: Default::default(),
             autonotes: Default::default(),
+            guide: Default::default(),
+            show_guide: false,
+            guide_hints: Default::default(),
             show_notes: false,
             notes_page: 0,
             notes_new: false,

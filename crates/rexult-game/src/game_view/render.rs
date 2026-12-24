@@ -116,6 +116,7 @@ impl Render for GameView {
                         cx.notify();
                     })))
                     .child(Button::new("notes").label(if self.notes_new { "筆記（N）＊" } else { "筆記（N）" }).on_click(cx.listener(|t, _, _, cx| t.toggle_notes(cx))))
+                    .child(Button::new("guide").label("攻略").on_click(cx.listener(|t, _, _, cx| t.toggle_guide(cx))))
                     .child(Button::new("spells").label("法術（B）").on_click(cx.listener(|t, _, _, cx| {
                         t.toggle_spells(cx);
                     })))
@@ -472,6 +473,7 @@ impl Render for GameView {
                     .children(self.saves_panel(cx))
                     .children(self.cheat_ui(cx))
                     .children(self.notes_ui(cx))
+                    .children(self.guide_ui(cx))
                     .children(self.face_stats_ui(cx))
                     .when(self.confirm_quit, |d| {
                         d.child(

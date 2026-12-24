@@ -72,7 +72,8 @@ fn main() {
         let signs = load_sign_captions(&find_file(&format!("translations/{}.signs.zh-TW.json", game.kind.code())));
         let voices = load_voice_captions(&find_file(&format!("translations/{}.voices.zh-TW.json", game.kind.code())));
         let autonotes = std::fs::read_to_string(find_file(&format!("translations/{}.autonotes.txt", game.kind.code()))).map(|t| rexult_data::notebook::parse_autonotes(&t)).unwrap_or_default();
-        shell::Texts { patch, names, signs, voices, autonotes }
+        let guide = rexult_data::guide::Guide::load(&find_file(&format!("translations/{}.guide.json", game.kind.code()))).unwrap_or_default();
+        shell::Texts { patch, names, signs, voices, autonotes, guide }
     });
     rexult_ui::scale::set_mode(rexult_ui::scale::Mode::Sharp);
     gpui_kit::application().run(move |cx| {

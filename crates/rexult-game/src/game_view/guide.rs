@@ -1,0 +1,98 @@
+//! 外部攻略／任務提示覆蓋層（讀取譯文資料夾的 `<bg|si>.guide.json`）。
+//! 依 usecode 全域旗標自動顯示目前進行中、已完成與未解鎖的步驟，支援分級防暴雷提示。
+
+use super::*;
+use rexult_data::guide::{Guide, StepStatus};
+
+impl GameView {
+    pub fn set_guide(&mut self, guide: Guide) {
+        self.guide = guide;
+    }
+
+    pub(super) fn toggle_guide(&mut self, cx: &mut Context<Self>) {
+        self.show_guide = !self.show_guide;
+        cx.notify();
+    }
+
+    pub(super) fn guide_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.show_guide {
+            return None;
+        }
+        let ink = rgb(0x2b1a0a);
+        let talk = self.talk.read(cx);
+        let mut list = v_flex().gap_2().w(px(500.0)).max_h(px(460.0));
+        if self.guide.is_empty() {
+            list = list.child(div().text_sm().child("尚未載入攻略。（可將 <bg|si>.guide.json 放入譯文資料夾。）"));
+        } else {
+            let mut locked_count = 0usize;
+            for (idx, step) in self.guide.steps.iter().enumerate() {
+                let status = step.status(|f| talk.global_flag(usize::from(f)));
+                if status == StepStatus::Locked {
+                    locked_count += 1;
+                    continue;
+                }
+                let badge = if status == StepStatus::Done { "✓" } else { "▶" };
+                let title_color = if status == StepStatus::Done { rgb(0x6e6252) } else { ink };
+                let mut row = v_flex().gap_1().p_2().rounded_sm().border_1().border_color(if status == StepStatus::Active { rgb(0x8b5a2b) } else { rgb(0xb8a67e) });
+                let loc = step.location.map_or_else(String::new, |(x, y)| format!("（{x}, {y}）"));
+                row = row.child(div().text_sm().font_weight(FontWeight::BOLD).text_color(title_color).child(format!("{badge} {}{loc}", step.title)));
+                if status == StepStatus::Active && !step.hints.is_empty() {
+                    let shown = self.guide_hints.get(&idx).copied().unwrap_or(1).min(step.hints.len());
+                    for hint in step.hints.iter().take(shown) {
+                        row = row.child(div().text_xs().text_color(rgb(0x4a3519)).child(format!("• {hint}")));
+                    }
+                    if shown < step.hints.len() {
+                        row = row.child(h_flex().child(Button::new(("guide-hint", idx)).label(format!("再提示一點（{shown}/{}）", step.hints.len())).on_click(cx.listener(move |t, _, _, cx| {
+                            let next = shown + 1;
+                            t.guide_hints.insert(idx, next);
+                            cx.notify();
+                        }))));
+                    }
+                }
+                list = list.child(row);
+            }
+            if locked_count > 0 {
+                list = list.child(div().text_xs().text_color(rgb(0x7a5a2c)).child(format!("（尚有 {locked_count} 個未解鎖步驟已折疊隱藏）")));
+            }
+        }
+        let heading = if self.guide.title.is_empty() { "攻略與任務提示".to_string() } else { format!("攻略：{}", self.guide.title) };
+        Some(
+            div()
+                .id("guide-overlay")
+                .occlude()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(0x00000099))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|t, _, _, cx| {
+                        t.show_guide = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .p_5()
+                        .bg(rgb(0xe8dab0))
+                        .border_2()
+                        .border_color(rgb(0x6b4a1c))
+                        .rounded_md()
+                        .text_color(ink)
+                        .child(div().text_lg().font_weight(FontWeight::BOLD).child(heading))
+                        .child(list)
+                        .child(h_flex().gap_2().child(Button::new("guide-close").label("關閉").on_click(cx.listener(|t, _, _, cx| {
+                            t.show_guide = false;
+                            cx.notify();
+                        })))),
+                )
+                .into_any_element(),
+        )
+    }
+}
