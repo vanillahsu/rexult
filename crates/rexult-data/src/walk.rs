@@ -185,24 +185,29 @@ impl Collision {
     }
 
     pub fn build(map: &WorldMap, infos: &ShapeInfos) -> Self {
-        let solid = Self::build_solid(map, infos);
         let side = TILES_PER_SIDE;
-        let mut terrain = vec![0u64; (side * side).div_ceil(64)];
-        let mut water = terrain.clone();
-        for y in 0..side {
-            for x in 0..side {
-                if let Some(t) = map.tile(x, y) {
-                    let i = infos.get(t.shape);
-                    if i.solid || i.water {
-                        let k = y * side + x;
-                        terrain[k / 64] |= 1 << (k % 64);
-                        if i.water {
-                            water[k / 64] |= 1 << (k % 64);
+        let words = (side * side).div_ceil(64);
+        let (solid, terrain, water) = std::thread::scope(|s| {
+            let solid_task = s.spawn(|| Self::build_solid(map, infos));
+            let mut terrain = vec![0u64; words];
+            let mut water = vec![0u64; words];
+            for y in 0..side {
+                for x in 0..side {
+                    if let Some(t) = map.tile(x, y) {
+                        let i = infos.get(t.shape);
+                        if i.solid || i.water {
+                            let k = y * side + x;
+                            terrain[k / 64] |= 1 << (k % 64);
+                            if i.water {
+                                water[k / 64] |= 1 << (k % 64);
+                            }
                         }
                     }
                 }
             }
-        }
+            let solid = solid_task.join().unwrap_or_else(|_| Self::build_solid(map, infos));
+            (solid, terrain, water)
+        });
         Self { solid, terrain: terrain.into(), water: water.into() }
     }
 
