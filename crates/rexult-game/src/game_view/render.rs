@@ -23,7 +23,8 @@ impl Render for GameView {
         {
             // 依視窗大小決定畫面倍率與大小（全螢幕時放大）。
             let vp = window.viewport_size();
-            let (aw, ah) = ((f32::from(vp.width) - 26.0).max(480.0), (f32::from(vp.height) - 96.0).max(320.0));
+            let hud_pad = if self.show_hud { 96.0 } else { 26.0 };
+            let (aw, ah) = ((f32::from(vp.width) - 26.0).max(480.0), (f32::from(vp.height) - hud_pad).max(320.0));
             let (scale, vw, vh) = viewport(aw, ah, self.zoom);
             if scale != self.scale || vw != self.view_w || vh != self.view_h {
                 self.scale = scale;
@@ -64,47 +65,49 @@ impl Render for GameView {
         v_flex()
             .size_full()
             .bg(rgb(theme::BG_WORLD))
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .bg(rgb(theme::HUD_BG))
-                    .border_b_1()
-                    .border_color(rgb(theme::HUD_BORDER))
-                    // 開場畫面沒有工具列（留著位置，進遊戲時畫面大小不變）。
-                    .when(self.choosing, |d| d.invisible())
-                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(rgb(theme::HUD_TEXT)).child(clock))
-                    .child(div().text_xs().text_color(rgb(theme::HUD_MUTED)).child(self.hp_text()))
-                    .child(div().text_xs().text_color(rgb(0xd6c39c)).child(self.status.clone()))
-                    .child(div().flex_1())
-                    .child(theme::wood_btn("inv", format!("背包 {}", self.pack_count()), self.show_inventory).on_click(cx.listener(|t, _, _, cx| {
-                        t.show_inventory = !t.show_inventory;
-                        cx.notify();
-                    })))
-                    .child(theme::wood_btn("spells", "法術", self.show_spells).on_click(cx.listener(|t, _, _, cx| t.toggle_spells(cx))))
-                    .child(theme::wood_btn("stats", "狀態", self.show_stats).on_click(cx.listener(|t, _, _, cx| {
-                        t.show_stats = !t.show_stats;
-                        cx.notify();
-                    })))
-                    .child(theme::wood_btn("notes", if self.notes_new { "筆記＊" } else { "筆記" }, self.show_notes).on_click(cx.listener(|t, _, _, cx| t.toggle_notes(cx))))
-                    .child(theme::wood_btn("guide", "攻略", self.show_guide).on_click(cx.listener(|t, _, _, cx| t.toggle_guide(cx))))
-                    .child(theme::wood_btn("combat", if self.combat { "戰鬥中" } else { "戰鬥" }, self.combat).on_click(cx.listener(|t, _, _, cx| {
-                        t.combat = !t.combat;
-                        t.combat_paused = false;
-                        if t.combat {
-                            t.rt.chat_with = None;
-                            t.stop_barges();
-                        }
-                        cx.notify();
-                    })))
-                    .child(theme::wood_btn("saves", "存檔", self.saves.is_open()).on_click(cx.listener(|t, _, _, cx| t.toggle_saves(cx))))
-                    .child(theme::wood_btn("help", "設定", self.show_help).on_click(cx.listener(|t, _, _, cx| {
-                        t.show_help = !t.show_help;
-                        cx.notify();
-                    }))),
-            )
+            .when(self.show_hud, |root| {
+                root.child(
+                    h_flex()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .items_center()
+                        .bg(rgb(theme::HUD_BG))
+                        .border_b_1()
+                        .border_color(rgb(theme::HUD_BORDER))
+                        // 開場畫面沒有工具列（留著位置，進遊戲時畫面大小不變）。
+                        .when(self.choosing, |d| d.invisible())
+                        .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(rgb(theme::HUD_TEXT)).child(clock))
+                        .child(div().text_xs().text_color(rgb(theme::HUD_MUTED)).child(self.hp_text()))
+                        .child(div().text_xs().text_color(rgb(0xd6c39c)).child(self.status.clone()))
+                        .child(div().flex_1())
+                        .child(theme::wood_btn("inv", format!("背包 {}", self.pack_count()), self.show_inventory).on_click(cx.listener(|t, _, _, cx| {
+                            t.show_inventory = !t.show_inventory;
+                            cx.notify();
+                        })))
+                        .child(theme::wood_btn("spells", "法術", self.show_spells).on_click(cx.listener(|t, _, _, cx| t.toggle_spells(cx))))
+                        .child(theme::wood_btn("stats", "狀態", self.show_stats).on_click(cx.listener(|t, _, _, cx| {
+                            t.show_stats = !t.show_stats;
+                            cx.notify();
+                        })))
+                        .child(theme::wood_btn("notes", if self.notes_new { "筆記＊" } else { "筆記" }, self.show_notes).on_click(cx.listener(|t, _, _, cx| t.toggle_notes(cx))))
+                        .child(theme::wood_btn("guide", "攻略", self.show_guide).on_click(cx.listener(|t, _, _, cx| t.toggle_guide(cx))))
+                        .child(theme::wood_btn("combat", if self.combat { "戰鬥中" } else { "戰鬥" }, self.combat).on_click(cx.listener(|t, _, _, cx| {
+                            t.combat = !t.combat;
+                            t.combat_paused = false;
+                            if t.combat {
+                                t.rt.chat_with = None;
+                                t.stop_barges();
+                            }
+                            cx.notify();
+                        })))
+                        .child(theme::wood_btn("saves", "存檔", self.saves.is_open()).on_click(cx.listener(|t, _, _, cx| t.toggle_saves(cx))))
+                        .child(theme::wood_btn("help", "設定", self.show_help).on_click(cx.listener(|t, _, _, cx| {
+                            t.show_help = !t.show_help;
+                            cx.notify();
+                        }))),
+                )
+            })
             .child(
                 div()
                     .on_children_prepainted({
@@ -393,6 +396,11 @@ impl Render for GameView {
                             "f5" => t.save_game(cx),
                             "f9" => t.load_game(cx),
                             "v" => t.cycle_scaling(cx),
+                            "tab" => {
+                                t.show_hud = !t.show_hud;
+                                t.dirty = true;
+                                cx.notify();
+                            }
                             "h" => {
                                 t.show_help = !t.show_help;
                                 cx.notify();
@@ -426,7 +434,7 @@ impl Render for GameView {
                             "空白鍵：與附近的人對話（戰鬥中是暫停）　C：戰鬥模式　T：點選目標　K：用鑰匙（蛇島是鑰匙圈）",
                             "I／1–8：聖者與隊友的物品　B：法術書　Z：狀態　R：隊伍頭像　L：戰鬥數值（蛇島）　N：筆記本",
                             "F：吃東西　G：算盤　W：懷錶　X：六分儀　M：地圖　P：開鎖器　O：月亮之球（黑門）　J：下顎骨（蛇島）",
-                            "S：存檔欄位　Ctrl-S／Ctrl-R（或 F5／F9）：快速存讀檔　Cmd-Ctrl-F／Alt-Enter：全螢幕　V：畫質　Shift-V：音樂與語音開關",
+                            "S：存檔欄位　Tab：隱藏／顯示頂部工具列　Ctrl-S／Ctrl-R（或 F5／F9）：快速存讀檔　Cmd-Ctrl-F／Alt-Enter：全螢幕　V：畫質　Shift-V：音樂與語音開關",
                             "Ctrl-H（或 F2）：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　Ctrl-Alt-M（或 F3）：傳送地圖　Ctrl-Alt-D（或 Shift-F3）：小地圖 PNG",
                         ];
                         let (mv, sv, vv) = self.music.volumes();
