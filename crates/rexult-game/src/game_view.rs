@@ -1113,7 +1113,7 @@ impl GameView {
             cheat_search: cx.new(|cx| InputState::new(window, cx).placeholder("搜尋 NPC")),
             voice_captions: Default::default(),
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
-            show_help: true,
+            show_help: false,
             show_hud: true,
             gore: Default::default(),
             hurt: Default::default(),
