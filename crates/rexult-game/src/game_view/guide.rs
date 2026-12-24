@@ -21,9 +21,12 @@ impl GameView {
         let ink = rgb(theme::PARCHMENT_INK);
         let talk = self.talk.read(cx);
         let mut list = v_flex().id("guide-list").gap_2().w(px(500.0)).max_h(px(460.0)).overflow_y_scroll();
+        let mut heading_extra = String::new();
         if self.guide.is_empty() {
             list = list.child(div().text_sm().child("尚未載入攻略。（可將 <bg|si>.guide.json 放入譯文資料夾。）"));
         } else {
+            let mut active_rows = Vec::new();
+            let mut done_rows = Vec::new();
             let mut locked_count = 0usize;
             for (idx, step) in self.guide.steps.iter().enumerate() {
                 let status = step.status(|f| talk.global_flag(usize::from(f)));
@@ -58,13 +61,27 @@ impl GameView {
                         }))));
                     }
                 }
+                if status == StepStatus::Active {
+                    active_rows.push(row);
+                } else {
+                    done_rows.push(row);
+                }
+            }
+            heading_extra = format!("（{} / {} 已完成，{} 進行中）", done_rows.len(), self.guide.steps.len(), active_rows.len());
+            for row in active_rows {
                 list = list.child(row);
+            }
+            if !done_rows.is_empty() {
+                list = list.child(div().pt_1().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child("已完成"));
+                for row in done_rows {
+                    list = list.child(row);
+                }
             }
             if locked_count > 0 {
                 list = list.child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child(format!("（尚有 {locked_count} 個未解鎖步驟已折疊隱藏）")));
             }
         }
-        let heading = if self.guide.title.is_empty() { "攻略與任務提示".to_string() } else { format!("攻略：{}", self.guide.title) };
+        let heading = if self.guide.title.is_empty() { format!("攻略與任務提示{heading_extra}") } else { format!("攻略：{}{heading_extra}", self.guide.title) };
         Some(
             div()
                 .id("guide-overlay")
