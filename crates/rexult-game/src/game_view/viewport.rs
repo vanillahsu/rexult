@@ -93,12 +93,16 @@ impl GameView {
             let (cw, ch) = ((w * 8) as usize, (h * 8) as usize);
             let (x0, y0) = ((8 * pad - sx) as usize, (8 * pad - sy) as usize);
             let stride = c.width as usize * 4;
-            let mut out = Vec::with_capacity(cw * ch * 4);
+            let row_bytes = cw * 4;
+            self.slide_buf.clear();
+            self.slide_buf.reserve(cw * ch * 4);
             for row in 0..ch {
                 let at = (y0 + row) * stride + x0 * 4;
-                out.extend_from_slice(&c.rgba[at..at + cw * 4]);
+                self.slide_buf.extend_from_slice(&c.rgba[at..at + row_bytes]);
             }
-            c = rexult_data::font::Canvas { width: cw as u32, height: ch as u32, rgba: out };
+            std::mem::swap(&mut c.rgba, &mut self.slide_buf);
+            c.width = cw as u32;
+            c.height = ch as u32;
         }
         // 地城裡不分日夜都是暗的（Exult 用和夜晚同一個調色盤）。
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
@@ -114,36 +118,55 @@ impl GameView {
         } else {
             night
         };
-        if night > 0.0 && !flashing && !using_pal {
-            let (kr, kg, kb) = (1.0 - 0.5 * night, 1.0 - 0.45 * night, 1.0 - 0.2 * night);
-            for px in c.rgba.as_chunks_mut::<4>().0 {
-                px[0] = (px[0] as f32 * kr) as u8;
-                px[1] = (px[1] as f32 * kg) as u8;
-                px[2] = (px[2] as f32 * kb) as u8;
-            }
+        let apply_night = night > 0.0 && !flashing && !using_pal;
+        let apply_storm = self.weather.0 == 3 && !flashing;
+        let apply_cloud = !flashing && !using_pal && !dungeon && (5 * 60..20 * 60).contains(&self.clock) && matches!(self.weather.0, 4..=6);
+        let apply_weather = self.weather.0 != 0 && (!indoors || self.weather.0 == 3);
+        let apply_gamma = (self.gamma - 1.0).abs() > 0.01;
+        if apply_gamma && (self.gamma - self.gamma_lut.0).abs() > 1e-4 {
+            let inv = 1.0 / self.gamma;
+            self.gamma_lut = (self.gamma, std::array::from_fn(|v| ((v as f32 / 255.0).powf(inv) * 255.0).round().clamp(0.0, 255.0) as u8));
         }
-        // 魔法風暴：偏紫的閃爍（室內也看得到）。
-        if self.weather.0 == 3 && !flashing {
-            for px in c.rgba.as_chunks_mut::<4>().0 {
-                px[0] = px[0].saturating_add(25);
-                px[2] = px[2].saturating_add(40);
-            }
-        }
-        // 陰天／多雲：整體變暗；霧：往灰白混合。Exult 只在清晨和白天換這兩種調色盤，室內外都一樣。
-        if !flashing && !using_pal && !dungeon && (5 * 60..20 * 60).contains(&self.clock) && matches!(self.weather.0, 4..=6) {
-            let (k, fog) = match self.weather.0 {
+        let fuse_gamma = apply_gamma && !apply_weather && self.rt.lightning == 0 && self.rt.quake == 0;
+        if apply_night || apply_storm || apply_cloud || fuse_gamma {
+            let night_k = [1.0 - 0.5 * night, 1.0 - 0.45 * night, 1.0 - 0.2 * night];
+            let (cloud_k, fog) = match self.weather.0 {
                 4 => (0.9, 0.35),
                 5 => (0.9, 0.0),
                 _ => (0.75, 0.0),
             };
+            let lut: [[u8; 256]; 3] = std::array::from_fn(|ch| {
+                std::array::from_fn(|v| {
+                    let mut x = v as u8;
+                    if apply_night {
+                        x = (x as f32 * night_k[ch]) as u8;
+                    }
+                    if apply_storm {
+                        // 魔法風暴：偏紫的閃爍（室內也看得到）。
+                        x = match ch {
+                            0 => x.saturating_add(25),
+                            2 => x.saturating_add(40),
+                            _ => x,
+                        };
+                    }
+                    if apply_cloud {
+                        // 陰天／多雲：整體變暗；霧：往灰白混合。Exult 只在清晨和白天換這兩種調色盤，室內外都一樣。
+                        x = ((x as f32 * cloud_k) * (1.0 - fog) + 190.0 * fog) as u8;
+                    }
+                    if fuse_gamma {
+                        x = self.gamma_lut.1[x as usize];
+                    }
+                    x
+                })
+            });
             for px in c.rgba.as_chunks_mut::<4>().0 {
-                for ch in &mut px[..3] {
-                    *ch = ((*ch as f32 * k) * (1.0 - fog) + 190.0 * fog) as u8;
-                }
+                px[0] = lut[0][px[0] as usize];
+                px[1] = lut[1][px[1] as usize];
+                px[2] = lut[2][px[2] as usize];
             }
         }
         // 天氣：雨（斜線）或雪（白點）；室內只看得到魔法閃光。
-        if self.weather.0 != 0 && (!indoors || self.weather.0 == 3) {
+        if apply_weather {
             let seed = (self.clock as u64).wrapping_mul(2654435761);
             let (w, h) = (c.width as u64, c.height as u64);
             for k in 0..(w * h / 90) {
@@ -161,20 +184,19 @@ impl GameView {
             }
         }
         effects::flash_and_shake(&mut c, self.rt.lightning, self.rt.quake, &mut self.rng);
-        if (self.gamma - 1.0).abs() > 0.01 {
-            let inv = 1.0 / self.gamma;
-            let table: Vec<u8> = (0..256).map(|v| ((v as f32 / 255.0).powf(inv) * 255.0).round().clamp(0.0, 255.0) as u8).collect();
+        if apply_gamma && !fuse_gamma {
+            let table = &self.gamma_lut.1;
             for px in c.rgba.as_chunks_mut::<4>().0 {
-                for ch in &mut px[..3] {
-                    *ch = table[*ch as usize];
-                }
+                px[0] = table[px[0] as usize];
+                px[1] = table[px[1] as usize];
+                px[2] = table[px[2] as usize];
             }
         }
         if std::mem::take(&mut self.screenshot) {
             self.status = save_screenshot(&c, "exult").into();
         }
         // CPU 放大倍率限制在 4 倍以內（1280×800）：再大交給 GPU img().w().h() 縮放，避免全螢幕卡頓或爆圖集。
-        self.stale = std::mem::replace(&mut self.image, make_image(&c.rgba, c.width, c.height, self.scale.min(4)));
+        self.stale = std::mem::replace(&mut self.image, rexult_ui::make_image_opaque(&c.rgba, c.width, c.height, self.scale.min(4)));
         self.dirty = false;
     }
 }

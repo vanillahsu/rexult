@@ -5,6 +5,7 @@
 use crate::map::{delta, wrap, ObjKind, ShapeInfos, WorldMap, TILES_PER_SIDE};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// NPC 身高（lift 單位）：與物件的 z 範圍重疊才算擋住。
 const NPC_HEIGHT: i32 = 3;
@@ -14,9 +15,9 @@ pub struct Collision {
     /// 有阻擋物的 tile → 其 z 範圍 `[z0, z1)` 列表。
     solid: HashMap<(u16, u16), Vec<(i32, i32)>>,
     /// 地形 tile 是否阻擋（solid 或 water），每格一個 bit：索引 `y * TILES_PER_SIDE + x`。
-    terrain: Vec<u64>,
+    terrain: Arc<[u64]>,
     /// 水面 tile（同樣的索引）：走不過去，但不擋視線。
-    water: Vec<u64>,
+    water: Arc<[u64]>,
 }
 
 /// 一筆尋路請求（可交給背景執行緒）。
@@ -39,7 +40,7 @@ impl Collision {
     /// 什麼都不擋的空地（測試用）。
     #[cfg(test)]
     pub(crate) fn open() -> Self {
-        let bits = vec![0; TILES_PER_SIDE * TILES_PER_SIDE / 64];
+        let bits: Arc<[u64]> = vec![0; TILES_PER_SIDE * TILES_PER_SIDE / 64].into();
         Self { solid: HashMap::new(), terrain: bits.clone(), water: bits }
     }
 
@@ -72,7 +73,7 @@ impl Collision {
         }
     }
 
-    pub fn build(map: &WorldMap, infos: &ShapeInfos) -> Self {
+    fn build_solid(map: &WorldMap, infos: &ShapeInfos) -> HashMap<(u16, u16), Vec<(i32, i32)>> {
         let mut solid: HashMap<(u16, u16), Vec<(i32, i32)>> = HashMap::new();
         for list in &map.objects {
             for o in list {
@@ -94,6 +95,16 @@ impl Collision {
                 }
             }
         }
+        solid
+    }
+
+    /// 沿用既有的地形與水面位元圖（地形在執行期不變），只重建物件阻擋表。
+    pub fn rebuild_solid(&self, map: &WorldMap, infos: &ShapeInfos) -> Self {
+        Self { solid: Self::build_solid(map, infos), terrain: self.terrain.clone(), water: self.water.clone() }
+    }
+
+    pub fn build(map: &WorldMap, infos: &ShapeInfos) -> Self {
+        let solid = Self::build_solid(map, infos);
         let side = TILES_PER_SIDE;
         let mut terrain = vec![0u64; (side * side).div_ceil(64)];
         let mut water = terrain.clone();
@@ -111,7 +122,7 @@ impl Collision {
                 }
             }
         }
-        Self { solid, terrain, water }
+        Self { solid, terrain: terrain.into(), water: water.into() }
     }
 
     /// 兩點之間的直線（不含兩端）看不看得過去；遠程攻擊用。牆和物件擋、水面不擋，
@@ -144,7 +155,8 @@ impl Collision {
     /// 空無一物的平地（測試用）。
     pub fn empty() -> Self {
         let words = (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64);
-        Self { solid: HashMap::new(), terrain: vec![0; words], water: vec![0; words] }
+        let bits: Arc<[u64]> = vec![0; words].into();
+        Self { solid: HashMap::new(), terrain: bits.clone(), water: bits }
     }
 
     /// 放一個 `[z0, z1)` 的擋路物（測試用）。
@@ -157,8 +169,12 @@ impl Collision {
     #[cfg(test)]
     pub(crate) fn add_water(&mut self, x: usize, y: usize) {
         let k = y * TILES_PER_SIDE + x;
-        self.water[k / 64] |= 1 << (k % 64);
-        self.terrain[k / 64] |= 1 << (k % 64);
+        let mut water = self.water.to_vec();
+        let mut terrain = self.terrain.to_vec();
+        water[k / 64] |= 1 << (k % 64);
+        terrain[k / 64] |= 1 << (k % 64);
+        self.water = water.into();
+        self.terrain = terrain.into();
     }
 
     /// `(x, y)` 是不是水面地形。
@@ -390,8 +406,7 @@ mod line_tests {
 
     #[test]
     fn wall_blocks_the_line() {
-        let bits = vec![0u64; (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64)];
-        let mut col = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        let mut col = Collision::empty();
         let open = |_: i32, _: i32| false;
         assert!(col.clear_line((10, 10), (16, 13), 0, &open));
         col.solid.insert((13, 12), vec![(0, 5)]);
@@ -404,9 +419,7 @@ mod line_tests {
         col.solid.insert((16, 13), vec![(0, 5)]);
         assert!(col.clear_line((10, 10), (16, 13), 0, &open));
         // 水面走不過去但看得過去；關著的門擋視線。
-        let k = 12 * TILES_PER_SIDE + 13;
-        col.terrain[k / 64] |= 1 << (k % 64);
-        col.water[k / 64] |= 1 << (k % 64);
+        col.add_water(13, 12);
         assert!(col.blocked(13, 12, 0) && col.clear_line((10, 10), (16, 13), 0, &open));
         // 高度 2 的桌子看得過去。
         col.solid.insert((13, 12), vec![(0, 2)]);
@@ -417,8 +430,7 @@ mod line_tests {
 
     #[test]
     fn paths_go_around_avoided_tiles() {
-        let bits = vec![0u64; (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64)];
-        let col = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        let col = Collision::empty();
         // 直線上擋一排，終點即使在清單裡也到得了。
         let avoid: HashSet<(u16, u16)> = (18..=22).map(|y| (12, y)).chain([(15, 20)]).collect();
         let path = col.find_path_avoiding((10, 20), (15, 20), 0, 0, 4_000, &avoid).unwrap();
@@ -431,8 +443,7 @@ mod line_tests {
 
     #[test]
     fn paths_climb_steps_and_report_floors() {
-        let bits = vec![0u64; (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64)];
-        let mut col = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        let mut col = Collision::empty();
         // 東邊是一片高 1 的台座（x >= 20）。
         for x in 20..30u16 {
             for y in 0..40u16 {
@@ -512,8 +523,7 @@ mod wrap_tests {
     #[test]
     fn walls_block_reaching_but_low_counters_do_not() {
         let open = |_: i32, _: i32| false;
-        let bits = vec![0u64; TILES_PER_SIDE * TILES_PER_SIDE / 64];
-        let mut c = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        let mut c = Collision::empty();
         let from = (10, 10, 0);
         assert!(c.can_reach(from, (1, 1, 1), (15, 10, 0), 5, &open));
         assert!(!c.can_reach(from, (1, 1, 1), (16, 10, 0), 5, &open), "超過距離");
@@ -529,8 +539,7 @@ mod wrap_tests {
 
     #[test]
     fn dropped_things_fall_onto_their_support() {
-        let bits = vec![0u64; TILES_PER_SIDE * TILES_PER_SIDE / 64];
-        let mut c = Collision { solid: HashMap::new(), terrain: bits.clone(), water: bits };
+        let mut c = Collision::empty();
         c.add_solid(10, 10, 0, 2);
         assert_eq!(c.drop_lift((1, 1, 1), (10, 10), 2), Some(2), "桌面");
         assert_eq!(c.drop_lift((1, 1, 1), (10, 10), 4), Some(2), "掉下來");

@@ -2217,8 +2217,10 @@ impl WorldMap {
     }
 
     pub fn sync_npc_objects(&mut self) -> usize {
-        for list in &mut self.objects {
-            list.retain(|o| o.kind != ObjKind::Npc);
+        for ci in self.npc_chunks.drain(..) {
+            if let Some(list) = self.objects.get_mut(ci) {
+                list.retain(|o| o.kind != ObjKind::Npc);
+            }
         }
         let mut placed = 0;
         let mut held = std::collections::HashMap::new();
@@ -2230,15 +2232,19 @@ impl WorldMap {
             let (tx, ty, tz) = n.display_pos();
             let (cx, cy) = (tx as usize / 16, ty as usize / 16);
             if cx < CHUNKS_PER_SIDE && cy < CHUNKS_PER_SIDE {
+                let ci = cy * CHUNKS_PER_SIDE + cx;
                 // 隱形的隊員照畫，但畫成半透明（`quality` 1）。
                 let quality = u8::from(n.flags & 1 != 0);
-                self.objects[cy * CHUNKS_PER_SIDE + cx].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality, temporary: false });
+                self.objects[ci].push(FixedObject { kind: ObjKind::Npc, tx, ty, tz, shape: n.shape, frame: n.frame, quality, temporary: false });
+                self.npc_chunks.push(ci);
                 if let Some(w) = n.in_hand {
                     held.insert((tx, ty, tz), w);
                 }
                 placed += 1;
             }
         }
+        self.npc_chunks.sort_unstable();
+        self.npc_chunks.dedup();
         self.held_draw = held;
         placed
     }

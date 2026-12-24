@@ -30,6 +30,19 @@ pub struct MapRenderer {
     edges: [u8; 6],
     /// 這一格改用的整套調色盤（受傷閃紅）。
     pub instead: std::cell::RefCell<Option<Palette>>,
+    /// 逐幀重用的暫存緩衝區，避免每次渲染重複配置空間分桶與排序陣列。
+    scratch: std::cell::RefCell<RenderScratch>,
+}
+
+#[derive(Default)]
+struct RenderScratch {
+    under: Vec<u16>,
+    objs: Vec<Placed>,
+    buckets: Vec<Vec<usize>>,
+    deps: Vec<Vec<usize>>,
+    seen: Vec<usize>,
+    state: Vec<u8>,
+    stack: Vec<(usize, usize)>,
 }
 
 /// 輪轉的調色盤區段（Exult `rotatecolours`）：水、岩漿、火光、魔法。
@@ -221,6 +234,7 @@ impl MapRenderer {
             slide: Default::default(),
             outlined: Default::default(),
             instead: Default::default(),
+            scratch: Default::default(),
         }
     }
 
@@ -416,8 +430,14 @@ impl MapRenderer {
 
     /// 同 [`Self::render`]，最後再蓋上畫面特效。
     pub fn render_with(&self, map: &WorldMap, view: View, effects: &[crate::effects::Sprite]) -> Canvas {
+        let mut fallback = RenderScratch::default();
+        let mut guard = self.scratch.try_borrow_mut().ok();
+        let scratch = guard.as_deref_mut().unwrap_or(&mut fallback);
         let (w, h) = ((view.w * 8).max(1) as u32, (view.h * 8).max(1) as u32);
-        let mut under = vec![TRANSPARENT; (w * h) as usize];
+        let px_len = (w * h) as usize;
+        scratch.under.clear();
+        scratch.under.resize(px_len, TRANSPARENT);
+        let under = &mut scratch.under;
         let (ox, oy) = (view.tx * 8, view.ty * 8);
 
         // 1. 地形。
@@ -430,7 +450,7 @@ impl MapRenderer {
                 let (x, y) = (usize::from(wrap(tx)), usize::from(wrap(ty)));
                 if let Some(f) = self.terrain_flat(map, x, y) {
                     let shape = map.tile(x, y).map_or(0, |t| t.shape);
-                    self.blit(&mut under, (w, h), shape, f, tx * 8 - ox, ty * 8 - oy);
+                    self.blit(under, (w, h), shape, f, tx * 8 - ox, ty * 8 - oy);
                 }
             }
         }
@@ -439,7 +459,8 @@ impl MapRenderer {
         let chunks = |from: i32, size: i32| (from.div_euclid(16) - 3)..=((from + size).div_euclid(16) + 3);
         let (cx0, cx1) = chunks(view.tx, view.w).into_inner();
         let (cy0, cy1) = chunks(view.ty, view.h).into_inner();
-        let mut objs: Vec<Placed> = Vec::new();
+        let objs = &mut scratch.objs;
+        objs.clear();
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
                 // 超出地圖的 chunk 是對面那一塊，畫的時候整塊平移過來。
@@ -458,29 +479,57 @@ impl MapRenderer {
         }
         objs.sort_by_key(|p| (p.ynear, p.xright, p.obj.tz));
 
-        // 3. 相依關係：以 64px 格子做空間分桶，只比較螢幕上重疊的物件。
+        // 3. 相依關係：以 64px 格子做平面陣列分桶（無雜湊、重用 Vec），只比較螢幕上重疊的物件。
         const CELL: i32 = 64;
-        let mut buckets: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-        for (i, p) in objs.iter().enumerate() {
-            for cy in p.y0.div_euclid(CELL)..=(p.y1 - 1).div_euclid(CELL) {
-                for cx in p.x0.div_euclid(CELL)..=(p.x1 - 1).div_euclid(CELL) {
-                    buckets.entry((cx, cy)).or_default().push(i);
+        let (mut gx0, mut gx1, mut gy0, mut gy1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for p in objs.iter() {
+            gx0 = gx0.min(p.x0.div_euclid(CELL));
+            gx1 = gx1.max((p.x1 - 1).div_euclid(CELL));
+            gy0 = gy0.min(p.y0.div_euclid(CELL));
+            gy1 = gy1.max((p.y1 - 1).div_euclid(CELL));
+        }
+        let buckets = &mut scratch.buckets;
+        let deps = &mut scratch.deps;
+        if deps.len() < objs.len() {
+            deps.resize_with(objs.len(), Vec::new);
+        }
+        for d in deps.iter_mut().take(objs.len()) {
+            d.clear();
+        }
+        let seen = &mut scratch.seen;
+        seen.clear();
+        seen.resize(objs.len(), usize::MAX);
+        if !objs.is_empty() {
+            let gw = (gx1 - gx0 + 1) as usize;
+            let gh = (gy1 - gy0 + 1) as usize;
+            let ncells = gw * gh;
+            if buckets.len() < ncells {
+                buckets.resize_with(ncells, Vec::new);
+            }
+            for b in buckets.iter_mut().take(ncells) {
+                b.clear();
+            }
+            for (i, p) in objs.iter().enumerate() {
+                for cy in p.y0.div_euclid(CELL)..=(p.y1 - 1).div_euclid(CELL) {
+                    let row_off = (cy - gy0) as usize * gw;
+                    for cx in p.x0.div_euclid(CELL)..=(p.x1 - 1).div_euclid(CELL) {
+                        buckets[row_off + (cx - gx0) as usize].push(i);
+                    }
                 }
             }
-        }
-        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); objs.len()];
-        let mut seen = vec![usize::MAX; objs.len()];
-        for i in 0..objs.len() {
-            let p = &objs[i];
-            for cy in p.y0.div_euclid(CELL)..=(p.y1 - 1).div_euclid(CELL) {
-                for cx in p.x0.div_euclid(CELL)..=(p.x1 - 1).div_euclid(CELL) {
-                    for &j in &buckets[&(cx, cy)] {
-                        if j <= i || seen[j] == i {
-                            continue;
-                        }
-                        seen[j] = i;
-                        if let Some((after, before)) = order((i, &objs[i]), (j, &objs[j])) {
-                            deps[after].push(before);
+            for i in 0..objs.len() {
+                let p = &objs[i];
+                for cy in p.y0.div_euclid(CELL)..=(p.y1 - 1).div_euclid(CELL) {
+                    let row_off = (cy - gy0) as usize * gw;
+                    for cx in p.x0.div_euclid(CELL)..=(p.x1 - 1).div_euclid(CELL) {
+                        for &j in &buckets[row_off + (cx - gx0) as usize] {
+                            if j <= i || seen[j] == i {
+                                continue;
+                            }
+                            seen[j] = i;
+                            if let Some((after, before)) = order((i, &objs[i]), (j, &objs[j])) {
+                                deps[after].push(before);
+                            }
                         }
                     }
                 }
@@ -489,8 +538,11 @@ impl MapRenderer {
 
         // 4. 先畫相依物件再畫自己（迭代 DFS；state 0=未訪、1=展開中、2=已畫）。
         let mut moving = false;
-        let mut state = vec![0u8; objs.len()];
-        let mut stack: Vec<(usize, usize)> = Vec::new();
+        let state = &mut scratch.state;
+        state.clear();
+        state.resize(objs.len(), 0);
+        let stack = &mut scratch.stack;
+        stack.clear();
         for start in 0..objs.len() {
             if state[start] != 0 {
                 continue;
@@ -534,16 +586,16 @@ impl MapRenderer {
                                 .enumerate()
                                 .map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) || edge.is_some_and(|c| p == u16::from(c)) { p } else { TRANSPARENT })
                                 .collect();
-                            self.blit(&mut under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at.0, at.1);
+                            self.blit(under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at.0, at.1);
                         } else {
-                            self.blit(&mut under, (w, h), o.shape, f, at.0, at.1);
+                            self.blit(under, (w, h), o.shape, f, at.0, at.1);
                         }
                         // 手上拿的武器、工具（Exult `Actor::paint_weapon`），畫在人物上面。
                         if let Some(&held) = (o.kind == ObjKind::Npc).then(|| map.held_draw.get(&(o.tx, o.ty, o.tz))).flatten() {
                             if let Some(((dx, dy), wf)) = self.infos.2.held_at(o.shape, o.frame, held) {
                                 if let Some(wfr) = self.frame(held, wf) {
                                     let origin = (at.0 + f.xleft, at.1 + f.yabove);
-                                    self.blit(&mut under, (w, h), held, wfr, origin.0 + dx - wfr.xleft, origin.1 + dy - wfr.yabove);
+                                    self.blit(under, (w, h), held, wfr, origin.0 + dx - wfr.xleft, origin.1 + dy - wfr.yabove);
                                 }
                             }
                         }
@@ -561,19 +613,23 @@ impl MapRenderer {
             // 特效的半透明像素一律混色（Exult 同樣如此）。
             let at = (px - f.xleft - ox, py - f.yabove - oy);
             if s.shape {
-                self.blit(&mut under, (w, h), s.num, f, at.0, at.1);
+                self.blit(under, (w, h), s.num, f, at.0, at.1);
             } else {
-                self.paint(&mut under, (w, h), f, at, |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
+                self.paint(under, (w, h), f, at, |p| self.xforms.get(0xfeu16.wrapping_sub(p) as usize).filter(|_| p <= 0xfe));
             }
         }
         let mut canvas = Canvas { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
         let instead = self.instead.borrow();
         let palette = instead.as_ref().unwrap_or(&self.palette);
-        for (px, &p) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(&under) {
+        let step = self.phase / 2;
+        let pal_rgba: [[u8; 4]; 256] = std::array::from_fn(|i| {
+            let [r, g, b] = palette.rgb(cycled(i as u8, step));
+            [r, g, b, 255]
+        });
+        for (px, &p) in canvas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(under.iter()) {
             if p != TRANSPARENT {
                 moving |= (0xe0..=0xfe).contains(&p);
-                let [r, g, b] = palette.rgb(cycled(p as u8, self.phase / 2));
-                *px = [r, g, b, 255];
+                *px = pal_rgba[p as usize];
             }
         }
         self.live.set(moving);

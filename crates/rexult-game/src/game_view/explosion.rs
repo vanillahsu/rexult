@@ -116,7 +116,7 @@ impl GameView {
         self.rt.broken.extend(broken.iter().map(|c| (c.at.0, c.at.1, c.at.2, c.shape)));
         self.calls.extend(broken);
         if l.infos.get(KEG).solid {
-            l.col = Arc::new(Collision::build(&l.map, &l.infos));
+            l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
         }
         self.add_effect(Sprite::once(sprite, (at.0 as i32, at.1 as i32, at.2 as i32)));
         if let Some(n) = sound {

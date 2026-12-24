@@ -276,7 +276,7 @@ impl GameView {
         let r = &l.renderer;
         l.map.apply_poses(&|s, f| r.has_frame(s, f));
         l.map.sync_npc_objects();
-        l.col = Arc::new(Collision::build(&l.map, &l.infos));
+        l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
         // 還在做存檔時那件事的人（行程沒變）站回存檔時的位置，不要被日程資料的高度丟到別處
         // （日程表的座標沒有可靠的高度，蛇島小屋裡的兩位同伴會被放到屋頂）。腳下站不住的格子不採用。
         for p in sd.npc_places.iter().flatten() {

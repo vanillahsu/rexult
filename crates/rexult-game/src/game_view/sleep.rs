@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use rexult_data::walk::Collision;
-
 use super::{scripts::Call, GameView, Loaded};
 use gpui_kit::Context;
 
@@ -125,7 +123,7 @@ impl GameView {
                 let r = &l.renderer;
                 l.map.apply_poses(&|s, f| r.has_frame(s, f));
                 l.map.sync_npc_objects();
-                l.col = Arc::new(Collision::build(&l.map, &l.infos));
+                l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
                 l.map.settle_heights(&l.col);
             }
         }

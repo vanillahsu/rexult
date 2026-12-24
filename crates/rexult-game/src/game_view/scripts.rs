@@ -805,7 +805,7 @@ impl GameView {
                     if let Ok(l) = &mut self.data {
                         if l.map.remove_from_area(shape, frame, from, to) > 0 {
                             self.closed_doors = l.map.closed_door_tiles(&l.infos);
-                            l.col = std::sync::Arc::new(rexult_data::walk::Collision::build(&l.map, &l.infos));
+                            l.col = std::sync::Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
                             self.dirty = true;
                         }
                     }
@@ -1301,7 +1301,7 @@ impl GameView {
             self.closed_doors = l.map.closed_door_tiles(&l.infos);
         }
         if fx.collision {
-            l.col = std::sync::Arc::new(rexult_data::walk::Collision::build(&l.map, &l.infos));
+            l.col = std::sync::Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
         }
         if fx.changed {
             l.map.sync_npc_objects();

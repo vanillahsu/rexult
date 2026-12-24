@@ -52,7 +52,7 @@ impl GameView {
             armor: l.shared_armor.clone(),
             immunity: l.immunity.clone(),
             weights: l.shared_weights.clone(),
-            monsters: Arc::new(l.monsters.clone()),
+            monsters: l.monsters.clone(),
         });
         // 先登記怪物，下面的清單才放得進去。
         self.sync_monsters(cx);
@@ -536,7 +536,7 @@ impl GameView {
         // 世界變了：重算會擋路的東西。
         self.closed_doors = l.map.closed_door_tiles(&l.infos);
         if solid_changed {
-            l.col = Arc::new(Collision::build(&l.map, &l.infos));
+            l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
         }
         // 物件變更套用完才收 script：對象用世界裡的位置認。
         self.queue_scripts(scripts, &objs, &sess.map, sess.chained);

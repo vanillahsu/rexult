@@ -364,7 +364,7 @@ pub(crate) struct Loaded {
     frame_names: FrameNames,
     /// 物品名稱（`TEXT.FLX` 前 0x400 筆，索引即 shape 編號）。
     names: Vec<String>,
-    monsters: std::collections::HashMap<u16, rexult_data::monsters::MonsterInfo>,
+    monsters: Arc<std::collections::HashMap<u16, rexult_data::monsters::MonsterInfo>>,
     weapons: std::collections::HashMap<u16, u8>,
     armor: std::collections::HashMap<u16, u8>,
     shots: std::collections::HashMap<u16, rexult_data::monsters::WeaponShot>,
@@ -712,6 +712,10 @@ pub struct GameView {
     pickpocket: bool,
     /// 亮度（Exult 的 gamma，1.0 為原樣；Alt 加減調整）。
     gamma: f32,
+    /// 快取的 gamma 查找表（只有 `gamma` 變動時才重算）。
+    gamma_lut: (f32, [u8; 256]),
+    /// 平滑捲動裁剪用的可重用緩衝區。
+    slide_buf: Vec<u8>,
     /// 倍率增減（Cmd 加減；Exult 的 scaleval）。
     zoom: i32,
     /// 用 Exult 的調色盤畫日夜與天氣（Ctrl-Alt-L 切換；預設關，用簡化色調）。
@@ -941,7 +945,7 @@ impl GameView {
                 }
             }
             let frame_names = FrameNames::for_game(game.kind);
-            let monsters = rexult_data::monsters::read_monsters(game).unwrap_or_default();
+            let monsters = Arc::new(rexult_data::monsters::read_monsters(game).unwrap_or_default());
             let base_npcs = map.npcs.len();
             let weapons = rexult_data::monsters::read_weapons(game).unwrap_or_default();
             let armor = rexult_data::monsters::read_armor(game).unwrap_or_default();
@@ -1075,6 +1079,8 @@ impl GameView {
             face_stats: prefs.face_stats,
             pickpocket: false,
             gamma: prefs.gamma,
+            gamma_lut: (1.0, std::array::from_fn(|i| i as u8)),
+            slide_buf: Vec::new(),
             zoom: prefs.zoom,
             exult_palette: prefs.exult_palette,
             fullscreen: prefs.fullscreen,
@@ -1308,7 +1314,7 @@ impl GameView {
             return;
         }
         if gone.iter().any(|o| l.infos.get(o.shape).solid) {
-            l.col = Arc::new(Collision::build(&l.map, &l.infos));
+            l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
             self.closed_doors = l.map.closed_door_tiles(&l.infos);
         }
         self.open.retain(|o| !matches!(o.r.root, Root::World(k) if gone.iter().any(|g| (g.tx, g.ty, g.tz, g.shape) == k)));
@@ -1527,7 +1533,7 @@ impl GameView {
         l.map.advance_npcs(1, &l.col, &has);
         l.map.assign_furniture(&l.infos, &has);
         if std::mem::take(&mut l.map.reshaped) {
-            l.col = Arc::new(Collision::build(&l.map, &l.infos));
+            l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
         }
         self.dirty = true;
         cx.notify();

@@ -303,6 +303,8 @@ pub struct WorldMap {
     pub waiters: std::collections::HashMap<usize, crate::waiter::Waiter>,
     /// 手上拿著東西的人：NPC 物件的 `(tx, ty, tz)` → 拿的 shape（畫面用；每次 `sync_npc_objects` 重建）。
     pub held_draw: std::collections::HashMap<(u16, u16, u8), u16>,
+    /// 上一次 `sync_npc_objects` 寫入 NPC 物件的 chunk 索引（避免每次掃描全部 36,864 個 chunk）。
+    pub npc_chunks: Vec<usize>,
     /// 旅店用餐的人 → 離下次吃東西還有幾個 tick。
     pub meals: std::collections::HashMap<usize, u8>,
     /// 辦公的人的工作進度。
@@ -455,6 +457,7 @@ impl WorldMap {
             bell_calls: Default::default(),
             waiters: Default::default(),
             held_draw: Default::default(),
+            npc_chunks: Vec::new(),
             meals: Default::default(),
             desks: Default::default(),
             eats: Default::default(),
