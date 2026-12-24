@@ -1571,6 +1571,7 @@ fn friendly_summons_fight_foes() {
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
+        in_dungeon: false,
     };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     // 只留聖者，免得城裡的 NPC 擋路。
@@ -1655,6 +1656,7 @@ fn party_fights_in_combat_mode() {
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
+        in_dungeon: false,
     };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     let mut mate = m.npcs[1].clone();
@@ -1738,16 +1740,16 @@ fn avatar_picks_a_target() {
     townsman.alignment = 0;
     m.npcs.truncate(1);
     m.npcs.push(townsman);
-    assert_eq!(avatar_target(&m.npcs, None, &mut |_| 0), None);
+    assert_eq!(avatar_target(&m.npcs, None, false, &mut |_| 0), None);
     let far = m.spawn_monster("遠".into(), 501, 0, (a.0 + 6, a.1, z), 2, &monsters[&501]);
     let near = m.spawn_monster("近".into(), 501, 0, (a.0 + 3, a.1, z), 2, &monsters[&501]);
-    assert_eq!(avatar_target(&m.npcs, None, &mut |_| 0), Some(near));
+    assert_eq!(avatar_target(&m.npcs, None, false, &mut |_| 0), Some(near));
     // 指定的對象（即使是居民）優先。
-    assert_eq!(avatar_target(&m.npcs, Some(1), &mut |_| 0), Some(1));
+    assert_eq!(avatar_target(&m.npcs, Some(1), false, &mut |_| 0), Some(1));
     m.npcs[near].flags |= 1; // 隱形
-    assert_eq!(avatar_target(&m.npcs, Some(near), &mut |_| 0), Some(far));
+    assert_eq!(avatar_target(&m.npcs, Some(near), false, &mut |_| 0), Some(far));
     m.npcs[far].unused = true;
-    assert_eq!(avatar_target(&m.npcs, Some(far), &mut |_| 0), None);
+    assert_eq!(avatar_target(&m.npcs, Some(far), false, &mut |_| 0), None);
 }
 
 /// 一擊重傷的隊友直接死亡（低於 −力量/3）。
@@ -1779,6 +1781,7 @@ fn heavy_blow_kills_a_companion() {
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
+        in_dungeon: false,
     };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     let mut mate = m.npcs[1].clone();
@@ -1960,6 +1963,7 @@ fn foes_prefer_conscious_targets() {
         powers: &Default::default(),
         explosive: &Default::default(),
         party_fights: false,
+        in_dungeon: false,
     };
     let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
     m.npcs.truncate(1);
@@ -2822,6 +2826,7 @@ fn weapons_and_monsters_have_attack_sounds() {
             powers: &Default::default(),
             explosive: &Default::default(),
             party_fights: false,
+            in_dungeon: false,
         };
         let (a, z) = (m.npcs[0].cur, m.npcs[0].tz);
         m.npcs.truncate(1);

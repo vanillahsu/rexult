@@ -37,6 +37,8 @@ pub struct Field<'a> {
     pub explosive: &'a HashMap<u16, Explosive>,
     /// 戰鬥模式：隊友會出手。
     pub party_fights: bool,
+    /// 聖者在地城裡（Exult `is_in_dungeon`）：哥布林村的規則不適用。
+    pub in_dungeon: bool,
     /// 怪物資料（依外形）：免疫、弱點、攻擊距離、經驗值。
     pub monsters: &'a HashMap<u16, MonsterInfo>,
     /// 非一般的傷害種類（[`crate::monsters::read_damage_types`]）。
@@ -403,16 +405,9 @@ pub fn in_goblin_village(pos: (u16, u16)) -> bool {
     (576..832).contains(&pos.0) && (1200..1536).contains(&pos.1)
 }
 
-/// 聖者在地城裡（Exult `is_in_dungeon`）：哥布林村的規則不適用。由遊戲在每輪戰鬥前更新。
-static IN_DUNGEON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_dungeon(dungeon: bool) {
-    IN_DUNGEON.store(dungeon, std::sync::atomic::Ordering::Relaxed);
-}
-
 /// Exult `get_effective_alignment`：哥布林在自己的村子裡一律當邪惡（隊友與地城裡不算）。睡著或等著的不會出手。
-pub fn effective_alignment(n: &Npc) -> u8 {
-    if !n.follow && !IN_DUNGEON.load(std::sync::atomic::Ordering::Relaxed) && GOBLINS.contains(&n.shape) && in_goblin_village(n.cur) && !matches!(n.action, Some(14 | 15)) {
+pub fn effective_alignment(n: &Npc, in_dungeon: bool) -> u8 {
+    if !n.follow && !in_dungeon && GOBLINS.contains(&n.shape) && in_goblin_village(n.cur) && !matches!(n.action, Some(14 | 15)) {
         2
     } else {
         n.alignment
@@ -420,15 +415,15 @@ pub fn effective_alignment(n: &Npc) -> u8 {
 }
 
 /// 敵方：邪惡或混亂陣營，或劇情叫它來打聖者的路人。被魅惑的倒戈：敵人幫我方、隊友打自己人。
-fn hostile(n: &Npc) -> bool {
-    let evil = effective_alignment(n) >= 2 || n.opponent == Some(0);
+fn hostile(n: &Npc, in_dungeon: bool) -> bool {
+    let evil = effective_alignment(n, in_dungeon) >= 2 || n.opponent == Some(0);
     alive(n) && if n.follow { has(n, CHARMED) } else { evil && !has(n, CHARMED) }
 }
 
 /// 敵方會打的對象：善良陣營的怪物與沒昏倒的隊友。其他善良 NPC（居民）不算。
-fn friendly(n: &Npc) -> bool {
+fn friendly(n: &Npc, in_dungeon: bool) -> bool {
     let charmed = has(n, CHARMED);
-    alive(n) && if n.follow { !n.knocked_out() && !charmed } else { n.monster && if charmed { effective_alignment(n) >= 2 } else { n.alignment == GOOD } }
+    alive(n) && if n.follow { !n.knocked_out() && !charmed } else { n.monster && if charmed { effective_alignment(n, in_dungeon) >= 2 } else { n.alignment == GOOD } }
 }
 
 /// 戰鬥模式下聖者要打誰：原本指定的對象還在就繼續（可以是任何人），
@@ -436,7 +431,7 @@ fn friendly(n: &Npc) -> bool {
 /// 光環找圍攻者的範圍（Exult：四個 chunk）。
 const PROTECT_REACH: i32 = 64;
 
-pub fn avatar_target(npcs: &[Npc], current: Option<usize>, roll: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
+pub fn avatar_target(npcs: &[Npc], current: Option<usize>, in_dungeon: bool, roll: &mut dyn FnMut(u32) -> u32) -> Option<usize> {
     let a = npcs.first()?;
     let near = |n: &Npc| distance(n.cur, a.cur) <= RANGE && (n.tz as i32 - a.tz as i32).abs() <= 3;
     let chosen = current.filter(|&i| i != 0 && npcs.get(i).is_some_and(|n| alive(n) && !n.knocked_out() && !n.follow && n.flags & INVISIBLE == 0 && near(n)));
@@ -445,7 +440,7 @@ pub fn avatar_target(npcs: &[Npc], current: Option<usize>, roll: &mut dyn FnMut(
             return None;
         }
         let foes: Vec<(i32, usize)> =
-            npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n) && !n.knocked_out() && n.flags & INVISIBLE == 0 && near(n)).map(|(i, n)| (distance(n.cur, a.cur), i)).collect();
+            npcs.iter().enumerate().skip(1).filter(|(_, n)| hostile(n, in_dungeon) && !n.knocked_out() && n.flags & INVISIBLE == 0 && near(n)).map(|(i, n)| (distance(n.cur, a.cur), i)).collect();
         choose(npcs, a, &foes, roll)
     })
 }
@@ -509,13 +504,13 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
     let (apos, az) = (a.cur, a.tz);
     for i in 1..npcs.len() {
         let Some(n) = npcs.get(i) else { continue };
-        let foe = hostile(n);
+        let foe = hostile(n, field.in_dungeon);
         // 劇情指定的對手：不論陣營都打它，直到它倒下。
         let forced = n.opponent.filter(|&t| t != i && alive(n) && npcs.get(t).is_some_and(|v| alive(v) && !v.knocked_out()));
         if n.immobile() {
             continue;
         }
-        if forced.is_none() && !foe && (!friendly(n) || (n.follow && !field.party_fights)) {
+        if forced.is_none() && !foe && (!friendly(n, field.in_dungeon) || (n.follow && !field.party_fights)) {
             continue;
         }
         let (pos, z) = (n.cur, n.tz);
@@ -532,7 +527,9 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             .iter()
             .enumerate()
             .skip(1)
-            .filter(|&(j, t)| j != i && (t.tz as i32 - z as i32).abs() <= 3 && visible(t) && if foe { friendly(t) } else { hostile(t) && distance(t.cur, apos) <= RANGE })
+            .filter(|&(j, t)| {
+                j != i && (t.tz as i32 - z as i32).abs() <= 3 && visible(t) && if foe { friendly(t, field.in_dungeon) } else { hostile(t, field.in_dungeon) && distance(t.cur, apos) <= RANGE }
+            })
             .map(|(j, t)| (distance(pos, t.cur), j))
             .collect();
         // 有醒著的就不打昏倒的（Exult `find_opponents`）。
@@ -932,20 +929,18 @@ mod tests {
         let mut map = crate::map::WorldMap::default();
         let num = map.spawn_monster(String::new(), 354, 0, (600, 1300, 0), 0, &Default::default());
         let Some(n) = map.npcs.get_mut(num) else { return };
-        assert!(hostile(n), "村子裡的哥布林是敵人");
+        assert!(hostile(n, false), "村子裡的哥布林是敵人");
         n.action = Some(14);
-        assert!(!hostile(n), "睡著的不出手");
+        assert!(!hostile(n, false), "睡著的不出手");
         n.action = None;
         n.cur = (900, 1300);
-        assert!(!hostile(n), "村外維持原陣營");
+        assert!(!hostile(n, false), "村外維持原陣營");
         n.cur = (600, 1300);
         n.shape = 500;
-        assert!(!hostile(n), "不是哥布林");
+        assert!(!hostile(n, false), "不是哥布林");
         n.shape = 354;
-        assert!(hostile(n));
-        set_dungeon(true);
-        assert!(!hostile(n), "聖者在地城裡就不算");
-        set_dungeon(false);
+        assert!(hostile(n, false));
+        assert!(!hostile(n, true), "聖者在地城裡就不算");
     }
 
     #[test]
@@ -958,7 +953,7 @@ mod tests {
         assert_eq!((effective(n, 0), effective(n, 4), effective(n, 3)), (20, 20, 10));
         n.flags |= 1 << CURSED | 1 << CHARMED;
         assert_eq!((effective(n, 0), effective(n, 4)), (17, 15));
-        assert!(!hostile(n) && friendly(n), "被魅惑的敵人倒戈");
+        assert!(!hostile(n, false) && friendly(n, false), "被魅惑的敵人倒戈");
     }
 
     #[test]
@@ -1048,6 +1043,7 @@ mod affliction_tests {
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
+            in_dungeon: false,
         };
         // 出手要擲得小（< 25%），能力骰要擲最大。
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
@@ -1085,6 +1081,7 @@ mod affliction_tests {
             powers: &Default::default(),
             explosive: &Default::default(),
             party_fights: false,
+            in_dungeon: false,
         };
         // 命中要擲得小，護甲擲最大。
         let out = tick(&mut map.npcs, &field, 100, &mut |n| if n == 30 { 29 } else { n.saturating_sub(1) * u32::from(n >= 100) });
@@ -1123,6 +1120,7 @@ mod affliction_tests {
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
+            in_dungeon: false,
         };
         let out = tick(&mut map.npcs, &field, 0, &mut |n| if n == 30 { 29 } else { 0 });
         assert_eq!(out.afflictions, vec![(0, PARALYZED)]);
@@ -1162,6 +1160,7 @@ mod affliction_tests {
             powers: &powers,
             explosive: &Default::default(),
             party_fights: false,
+            in_dungeon: false,
         };
         let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
         assert_eq!((out.hurt, out.swings.len(), out.casters.len()), (0, 0, 0));
@@ -1202,6 +1201,7 @@ mod affliction_tests {
             powers: &powers,
             explosive: &explosive,
             party_fights: false,
+            in_dungeon: false,
         };
         let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
         assert_eq!(out.hurt, 0);
@@ -1234,7 +1234,7 @@ mod mode_tests {
         let mut map = scene();
         let mut pick = |m: u8, current: Option<usize>| {
             map.npcs[0].attack_mode = m;
-            avatar_target(&map.npcs, current, &mut |_| 0)
+            avatar_target(&map.npcs, current, false, &mut |_| 0)
         };
         assert_eq!(pick(mode::NEAREST, None), Some(1));
         assert_eq!(pick(mode::WEAKEST, None), Some(2));
@@ -1270,6 +1270,7 @@ mod mode_tests {
             powers: &powers,
             explosive: &Default::default(),
             party_fights: true,
+            in_dungeon: false,
         };
         let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
         assert!(out.busy.contains(&3), "不會被拉回去跟隨");
@@ -1310,6 +1311,7 @@ mod mode_tests {
                 powers: &powers,
                 explosive: &Default::default(),
                 party_fights: true,
+                in_dungeon: false,
             };
             let out = tick(&mut map.npcs, &field, 0, &mut |n| n.saturating_sub(1));
             let swing = out.swings.iter().find(|s| s.npc == 1).map(|s| (s.weapon, s.shooting));
@@ -1360,6 +1362,7 @@ mod duel_tests {
             powers: &Default::default(),
             explosive: &Default::default(),
             party_fights: false,
+            in_dungeon: false,
         };
         let (mut swings, mut engaged) = (0, false);
         for _ in 0..60 {
