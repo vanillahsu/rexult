@@ -29,7 +29,10 @@ impl GameView {
             cx.notify();
             return;
         };
-        let r = self.save_path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&self.save_path, sd.to_bytes()));
+        let r = self.save_path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| {
+            rotate_backup(&self.save_path);
+            std::fs::write(&self.save_path, sd.to_bytes())
+        });
         self.status = match r {
             Ok(()) => format!("已存檔 → {}", self.save_path.display()).into(),
             Err(e) => format!("存檔失敗：{e}").into(),
@@ -418,5 +421,33 @@ impl GameView {
         self.sync_party(cx);
         self.dirty = true;
         cx.notify();
+    }
+}
+
+/// 覆寫存檔前先保留上一份備份（`<path>.bak`），失敗也不擋住本次存檔。
+fn rotate_backup(path: &std::path::Path) {
+    if !path.exists() {
+        return;
+    }
+    let mut bak = path.as_os_str().to_os_string();
+    bak.push(".bak");
+    let _ = std::fs::copy(path, std::path::PathBuf::from(bak));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rotate_backup;
+
+    #[test]
+    fn rotate_backup_preserves_previous_save() {
+        let dir = std::env::temp_dir().join(format!("rexult-save-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let save = dir.join("si.sav");
+        let bak = dir.join("si.sav.bak");
+        let _ = std::fs::write(&save, b"old");
+        rotate_backup(&save);
+        assert_eq!(std::fs::read(&bak).ok().as_deref(), Some(b"old".as_slice()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

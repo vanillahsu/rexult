@@ -194,6 +194,26 @@ fn format_save_report(raw: &[u8]) -> R<String> {
             let warn = if is_dead { " [WARN: DEAD NPC]" } else { "" };
             let _ = writeln!(out, "  npc {}: pos={:?} held={} align={}{warn}", p.num, p.pos, p.held, p.alignment);
         }
+        if let Some(schedules) = &sd.npc_schedules {
+            let mut mismatches = Vec::new();
+            for p in places {
+                let is_dead = sd.npc_flags.get(p.num as usize).is_some_and(|f| f & (1 << 4) != 0);
+                if is_dead || p.held {
+                    continue;
+                }
+                if let Some((_, entries)) = schedules.iter().find(|(num, _)| *num == p.num) {
+                    if !entries.is_empty() && !entries.iter().any(|e| e.kind == p.kind) {
+                        mismatches.push((p.num, p.kind, p.pos, entries.iter().map(|e| e.kind).collect::<Vec<_>>()));
+                    }
+                }
+            }
+            if !mismatches.is_empty() {
+                let _ = writeln!(out, "schedule_mismatches ({}):", mismatches.len());
+                for (num, kind, pos, sched_kinds) in mismatches {
+                    let _ = writeln!(out, "  npc {num}: place.kind={kind} pos={pos:?} sched_kinds={sched_kinds:?} [WARN: SCHEDULE MISMATCH]");
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -752,5 +772,17 @@ mod tests {
         assert!(report.contains("format=RXSV2"));
         assert!(report.contains("avatar=(807, 2260, 0)"));
         assert!(report.contains("[WARN: DEAD NPC]"));
+    }
+
+    #[test]
+    fn format_save_report_flags_unheld_schedule_mismatch() {
+        use rexult_data::save::{SaveData, SavedPlace};
+        use rexult_data::state::ScheduleEntry;
+        let mut sd = SaveData { clock: 912, avatar: (807, 2260, 0), facing: 32, ..SaveData::default() };
+        sd.npc_flags = vec![0; 5];
+        sd.npc_places = Some(vec![SavedPlace { num: 1, pos: (812, 2261, 0), kind: 3, alignment: 0, held: false }]);
+        sd.npc_schedules = Some(vec![(1, vec![ScheduleEntry { slot: 0, kind: 11, tx: 802, ty: 2266 }])]);
+        let report = super::format_save_report(&sd.to_bytes()).unwrap();
+        assert!(report.contains("[WARN: SCHEDULE MISMATCH]"));
     }
 }

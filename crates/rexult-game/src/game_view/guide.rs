@@ -20,7 +20,7 @@ impl GameView {
         }
         let ink = rgb(0x2b1a0a);
         let talk = self.talk.read(cx);
-        let mut list = v_flex().gap_2().w(px(500.0)).max_h(px(460.0));
+        let mut list = v_flex().id("guide-list").gap_2().w(px(500.0)).max_h(px(460.0)).overflow_y_scroll();
         if self.guide.is_empty() {
             list = list.child(div().text_sm().child("尚未載入攻略。（可將 <bg|si>.guide.json 放入譯文資料夾。）"));
         } else {
