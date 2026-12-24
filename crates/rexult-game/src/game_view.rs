@@ -46,6 +46,13 @@ fn follow_tile((x, y): (u16, u16), tz: i32) -> (i32, i32) {
     (i32::from(back(x)), i32::from(back(y)))
 }
 
+/// 戰鬥／練習音效可聽距離（環繞地圖距離，單位格）。
+const HEAR_RANGE: i32 = 24;
+
+fn in_earshot(from: (u16, u16), to: (u16, u16)) -> bool {
+    rexult_data::map::dist(from, to) <= HEAR_RANGE
+}
+
 /// 照 [`follow_tile`] 捲動後，高度 `tz` 的人比站在地面時偏左上幾個像素（每層畫高 4 像素）。
 fn screen_lift(tz: i32) -> i32 {
     4 * tz - 8 * (tz / 2)
@@ -53,7 +60,25 @@ fn screen_lift(tz: i32) -> i32 {
 
 #[cfg(test)]
 mod follow_tests {
-    use super::{follow_tile, screen_lift};
+    use super::{follow_tile, in_earshot, screen_lift, WorldRuntime};
+
+    #[test]
+    fn earshot_respects_range_and_map_seam() {
+        assert!(in_earshot((100, 100), (124, 100)));
+        assert!(!in_earshot((100, 100), (125, 100)));
+        assert!(in_earshot((2, 100), (3070, 100)));
+        assert!(!in_earshot((2, 100), (3040, 100)));
+    }
+
+    #[test]
+    fn world_runtime_default_is_clean() {
+        let rt = WorldRuntime::default();
+        assert_eq!((rt.ambient_source, rt.ambient_wait, rt.ambient_turn), (0, 0, 0));
+        assert_eq!((rt.battle, rt.time_stop, rt.wizard_eye, rt.lightning, rt.quake), (0, 0, 0, 0, 0));
+        assert!(rt.traps.is_empty() && rt.missiles.is_empty() && rt.flights.is_empty() && rt.vortices.is_empty());
+        assert!(rt.deaths.is_empty() && rt.revivals.is_empty() && rt.specials.is_empty() && rt.blasts.is_empty());
+        assert!(rt.camera.is_none() && rt.dying.is_none() && rt.telekinesis.is_none() && rt.chat_with.is_none());
+    }
 
     #[test]
     fn the_view_follows_someone_upstairs() {
@@ -2129,10 +2154,9 @@ impl GameView {
 
     /// 出手、打中、格擋等聲音只有夠近才聽得到，免得遠處的決鬥或練習一直在背景響。
     pub(super) fn audible(&self, npc: usize) -> bool {
-        const HEAR_RANGE: i32 = 24;
         let Ok(l) = &self.data else { return false };
         let (Some(a), Some(n)) = (l.map.npcs.first(), l.map.npcs.get(npc)) else { return false };
-        rexult_data::map::dist(n.cur, a.cur) <= HEAR_RANGE
+        in_earshot(n.cur, a.cur)
     }
 
     fn swing_sound(&self, npc: usize, weapon: Option<u16>) -> Option<i64> {

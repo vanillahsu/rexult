@@ -14,3 +14,32 @@ pub fn parse(data: &[u8]) -> Option<Xmidi> {
     song.events.iter_mut().for_each(|e| e.tick = e.tick.min(MAX_TICKS));
     Some(song)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_strips_loop_end_and_caps_duration() {
+        // Minimal valid XMIDI (FORM:XDIR + CAT :XMID + FORM:XMID + EVNT):
+        // NoteOn(ch 0, note 60, vel 100), LoopEnd (CC 117), long delay, NoteOff.
+        let mut evnt = Vec::new();
+        evnt.extend_from_slice(&[0x90, 60, 100, 0x00]); // note on, dur 0
+        evnt.extend_from_slice(&[0xB0, 117, 0]); // LoopEnd
+        evnt.extend_from_slice(&[0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F]); // > 600 ticks
+        evnt.extend_from_slice(&[0xB0, 123, 0]); // all notes off
+        evnt.extend_from_slice(&[0xFF, 0x2F, 0x00]); // end of track
+
+        let mut form = Vec::new();
+        form.extend_from_slice(b"FORM");
+        form.extend_from_slice(&(4 + 8 + evnt.len() as u32).to_be_bytes());
+        form.extend_from_slice(b"XMID");
+        form.extend_from_slice(b"EVNT");
+        form.extend_from_slice(&(evnt.len() as u32).to_be_bytes());
+        form.extend_from_slice(&evnt);
+
+        let song = parse(&form).unwrap();
+        assert!(!song.events.iter().any(|e| e.msg == Msg::LoopEnd));
+        assert!(song.events.iter().all(|e| e.tick <= MAX_TICKS));
+    }
+}
