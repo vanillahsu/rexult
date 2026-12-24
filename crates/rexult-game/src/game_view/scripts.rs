@@ -982,7 +982,7 @@ impl GameView {
                 }
                 Event::Explode { at } => {
                     let at = (at.0.clamp(0, 3071) as u16, at.1.clamp(0, 3071) as u16, at.2.clamp(0, 255) as u8);
-                    self.blasts.push(super::explosion::Blast::keg(at));
+                    self.rt.blasts.push(super::explosion::Blast::keg(at));
                     continue;
                 }
                 Event::Lightning => {
@@ -1268,7 +1268,7 @@ impl GameView {
         let Some(n) = l.map.npcs.get_mut(num).filter(|n| !n.unused && n.shape != 0 && !n.is_dying()) else { return };
         let kind = kind.clamp(0, 255) as u8;
         if hps > 0 && rexult_data::combat::weak_to(l.monsters.get(&n.shape), kind) {
-            self.seared.insert(num);
+            self.rt.seared.insert(num);
         }
         let hps = rexult_data::combat::resisted(l.monsters.get(&n.shape), hps, kind);
         // Exult 把生命值最低壓在 −50。

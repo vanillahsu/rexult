@@ -42,7 +42,7 @@ impl GameView {
         } else if gap(&l.infos, &o, at) > REACH {
             self.status = format!("{name}太遠了，走近一點").into();
         } else {
-            self.bash = Some(Bash { at: (o.tx, o.ty, o.tz), shape: o.shape, from: at, wait: 0 });
+            self.rt.bash = Some(Bash { at: (o.tx, o.ty, o.tz), shape: o.shape, from: at, wait: 0 });
             self.status = format!("攻擊{name}").into();
         }
         cx.notify();
@@ -69,18 +69,18 @@ impl GameView {
     /// 物件壞了：排入原版的損毀 usecode（蛇像壞掉就是蛇島結局）。
     pub(super) fn destroy_object(&mut self, at: (u16, u16, u8), shape: u16, frame: u8) {
         let call = scripts::Call { function: breakable::DESTROY_USECODE, at, shape, frame, event: breakable::WEAPON_EVENT, npc: None };
-        self.broken.push((at.0, at.1, at.2, shape));
+        self.rt.broken.push((at.0, at.1, at.2, shape));
         self.calls.push(call);
     }
 
     /// 打壞的箱子清掉後，裡面的東西倒在原地（Exult 移除容器時 `extract_contents`）。
     /// usecode `0x626` 只移除箱子本身。
     fn spill_broken(&mut self) {
-        if self.broken.is_empty() || !self.calls.is_empty() || self.session.is_some() || self.drag.is_some() {
+        if self.rt.broken.is_empty() || !self.calls.is_empty() || self.session.is_some() || self.drag.is_some() {
             return;
         }
         let Ok(l) = &mut self.data else { return };
-        for key in std::mem::take(&mut self.broken) {
+        for key in std::mem::take(&mut self.rt.broken) {
             let (x, y, z, _) = key;
             let chunk = (y as usize / 16) * 192 + x as usize / 16;
             // 還在的話（usecode 沒有移除它）就別動。
@@ -97,14 +97,14 @@ impl GameView {
 
     pub(super) fn bash_tick(&mut self, cx: &mut Context<Self>) {
         self.spill_broken();
-        let Some(mut b) = self.bash.take() else { return };
+        let Some(mut b) = self.rt.bash.take() else { return };
         let here = self.data.as_ref().ok().and_then(|l| l.map.npcs.first().map(|a| a.cur));
         if !self.combat || self.avatar_down() || here != Some(b.from) {
             return;
         }
         if b.wait > 0 || self.session.is_some() || self.drag.is_some() {
             b.wait = b.wait.saturating_sub(1);
-            self.bash = Some(b);
+            self.rt.bash = Some(b);
             return;
         }
         b.wait = SWING;
@@ -122,12 +122,12 @@ impl GameView {
         let Some(points) = wielded.map(|w| i64::from(w.0)) else { return };
         if breakable::strike(class, o, strength, points, &mut |n| next(rng, n)) {
             let call = scripts::Call { function: breakable::DESTROY_USECODE, at: b.at, shape: o.shape, frame: o.frame, event: breakable::WEAPON_EVENT, npc: None };
-            self.broken.push((b.at.0, b.at.1, b.at.2, b.shape));
+            self.rt.broken.push((b.at.0, b.at.1, b.at.2, b.shape));
             self.calls.push(call);
             self.status = "打破了！".into();
         } else {
             self.status = "砰！".into();
-            self.bash = Some(b);
+            self.rt.bash = Some(b);
         }
         self.dirty = true;
         cx.notify();

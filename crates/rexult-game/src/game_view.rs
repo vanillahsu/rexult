@@ -535,6 +535,39 @@ fn viewport(aw: f32, ah: f32, zoom: i32) -> (u32, f32, f32) {
 type PendingEgg = (u16, (u16, u16, u8), u16, u8);
 type PickKey = (u8, bool, bool, u16, u16);
 
+/// 讀檔／新遊戲時必須一併重置的世界執行期狀態，集中成單一結構避免漏清。
+#[derive(Default)]
+struct WorldRuntime {
+    /// 上一次清暫時物件時聖者的位置；`None` = 剛開局或讀檔，下一次只記不清。
+    swept_at: Option<(u16, u16)>,
+    /// 等著開口的隊友（NPC 索引）。
+    chat_with: Option<usize>,
+    /// 上一個 tick 站在力場上的 NPC。
+    scorched: std::collections::HashSet<usize>,
+    /// 等著爆炸的火藥桶。
+    blasts: Vec<explosion::Blast>,
+    /// 正在打的門或箱子。
+    bash: Option<bash::Bash>,
+    /// 打壞了、等著倒出內容物的東西。
+    broken: Vec<ContainerKey>,
+    /// 環境音輪到第幾次（依序播放的用）。
+    ambient_turn: u32,
+    /// 下一次環境音還要等幾個 tick。
+    ambient_wait: u8,
+    /// 目前聲源的音效（同種聲源之間走動不重播）。
+    ambient_source: u16,
+    /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
+    ailments: status::Ailments,
+    /// 會分裂的怪物上一輪的生命值。
+    slime_hp: std::collections::HashMap<usize, i64>,
+    /// 剛被打中弱點、這次不分裂的怪物。
+    seared: std::collections::HashSet<usize>,
+    /// 隊伍和怪物上一次在哪一格（走上沼澤才中毒）。
+    trod: std::collections::HashMap<usize, (u16, u16)>,
+    /// 剛邁出腳步的隊員（停止時站回站姿）。
+    strode: Vec<usize>,
+}
+
 pub struct GameView {
     data: Result<Loaded, String>,
     focus: FocusHandle,
@@ -703,34 +736,12 @@ pub struct GameView {
     /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
     flights: Vec<rexult_data::projectile::Shot>,
     vortices: Vec<rexult_data::vortex::Vortex>,
-    /// 等著開口的隊友（NPC 索引）。
-    chat_with: Option<usize>,
+    /// 可隨存檔整組重置的世界執行期狀態。
+    rt: WorldRuntime,
+    errands: errands::Errands,
     /// 啟動中的陷阱。
     traps: Vec<traps::Trap>,
     missiles: Vec<rexult_data::trap::Missile>,
-    /// 上一個 tick 站在力場上的 NPC。
-    scorched: std::collections::HashSet<usize>,
-    /// 等著爆炸的火藥桶。
-    blasts: Vec<explosion::Blast>,
-    /// 正在打的門或箱子。
-    bash: Option<bash::Bash>,
-    /// 打壞了、等著倒出內容物的東西。
-    broken: Vec<ContainerKey>,
-    /// 環境音輪到第幾次（依序播放的用）。
-    ambient_turn: u32,
-    /// 下一次環境音還要等幾個 tick。
-    ambient_wait: u8,
-    /// 目前聲源的音效（同種聲源之間走動不重播）。
-    ambient_source: u16,
-    /// 中毒或睡著的隊員（NPC 編號 → 剩多久）。
-    ailments: status::Ailments,
-    /// 會分裂的怪物上一輪的生命值。
-    slime_hp: std::collections::HashMap<usize, i64>,
-    /// 剛被打中弱點、這次不分裂的怪物。
-    seared: std::collections::HashSet<usize>,
-    errands: errands::Errands,
-    /// 隊伍和怪物上一次在哪一格（走上沼澤才中毒）。
-    trod: std::collections::HashMap<usize, (u16, u16)>,
     /// 照明術剩下的遊戲分鐘。
     light: u32,
     /// `ambient_light`：黑暗中也看得清楚。
@@ -775,8 +786,6 @@ pub struct GameView {
     rng: u64,
     /// 進行中的物件 usecode（快照與對應的世界位置）。
     session: Option<ObjSession>,
-    /// 上一次清暫時物件時聖者的位置；`None` = 剛開局或讀檔，下一次只記不清。
-    swept_at: Option<(u16, u16)>,
     save_path: std::path::PathBuf,
     /// 這一步啟動、等 `step` 結束後再執行的 usecode 蛋。
     pending_eggs: Vec<PendingEgg>,
@@ -792,8 +801,6 @@ pub struct GameView {
     fires: Vec<(u16, (u16, u16), u32)>,
     /// 正按著的方向鍵：放開前由 [`Self::avatar_tick`] 固定步速走。
     key_walk: Option<(i32, i32)>,
-    /// 照隊形走過步、停下來時要站好的隊友。
-    strode: Vec<usize>,
     /// 正在打鬥、暫時不跟隨的隊友。
     party_busy: Vec<usize>,
     /// usecode 執行期間死掉、復活的 NPC，等物品套回後處理。
@@ -1070,7 +1077,6 @@ impl GameView {
             conjured: Vec::new(),
             bag_rects: Vec::new(),
             win_off: Default::default(),
-            swept_at: None,
             z: Vec::new(),
             next_win: 0,
             win_drag: None,
@@ -1079,23 +1085,12 @@ impl GameView {
             worn: Vec::new(),
             flights: Vec::new(),
             vortices: Vec::new(),
-            chat_with: None,
             traps: Vec::new(),
             missiles: Vec::new(),
             ending: None,
             static_dir: game.static_dir.clone(),
-            scorched: Default::default(),
-            blasts: Vec::new(),
-            bash: None,
-            broken: Vec::new(),
-            ambient_turn: 0,
-            ambient_wait: 0,
-            ambient_source: 0,
-            ailments: Default::default(),
-            slime_hp: Default::default(),
-            seared: Default::default(),
+            rt: WorldRuntime::default(),
             errands: Default::default(),
-            trod: Default::default(),
             light: 0,
             ambient: false,
             time_stop: 0,
@@ -1127,7 +1122,6 @@ impl GameView {
             specials: Default::default(),
             fires: Vec::new(),
             key_walk: None,
-            strode: Vec::new(),
             party_busy: Vec::new(),
             deaths: Vec::new(),
             revivals: Vec::new(),
@@ -1263,7 +1257,7 @@ impl GameView {
             return;
         }
         let Some(now) = self.avatar() else { return };
-        let Some(before) = self.swept_at.replace(now) else { return };
+        let Some(before) = self.rt.swept_at.replace(now) else { return };
         let Ok(l) = &mut self.data else { return };
         let monsters = l.map.cull_monsters(l.base_npcs, before, now);
         for &i in &monsters {
@@ -1509,9 +1503,9 @@ impl GameView {
         if let Some(n) = approaching {
             self.hail(n, cx);
         }
-        if let Some(n) = self.chat_with {
+        if let Some(n) = self.rt.chat_with {
             if self.hail(n, cx) {
-                self.chat_with = None;
+                self.rt.chat_with = None;
             }
         }
         self.schedule_chatter();
@@ -1898,8 +1892,8 @@ impl GameView {
             n.action = None;
             n.walk_frame(rexult_data::map::delta(m.from.0, m.to.0).signum(), rexult_data::map::delta(m.from.1, m.to.1).signum(), &has);
             n.led = true;
-            if !self.strode.contains(&i) {
-                self.strode.push(i);
+            if !self.rt.strode.contains(&i) {
+                self.rt.strode.push(i);
             }
         }
     }
@@ -2308,7 +2302,7 @@ impl GameView {
         t.lose_health(dmg);
         if weak {
             // 怪物的編號就是索引。
-            self.seared.insert(t.num);
+            self.rt.seared.insert(t.num);
         }
         let arms = combat::Arsenal {
             monsters: &l.monsters,
@@ -2445,7 +2439,7 @@ impl GameView {
             }
         }
         self.battle_cries(&attackers, &out.fled);
-        self.seared.extend(out.seared.iter().copied());
+        self.rt.seared.extend(out.seared.iter().copied());
         for &(victim, attacker, weapon, _) in &out.struck {
             self.weapon_hit(victim, Some(attacker), weapon, cx);
         }
@@ -5851,28 +5845,16 @@ impl GameView {
         }
         self.path.clear();
         self.session = None;
-        self.swept_at = None;
         self.traps.clear();
         self.missiles.clear();
         self.flights.clear();
         self.vortices.clear();
-        self.chat_with = None;
-        self.scorched.clear();
-        self.blasts.clear();
-        self.bash = None;
-        self.broken.clear();
-        self.ailments.clear();
-        self.slime_hp.clear();
-        self.seared.clear();
+        self.rt = WorldRuntime::default();
         self.forget_gore();
         self.hurt = Default::default();
         self.sounds.clear();
         self.music.hush_ambient();
-        self.ambient_source = 0;
-        self.ambient_wait = 0;
         self.errands = Default::default();
-        self.trod.clear();
-        self.strode.clear();
         self.ending = None;
         self.close_all();
         self.win_off.clear();
@@ -6221,7 +6203,7 @@ impl GameView {
                             a.stand(&|s, f| r.has_frame(s, f));
                         }
                     }
-                    for i in self.strode.drain(..) {
+                    for i in self.rt.strode.drain(..) {
                         let Some(n) = l.map.npcs.get_mut(i) else { continue };
                         n.led = false;
                         // 這期間開打、被劇情接手或改走路徑的，姿勢不動。
@@ -6247,7 +6229,7 @@ impl GameView {
                 // 雙擊先喊一聲並排成「交談」行程，接著他開口（事件 9）才進入對話。
                 self.run_function(shape, (cur.0, cur.1, tz), (shape, 0), if approached { 9 } else { 1 }, Caller::Npc(num), cx);
                 if !approached {
-                    self.chat_with = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == num));
+                    self.rt.chat_with = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == num));
                 }
                 return;
             }
@@ -6288,7 +6270,7 @@ impl GameView {
             // 只喊一聲或排了行程：不開對話框，直接套用效果。隊友照著隊伍走、不照行程，
             // 不會自己走過來，有空就讓他開口。
             if !approached && self.talk.read(cx).wants_chat(num) {
-                self.chat_with = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == num && n.follow));
+                self.rt.chat_with = self.data.as_ref().ok().and_then(|l| l.map.npcs.iter().position(|n| n.num == num && n.follow));
             }
             self.finish_object(cx);
         }

@@ -42,12 +42,6 @@ pub(super) struct Ailments {
     innate: Option<std::collections::HashMap<usize, u64>>,
 }
 
-impl Ailments {
-    pub(super) fn clear(&mut self) {
-        *self = Self::default();
-    }
-}
-
 /// 一直都有期限的人：聖者、隊友和怪物。
 fn timed(i: usize, n: &rexult_data::state::Npc, base: usize) -> bool {
     if i < base {
@@ -86,6 +80,7 @@ impl GameView {
         let talk = self.talk.read(cx);
         let held = |num| [ASLEEP, combat::CHARMED, combat::CURSED, PARALYZED, POISONED, PROTECTION].into_iter().filter(|&f| talk.npc_flag(num, f)).fold(0u64, |a, f| a | 1 << f);
         let innate = self
+            .rt
             .ailments
             .innate
             .get_or_insert_with(|| l.map.npcs.iter().enumerate().filter(|&(i, n)| !n.unused && !timed(i, n, base)).map(|(_, n)| (n.num, held(n.num))).filter(|&(_, f)| f != 0).collect());
@@ -102,7 +97,7 @@ impl GameView {
                 }
                 let now = held(n.num);
                 // 剛好了、還躺著的也要走一趟才爬得起來。
-                let down = self.ailments.left.get(&n.num).is_some_and(|a| a.down);
+                let down = self.rt.ailments.left.get(&n.num).is_some_and(|a| a.down);
                 (i < base && ((now | n.flags & RESIDENT) != 0 || down)).then(|| {
                     let mut ticking = expiring(now, innate.entry(n.num).or_default());
                     if never_wakes(self.is_si, n.num, n.schedule_type) {
@@ -113,7 +108,7 @@ impl GameView {
             })
             .collect();
         // 離隊或移除的不留記錄（編號會被新孵出的怪物重用）。
-        self.trod.retain(|num, _| members.iter().any(|m| m.1 == *num && m.2.is_none()));
+        self.rt.trod.retain(|num, _| members.iter().any(|m| m.1 == *num && m.2.is_none()));
         for &(i, num, _) in members.iter().filter(|m| m.2.is_none()) {
             self.swamp_step(i, num, cx);
         }
@@ -152,7 +147,7 @@ impl GameView {
             n.flags = n.flags & !mask | bits;
             let hidden_changed = was_hidden != (n.flags >> INVISIBLE & 1 != 0);
             // 中過招的怪物好了就站起來。
-            let rise = !asleep && !paralyzed && self.ailments.left.get_mut(&num).is_some_and(|a| std::mem::take(&mut a.down));
+            let rise = !asleep && !paralyzed && self.rt.ailments.left.get_mut(&num).is_some_and(|a| std::mem::take(&mut a.down));
             // 在床上睡覺的不叫起來。
             const SLEEP: u8 = 14;
             if rise && (i >= l.base_npcs || resident.is_some() && n.schedule_type != SLEEP) {
@@ -174,10 +169,10 @@ impl GameView {
             }
             let Some(n) = l.map.npcs.get_mut(i) else { continue };
             if !asleep && !poisoned && !paralyzed && !spells.contains(&true) {
-                self.ailments.left.remove(&num);
+                self.rt.ailments.left.remove(&num);
                 continue;
             }
-            let a = self.ailments.left.entry(num).or_default();
+            let a = self.rt.ailments.left.entry(num).or_default();
             a.down |= asleep || paralyzed;
             // 隊伍和怪物的躺姿由世界的腳步處理；居民在這裡倒下。
             if resident.is_some() && (asleep || paralyzed) {
@@ -293,7 +288,7 @@ impl GameView {
         let Some(n) = l.map.npcs.get(i) else { return };
         let at = n.cur;
         // 只在走到別格時判定：讀檔或解毒後站著不動不會再中，一下跳很遠的是傳送（Exult 不算踩到）。
-        let walked = self.trod.insert(num, at).is_some_and(|was| was != at && (rexult_data::map::dist(was, at) as u16) <= 4);
+        let walked = self.rt.trod.insert(num, at).is_some_and(|was| was != at && (rexult_data::map::dist(was, at) as u16) <= 4);
         if !walked || n.tz != 0 || !l.map.swamp(&l.infos, at) {
             return;
         }

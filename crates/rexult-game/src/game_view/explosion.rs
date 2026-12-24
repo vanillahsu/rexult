@@ -33,11 +33,11 @@ impl Blast {
 impl GameView {
     pub(super) fn blast_tick(&mut self, cx: &mut Context<Self>) {
         // 對話與拖拉記著物件在清單裡的位置，這時先等著。
-        if self.blasts.is_empty() || self.session.is_some() || self.drag.is_some() {
+        if self.rt.blasts.is_empty() || self.session.is_some() || self.drag.is_some() {
             return;
         }
         let mut now = Vec::new();
-        self.blasts.retain_mut(|b| {
+        self.rt.blasts.retain_mut(|b| {
             b.wait = b.wait.saturating_sub(1);
             if b.wait == 0 {
                 now.push((b.at, b.keg, b.weapon, b.ammo, b.strength));
@@ -60,7 +60,7 @@ impl GameView {
         if ![Some(d.weapon), d.ammo].into_iter().flatten().any(|s| l.explosives.contains_key(&s)) {
             return false;
         }
-        self.blasts.push(Blast { at: d.at, wait: 2, keg: false, weapon: d.weapon, ammo: d.ammo, strength: d.strength });
+        self.rt.blasts.push(Blast { at: d.at, wait: 2, keg: false, weapon: d.weapon, ammo: d.ammo, strength: d.strength });
         true
     }
 
@@ -93,8 +93,8 @@ impl GameView {
             for cx in span(at.0) {
                 for o in l.map.objects.get(cy as usize * 192 + cx as usize).into_iter().flatten() {
                     let p = (o.tx, o.ty, o.tz);
-                    if o.shape == KEG && near(p.0, p.1, p.2) && !self.blasts.iter().any(|b| b.at == p) {
-                        self.blasts.push(Blast::keg(p));
+                    if o.shape == KEG && near(p.0, p.1, p.2) && !self.rt.blasts.iter().any(|b| b.at == p) {
+                        self.rt.blasts.push(Blast::keg(p));
                     }
                 }
             }
@@ -113,7 +113,7 @@ impl GameView {
                 }
             }
         }
-        self.broken.extend(broken.iter().map(|c| (c.at.0, c.at.1, c.at.2, c.shape)));
+        self.rt.broken.extend(broken.iter().map(|c| (c.at.0, c.at.1, c.at.2, c.shape)));
         self.calls.extend(broken);
         if l.infos.get(KEG).solid {
             l.col = Arc::new(Collision::build(&l.map, &l.infos));
@@ -173,7 +173,7 @@ impl GameView {
             out.afflicted.extend(combat::on_hit(powers, 16, n, &mut roll).into_iter().map(|f| (i, f)));
             let info = l.monsters.get(&n.shape);
             if lost > 0 && combat::weak_to(info, kind) {
-                self.seared.insert(i);
+                self.rt.seared.insert(i);
             }
             let lost = combat::resisted(info, lost, kind);
             n.lose_health(lost);

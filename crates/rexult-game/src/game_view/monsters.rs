@@ -168,11 +168,11 @@ impl GameView {
                 continue;
             }
             let hp = n.props[3];
-            if self.slime_hp.insert(i, hp).is_some_and(|old| hp < old) && hp > 0 && !self.seared.contains(&i) {
+            if self.rt.slime_hp.insert(i, hp).is_some_and(|old| hp < old) && hp > 0 && !self.rt.seared.contains(&i) {
                 hurt.push(i);
             }
         }
-        self.seared.clear();
+        self.rt.seared.clear();
         for i in hurt {
             if self.rand(2) != 0 {
                 continue;
@@ -192,7 +192,7 @@ impl GameView {
             if let Some(c) = l.map.npcs.get_mut(copy) {
                 (c.props, c.schedule_type, c.action) = (props, schedule, Some(schedule));
             }
-            self.slime_hp.insert(copy, props[3]);
+            self.rt.slime_hp.insert(copy, props[3]);
             l.map.sync_npc_objects();
             self.dirty = true;
         }

@@ -100,7 +100,7 @@ impl Render for GameView {
                         t.combat = !t.combat;
                         t.combat_paused = false;
                         if t.combat {
-                            t.chat_with = None;
+                            t.rt.chat_with = None;
                             t.stop_barges();
                         }
                         cx.notify();
@@ -426,7 +426,7 @@ impl Render for GameView {
                                 t.combat = !t.combat;
                                 t.combat_paused = false;
                                 if t.combat {
-                                    t.chat_with = None;
+                                    t.rt.chat_with = None;
                                     t.stop_barges();
                                 }
                                 cx.notify();

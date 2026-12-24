@@ -141,7 +141,7 @@ impl GameView {
             }
             let Some(kind) = field::under(&l.map, &l.infos, self.is_si, (n.cur.0, n.cur.1, n.tz)) else { continue };
             standing.insert(i);
-            if self.scorched.contains(&i) && roll(4) != 0 {
+            if self.rt.scorched.contains(&i) && roll(4) != 0 {
                 continue;
             }
             if let field::Field::Poison | field::Field::Sleep = kind {
@@ -158,7 +158,7 @@ impl GameView {
             // Exult `egg.cc`：火傷不流血，鐵蒺藜是一般傷害。
             wounds.push((i, lost, u8::from(kind == field::Field::Fire)));
             if kind == field::Field::Fire && lost > 0 && combat::weak_to(l.monsters.get(&n.shape), 1) {
-                self.seared.insert(i);
+                self.rt.seared.insert(i);
             }
             // 火燒得醒睡著的人（Exult）。
             if kind == field::Field::Fire && n.props[3] > 0 && n.flags >> status::ASLEEP & 1 != 0 {
@@ -172,7 +172,7 @@ impl GameView {
                 dead.push(i);
             }
         }
-        self.scorched = standing;
+        self.rt.scorched = standing;
         for (i, lost, kind) in wounds {
             self.wounded(i, lost, kind);
         }
