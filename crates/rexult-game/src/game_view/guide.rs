@@ -35,7 +35,16 @@ impl GameView {
                 let title_color = if status == StepStatus::Done { rgb(0x6e6252) } else { ink };
                 let mut row = v_flex().gap_1().p_2().rounded_sm().border_1().border_color(if status == StepStatus::Active { rgb(0x8b5a2b) } else { rgb(0xb8a67e) });
                 let loc = step.location.map_or_else(String::new, |(x, y)| format!("（{x}, {y}）"));
-                row = row.child(div().text_sm().font_weight(FontWeight::BOLD).text_color(title_color).child(format!("{badge} {}{loc}", step.title)));
+                let mut header = h_flex().gap_2().items_center().child(div().text_sm().font_weight(FontWeight::BOLD).text_color(title_color).child(format!("{badge} {}{loc}", step.title)));
+                if let Some((x, y)) = step.location {
+                    header = header.child(Button::new(("guide-map", idx)).label("查看位置").on_click(cx.listener(move |t, _, _, cx| {
+                        t.status = format!("攻略目標座標：({x}, {y})").into();
+                        t.show_guide = false;
+                        t.cheats.map = true;
+                        cx.notify();
+                    })));
+                }
+                row = row.child(header);
                 if status == StepStatus::Active && !step.hints.is_empty() {
                     let shown = self.guide_hints.get(&idx).copied().unwrap_or(1).min(step.hints.len());
                     for hint in step.hints.iter().take(shown) {

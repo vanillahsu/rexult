@@ -5,7 +5,55 @@ use rexult_audio::{opl::RATE, sample, sfx, synth, tvfx, voc, xmidi::Xmidi};
 use rexult_data::flex::Flex;
 use rexult_data::game::GameKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// 無鎖音量設定（存入 `f32::to_bits`，音訊執行緒只讀不搶鎖）。
+pub struct Volumes {
+    music: AtomicU32,
+    sfx: AtomicU32,
+    voice: AtomicU32,
+}
+
+impl Default for Volumes {
+    fn default() -> Self {
+        Self { music: AtomicU32::new(1.0f32.to_bits()), sfx: AtomicU32::new(1.0f32.to_bits()), voice: AtomicU32::new(1.0f32.to_bits()) }
+    }
+}
+
+impl Volumes {
+    fn get(a: &AtomicU32) -> f32 {
+        let v = f32::from_bits(a.load(Ordering::Relaxed));
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    fn set(a: &AtomicU32, v: f32) {
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+        a.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn get_music(&self) -> f32 {
+        Self::get(&self.music)
+    }
+
+    pub fn get_sfx(&self) -> f32 {
+        Self::get(&self.sfx)
+    }
+
+    pub fn get_voice(&self) -> f32 {
+        Self::get(&self.voice)
+    }
+
+    pub fn set_all(&self, music: f32, sfx: f32, voice: f32) {
+        Self::set(&self.music, music);
+        Self::set(&self.sfx, sfx);
+        Self::set(&self.voice, voice);
+    }
+}
 
 /// 測試與重播不開喇叭。
 pub static SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -29,8 +77,9 @@ type Channel = Arc<Mutex<Option<Speaking>>>;
 
 impl Speaking {
     /// 把錄音疊到 `out`（`channels` 聲道、每秒 `rate` 格）；播完回傳 `false`。
-    fn mix(&mut self, out: &mut [f32], channels: usize, rate: f64) -> bool {
+    fn mix(&mut self, out: &mut [f32], channels: usize, rate: f64, scale: f32) -> bool {
         let step = self.voice.rate as f64 / rate;
+        let gain = self.gain * scale;
         for frame in out.chunks_mut(channels.max(1)) {
             if self.looping && self.pos as usize >= self.voice.samples.len() {
                 self.pos %= self.voice.samples.len().max(1) as f64;
@@ -38,7 +87,7 @@ impl Speaking {
             let i = self.pos as usize;
             let Some(&a) = self.voice.samples.get(i) else { return false };
             let b = self.voice.samples.get(i + 1).copied().unwrap_or(a);
-            let v = (a + (b - a) * (self.pos - i as f64) as f32) * self.gain;
+            let v = (a + (b - a) * (self.pos - i as f64) as f32) * gain;
             for s in frame {
                 *s = (*s + v).clamp(-1.0, 1.0);
             }
@@ -146,6 +195,7 @@ pub struct Music {
     pack: Option<Flex>,
     effect_sample: Channel,
     ambient_sample: Channel,
+    volumes: Arc<Volumes>,
     _stream: Option<cpal::Stream>,
     pub current: Option<usize>,
     /// 目前這首要不要重複（存檔用）。
@@ -173,7 +223,9 @@ impl Music {
         let effects = Effects::open(game_dir);
         let effect_player = Arc::new(Mutex::new(Effects::player(effects.as_ref())));
         let ambient_player = Arc::new(Mutex::new(Effects::player(effects.as_ref())));
-        let (stream, status) = match Self::open_stream(player.clone(), [effect_player.clone(), ambient_player.clone()], [voice.clone(), effect_sample.clone(), ambient_sample.clone()]) {
+        let volumes = Arc::new(Volumes::default());
+        let (stream, status) = match Self::open_stream(player.clone(), [effect_player.clone(), ambient_player.clone()], [voice.clone(), effect_sample.clone(), ambient_sample.clone()], volumes.clone())
+        {
             Ok(s) => (Some(s), String::new()),
             Err(e) => (None, format!("沒有音訊輸出：{e}")),
         };
@@ -193,6 +245,7 @@ impl Music {
             pack,
             effect_sample,
             ambient_sample,
+            volumes,
             _stream: stream,
             current: None,
             repeat: false,
@@ -201,7 +254,15 @@ impl Music {
         }
     }
 
-    fn open_stream(player: Arc<Mutex<synth::Player>>, effects: [Arc<Mutex<synth::Player>>; 2], recorded: [Channel; 3]) -> Result<cpal::Stream, String> {
+    pub fn set_volumes(&self, music: f32, sfx: f32, voice: f32) {
+        self.volumes.set_all(music, sfx, voice);
+    }
+
+    pub fn volumes(&self) -> (f32, f32, f32) {
+        (self.volumes.get_music(), self.volumes.get_sfx(), self.volumes.get_voice())
+    }
+
+    fn open_stream(player: Arc<Mutex<synth::Player>>, effects: [Arc<Mutex<synth::Player>>; 2], recorded: [Channel; 3], volumes: Arc<Volumes>) -> Result<cpal::Stream, String> {
         if SILENT.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("靜音模式".into());
         }
@@ -224,6 +285,8 @@ impl Music {
             for f in 0..frames {
                 while pos >= 1.0 {
                     if pending.is_empty() {
+                        let music_vol = volumes.get_music();
+                        let sfx_vol = volumes.get_sfx();
                         if let Ok(mut p) = player.try_lock() {
                             p.render(&mut chunk);
                         } else {
@@ -234,10 +297,13 @@ impl Music {
                                 *s = (start * (1.0 - (i + 1) as f32 / n)) as i16;
                             }
                         }
+                        for s in &mut chunk {
+                            *s = (*s as f32 * music_vol) as i16;
+                        }
                         for effect in &effects {
                             if let Ok(mut p) = effect.try_lock() {
                                 p.render(&mut over);
-                                chunk.iter_mut().zip(&over).for_each(|(s, &o)| *s = s.saturating_add(o));
+                                chunk.iter_mut().zip(&over).for_each(|(s, &o)| *s = s.saturating_add((o as f32 * sfx_vol) as i16));
                             }
                         }
                         pending.extend(chunk.iter().map(|&s| s as f32 / 32768.0));
@@ -252,9 +318,10 @@ impl Music {
                     out[f * channels + c] = v;
                 }
             }
-            for channel in &recorded {
+            for (idx, channel) in recorded.iter().enumerate() {
+                let scale = if idx == 0 { volumes.get_voice() } else { volumes.get_sfx() };
                 if let Ok(mut playing) = channel.try_lock() {
-                    if playing.as_mut().is_some_and(|s| !s.mix(out, channels, rate)) {
+                    if playing.as_mut().is_some_and(|s| !s.mix(out, channels, rate, scale)) {
                         *playing = None;
                     }
                 }
@@ -522,18 +589,32 @@ mod tests {
     use super::{voc, Speaking, SPEECH_GAIN};
 
     #[test]
+    fn volumes_clamp_and_ignore_nan() {
+        let v = super::Volumes::default();
+        assert_eq!((v.get_music(), v.get_sfx(), v.get_voice()), (1.0, 1.0, 1.0));
+        v.set_all(0.4, 2.5, f32::NAN);
+        assert!((v.get_music() - 0.4).abs() < 1e-6);
+        assert_eq!(v.get_sfx(), 1.0);
+        assert_eq!(v.get_voice(), 1.0);
+        v.set_all(-0.5, 0.0, 0.25);
+        assert_eq!(v.get_music(), 0.0);
+        assert_eq!(v.get_sfx(), 0.0);
+        assert!((v.get_voice() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
     fn speech_is_resampled_over_the_music_and_ends() {
         let mut s = Speaking { voice: voc::Voice { samples: vec![0.0, 0.5], rate: 1 }, pos: 0.0, gain: SPEECH_GAIN, looping: false };
         let mut out = [0.1f32; 4];
         // 輸出速率是語音的兩倍、雙聲道。
-        assert!(s.mix(&mut out, 2, 2.0));
+        assert!(s.mix(&mut out, 2, 2.0, 1.0));
         let mid = 0.1 + 0.25 * SPEECH_GAIN;
         assert_eq!(out, [0.1, 0.1, mid, mid]);
         let mut rest = [0.0f32; 8];
-        assert!(!s.mix(&mut rest, 2, 2.0));
+        assert!(!s.mix(&mut rest, 2, 2.0, 1.0));
         assert_eq!(rest[4..], [0.0; 4]);
         // 循環的繞回開頭，一直響。
         (s.pos, s.looping) = (0.0, true);
-        assert!(s.mix(&mut [0.0; 32], 2, 2.0));
+        assert!(s.mix(&mut [0.0; 32], 2, 2.0, 1.0));
     }
 }

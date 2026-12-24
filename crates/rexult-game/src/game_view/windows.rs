@@ -117,8 +117,8 @@ impl GameView {
 
     /// 把顯示偏好寫進 `prefs.txt`。
     pub(super) fn save_prefs(&self) {
-        crate::prefs::Prefs { gamma: self.gamma, zoom: self.zoom, face_stats: self.face_stats, exult_palette: self.exult_palette, fullscreen: self.fullscreen, ..crate::prefs::Prefs::default() }
-            .save();
+        let (music_vol, sfx_vol, voice_vol) = self.music.volumes();
+        crate::prefs::Prefs { gamma: self.gamma, zoom: self.zoom, face_stats: self.face_stats, exult_palette: self.exult_palette, fullscreen: self.fullscreen, music_vol, sfx_vol, voice_vol }.save();
     }
 
     /// Cmd 加減：放大縮小畫面（Exult `increase_scaleval`），範圍由視窗大小與 2–8 倍決定。
