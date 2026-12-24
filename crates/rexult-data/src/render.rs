@@ -402,23 +402,84 @@ impl MapRenderer {
 
     /// `under` 是目前畫面的調色盤索引（[`TRANSPARENT`] = 還沒畫過）。
     fn blit(&self, under: &mut [u16], size: (u32, u32), shape: u16, f: &Frame, x0: i32, y0: i32) {
-        self.paint(under, size, f, (x0, y0), |p| self.xform_of(shape, p));
+        if self.infos.get(shape).translucent {
+            self.paint_inner(under, size, f, (x0, y0), None, |p| self.xform_of(shape, p));
+        } else {
+            self.paint_opaque(under, size, f, (x0, y0), None);
+        }
     }
 
-    fn paint<'a>(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), blend: impl Fn(u16) -> Option<&'a [u8; 256]>) {
-        for (i, &p) in f.pixels.iter().enumerate() {
-            if p == TRANSPARENT {
-                continue;
+    fn blit_dithered(&self, under: &mut [u16], size: (u32, u32), shape: u16, f: &Frame, pos: (i32, i32), edge: Option<u8>) {
+        if self.infos.get(shape).translucent {
+            self.paint_inner(under, size, f, pos, Some(edge), |p| self.xform_of(shape, p));
+        } else {
+            self.paint_opaque(under, size, f, pos, Some(edge));
+        }
+    }
+
+    fn paint<'a>(&self, under: &mut [u16], size: (u32, u32), f: &Frame, pos: (i32, i32), blend: impl Fn(u16) -> Option<&'a [u8; 256]>) {
+        self.paint_inner(under, size, f, pos, None, blend);
+    }
+
+    fn clip_rect((w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32)) -> Option<(usize, usize, usize, usize)> {
+        if f.width == 0 || f.height == 0 {
+            return None;
+        }
+        let sx0 = (-x0).clamp(0, f.width as i32) as usize;
+        let sy0 = (-y0).clamp(0, f.height as i32) as usize;
+        let sx1 = (w as i32 - x0).clamp(0, f.width as i32) as usize;
+        let sy1 = (h as i32 - y0).clamp(0, f.height as i32) as usize;
+        (sx0 < sx1 && sy0 < sy1).then_some((sx0, sy0, sx1, sy1))
+    }
+
+    fn paint_opaque(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), dither: Option<Option<u8>>) {
+        let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect((w, h), f, (x0, y0)) else { return };
+        let fw = f.width as usize;
+        let uw = w as usize;
+        for sy in sy0..sy1 {
+            let src_row = &f.pixels[sy * fw + sx0..sy * fw + sx1];
+            let dy = (y0 + sy as i32) as usize;
+            let dx = (x0 + sx0 as i32) as usize;
+            let dst_row = &mut under[dy * uw + dx..dy * uw + dx + (sx1 - sx0)];
+            if let Some(edge) = dither {
+                for (i, (&p, dst)) in src_row.iter().zip(dst_row.iter_mut()).enumerate() {
+                    if p != TRANSPARENT && ((sx0 + i + sy).is_multiple_of(2) || edge.is_some_and(|c| p == u16::from(c))) {
+                        *dst = p;
+                    }
+                }
+            } else {
+                for (&p, dst) in src_row.iter().zip(dst_row.iter_mut()) {
+                    if p != TRANSPARENT {
+                        *dst = p;
+                    }
+                }
             }
-            let (x, y) = (x0 + (i as u32 % f.width) as i32, y0 + (i as u32 / f.width) as i32);
-            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
-                continue;
-            }
-            let at = (y as u32 * w + x as u32) as usize;
-            match blend(p) {
-                Some(t) if under[at] != TRANSPARENT => under[at] = t[under[at] as usize] as u16,
-                Some(_) => {}
-                None => under[at] = p,
+        }
+    }
+
+    fn paint_inner<'a>(&self, under: &mut [u16], (w, h): (u32, u32), f: &Frame, (x0, y0): (i32, i32), dither: Option<Option<u8>>, blend: impl Fn(u16) -> Option<&'a [u8; 256]>) {
+        let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect((w, h), f, (x0, y0)) else { return };
+        let fw = f.width as usize;
+        let uw = w as usize;
+        for sy in sy0..sy1 {
+            let src_row = &f.pixels[sy * fw + sx0..sy * fw + sx1];
+            let dy = (y0 + sy as i32) as usize;
+            let dx = (x0 + sx0 as i32) as usize;
+            let dst_row = &mut under[dy * uw + dx..dy * uw + dx + (sx1 - sx0)];
+            for (i, (&p, dst)) in src_row.iter().zip(dst_row.iter_mut()).enumerate() {
+                if p == TRANSPARENT {
+                    continue;
+                }
+                if let Some(edge) = dither {
+                    if !(sx0 + i + sy).is_multiple_of(2) && !edge.is_some_and(|c| p == u16::from(c)) {
+                        continue;
+                    }
+                }
+                match blend(p) {
+                    Some(t) if *dst != TRANSPARENT => *dst = t[*dst as usize] as u16,
+                    Some(_) => {}
+                    None => *dst = p,
+                }
             }
         }
     }
@@ -579,14 +640,8 @@ impl MapRenderer {
                         let edged = edge.map(|color| outline(f, color));
                         let f = edged.as_ref().unwrap_or(f);
                         if o.kind == ObjKind::Npc && o.quality == 1 {
-                            // 隱形的隊員：隔一點畫一點。
-                            let pixels = f
-                                .pixels
-                                .iter()
-                                .enumerate()
-                                .map(|(i, &p)| if (i as u32 % f.width + i as u32 / f.width).is_multiple_of(2) || edge.is_some_and(|c| p == u16::from(c)) { p } else { TRANSPARENT })
-                                .collect();
-                            self.blit(under, (w, h), o.shape, &Frame { pixels, ..f.clone() }, at.0, at.1);
+                            // 隱形的隊員：隔一點畫一點（零配置）。
+                            self.blit_dithered(under, (w, h), o.shape, f, at, edge);
                         } else {
                             self.blit(under, (w, h), o.shape, f, at.0, at.1);
                         }

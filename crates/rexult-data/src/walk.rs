@@ -5,15 +5,94 @@
 use crate::map::{delta, wrap, ObjKind, ShapeInfos, WorldMap, TILES_PER_SIDE};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+/// 座標碰撞表專用的快速雜湊（鍵是打包的 `(x, y)`，不需要密碼學強度）。
+#[derive(Default)]
+struct TileHasher(u64);
+
+impl Hasher for TileHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = u64::from(i).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type SolidMap = HashMap<u32, Spans, BuildHasherDefault<TileHasher>>;
+
+#[inline]
+fn tile_key(x: u16, y: u16) -> u32 {
+    u32::from(x) | (u32::from(y) << 16)
+}
+
+/// 單一格子的高度阻擋區間：絕大多數格子只有一個物件，用 inline 避免數十萬次 heap 配置。
+#[derive(Clone)]
+enum Spans {
+    One((i32, i32)),
+    Many(Vec<(i32, i32)>),
+}
+
+impl Spans {
+    #[inline]
+    fn as_slice(&self) -> &[(i32, i32)] {
+        match self {
+            Spans::One(s) => std::slice::from_ref(s),
+            Spans::Many(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, s: (i32, i32)) {
+        match self {
+            Spans::One(first) => *self = Spans::Many(vec![*first, s]),
+            Spans::Many(v) => v.push(s),
+        }
+    }
+
+    /// 移除一個完全相符的區間；回傳是否已空。
+    fn remove_one(&mut self, s: (i32, i32)) -> bool {
+        match self {
+            Spans::One(first) => *first == s,
+            Spans::Many(v) => {
+                if let Some(k) = v.iter().position(|&x| x == s) {
+                    v.swap_remove(k);
+                }
+                if v.is_empty() {
+                    return true;
+                }
+                if v.len() == 1 {
+                    if let Some(&only) = v.first() {
+                        *self = Spans::One(only);
+                    }
+                }
+                false
+            }
+        }
+    }
+}
 
 /// NPC 身高（lift 單位）：與物件的 z 範圍重疊才算擋住。
 const NPC_HEIGHT: i32 = 3;
 
 #[derive(Clone)]
 pub struct Collision {
-    /// 有阻擋物的 tile → 其 z 範圍 `[z0, z1)` 列表。
-    solid: HashMap<(u16, u16), Vec<(i32, i32)>>,
+    /// 有阻擋物的 tile（打包 `tile_key(x, y)`）→ 其 z 範圍 `[z0, z1)` 列表。
+    solid: SolidMap,
     /// 地形 tile 是否阻擋（solid 或 water），每格一個 bit：索引 `y * TILES_PER_SIDE + x`。
     terrain: Arc<[u64]>,
     /// 水面 tile（同樣的索引）：走不過去，但不擋視線。
@@ -41,12 +120,12 @@ impl Collision {
     #[cfg(test)]
     pub(crate) fn open() -> Self {
         let bits: Arc<[u64]> = vec![0; TILES_PER_SIDE * TILES_PER_SIDE / 64].into();
-        Self { solid: HashMap::new(), terrain: bits.clone(), water: bits }
+        Self { solid: SolidMap::default(), terrain: bits.clone(), water: bits }
     }
 
     /// `(x, y)` 在高度 `[z0, z1)` 之間有沒有擋路的物件（不含地形）。
     pub fn object_within(&self, x: i32, y: i32, z0: i32, z1: i32) -> bool {
-        self.solid.get(&(wrap(x), wrap(y))).is_some_and(|v| v.iter().any(|&(a, b)| a < z1 && b > z0))
+        self.solid.get(&tile_key(wrap(x), wrap(y))).is_some_and(|v| v.as_slice().iter().any(|&(a, b)| a < z1 && b > z0))
     }
 
     /// 物件搬動後就地更新（不必整張重建）。
@@ -61,11 +140,13 @@ impl Collision {
                 let span = (o.tz as i32, o.tz as i32 + zs.max(1));
                 for dy in 0..ys.max(1) {
                     for dx in 0..xs.max(1) {
-                        let tile = self.solid.entry((wrap(o.tx as i32 - dx), wrap(o.ty as i32 - dy))).or_default();
+                        let key = tile_key(wrap(o.tx as i32 - dx), wrap(o.ty as i32 - dy));
                         if add {
-                            tile.push(span);
-                        } else if let Some(k) = tile.iter().position(|&s| s == span) {
-                            tile.swap_remove(k);
+                            self.solid.entry(key).and_modify(|v| v.push(span)).or_insert(Spans::One(span));
+                        } else if let std::collections::hash_map::Entry::Occupied(mut e) = self.solid.entry(key) {
+                            if e.get_mut().remove_one(span) {
+                                e.remove();
+                            }
                         }
                     }
                 }
@@ -73,8 +154,8 @@ impl Collision {
         }
     }
 
-    fn build_solid(map: &WorldMap, infos: &ShapeInfos) -> HashMap<(u16, u16), Vec<(i32, i32)>> {
-        let mut solid: HashMap<(u16, u16), Vec<(i32, i32)>> = HashMap::new();
+    fn build_solid(map: &WorldMap, infos: &ShapeInfos) -> SolidMap {
+        let mut solid = SolidMap::with_capacity_and_hasher(262_144, BuildHasherDefault::default());
         for list in &map.objects {
             for o in list {
                 if o.kind == ObjKind::Npc {
@@ -85,12 +166,12 @@ impl Collision {
                     continue;
                 }
                 let (xs, ys, zs) = infos.dims(o.shape, o.frame);
-                let z0 = o.tz as i32;
-                let z1 = z0 + zs.max(1);
+                let span = (o.tz as i32, o.tz as i32 + zs.max(1));
                 // 物件佔據的 tile 往 -x、-y 方向延伸（與繪製一致）。
                 for dy in 0..ys.max(1) {
                     for dx in 0..xs.max(1) {
-                        solid.entry((wrap(o.tx as i32 - dx), wrap(o.ty as i32 - dy))).or_default().push((z0, z1));
+                        let key = tile_key(wrap(o.tx as i32 - dx), wrap(o.ty as i32 - dy));
+                        solid.entry(key).and_modify(|v| v.push(span)).or_insert(Spans::One(span));
                     }
                 }
             }
@@ -140,7 +221,7 @@ impl Collision {
     fn blocks_sight(&self, x: i32, y: i32, z: i32) -> bool {
         let (k, at) = cell(x, y);
         let ground = z == 0 && (self.terrain[k / 64] & !self.water[k / 64]) >> (k % 64) & 1 != 0;
-        ground || self.solid.get(&at).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z + 2))
+        ground || self.solid.get(&tile_key(at.0, at.1)).is_some_and(|v| v.as_slice().iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z + 2))
     }
 
     /// `(x, y)` 在高度 `z` 是否被擋住。
@@ -149,20 +230,21 @@ impl Collision {
         if z == 0 && self.terrain[k / 64] >> (k % 64) & 1 != 0 {
             return true;
         }
-        self.solid.get(&at).is_some_and(|v| v.iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z))
+        self.solid.get(&tile_key(at.0, at.1)).is_some_and(|v| v.as_slice().iter().any(|&(a, b)| a < z + NPC_HEIGHT && b > z))
     }
 
     /// 空無一物的平地（測試用）。
     pub fn empty() -> Self {
         let words = (TILES_PER_SIDE * TILES_PER_SIDE).div_ceil(64);
         let bits: Arc<[u64]> = vec![0; words].into();
-        Self { solid: HashMap::new(), terrain: bits.clone(), water: bits }
+        Self { solid: SolidMap::default(), terrain: bits.clone(), water: bits }
     }
 
     /// 放一個 `[z0, z1)` 的擋路物（測試用）。
     #[cfg(test)]
     pub(crate) fn add_solid(&mut self, x: u16, y: u16, z0: i32, z1: i32) {
-        self.solid.entry((x, y)).or_default().push((z0, z1));
+        let span = (z0, z1);
+        self.solid.entry(tile_key(x, y)).and_modify(|v| v.push(span)).or_insert(Spans::One(span));
     }
 
     /// 把 `(x, y)` 設成水面（測試用）。
@@ -245,7 +327,8 @@ impl Collision {
     }
 
     fn intervals(&self, x: i32, y: i32) -> &[(i32, i32)] {
-        self.solid.get(&cell(x, y).1).map_or(&[], |v| v.as_slice())
+        let (_, (wx, wy)) = cell(x, y);
+        self.solid.get(&tile_key(wx, wy)).map_or(&[], Spans::as_slice)
     }
 
     /// 站在 `(x, y)`、目前高度 `lift` 的角色（身高 `height`）走上這格後的新高度；擋住回傳 `None`。
@@ -409,21 +492,21 @@ mod line_tests {
         let mut col = Collision::empty();
         let open = |_: i32, _: i32| false;
         assert!(col.clear_line((10, 10), (16, 13), 0, &open));
-        col.solid.insert((13, 12), vec![(0, 5)]);
-        col.solid.insert((13, 11), vec![(0, 5)]);
+        col.add_solid(13, 12, 0, 5);
+        col.add_solid(13, 11, 0, 5);
         assert!(!col.clear_line((10, 10), (16, 13), 0, &open));
         assert!(!col.clear_line((16, 13), (10, 10), 0, &open));
         // 兩端自己佔的格子不算。
         col.solid.clear();
-        col.solid.insert((10, 10), vec![(0, 5)]);
-        col.solid.insert((16, 13), vec![(0, 5)]);
+        col.add_solid(10, 10, 0, 5);
+        col.add_solid(16, 13, 0, 5);
         assert!(col.clear_line((10, 10), (16, 13), 0, &open));
         // 水面走不過去但看得過去；關著的門擋視線。
         col.add_water(13, 12);
         assert!(col.blocked(13, 12, 0) && col.clear_line((10, 10), (16, 13), 0, &open));
         // 高度 2 的桌子看得過去。
-        col.solid.insert((13, 12), vec![(0, 2)]);
-        col.solid.insert((13, 11), vec![(0, 2)]);
+        col.add_solid(13, 12, 0, 2);
+        col.add_solid(13, 11, 0, 2);
         assert!(col.clear_line((10, 10), (16, 13), 0, &open));
         assert!(!col.clear_line((10, 10), (16, 13), 0, &|x, y| (x, y) == (13, 12) || (x, y) == (13, 11)));
     }
@@ -447,7 +530,7 @@ mod line_tests {
         // 東邊是一片高 1 的台座（x >= 20）。
         for x in 20..30u16 {
             for y in 0..40u16 {
-                col.solid.insert((x, y), vec![(0, 1)]);
+                col.solid.insert(tile_key(x, y), Spans::One((0, 1)));
             }
         }
         let path = col.find_path((10, 20), (25, 20), 0, 4_000).unwrap();
@@ -455,13 +538,13 @@ mod line_tests {
         // 高 3 的台座一步上不去。
         for x in 20..30u16 {
             for y in 0..40u16 {
-                col.solid.insert((x, y), vec![(0, 3)]);
+                col.solid.insert(tile_key(x, y), Spans::One((0, 3)));
             }
         }
         assert!(col.find_path((10, 20), (25, 20), 0, 4_000).is_none());
         // 中間加階梯就上得去。
-        col.solid.insert((19, 20), vec![(0, 1)]);
-        col.solid.insert((20, 20), vec![(0, 2)]);
+        col.solid.insert(tile_key(19, 20), Spans::One((0, 1)));
+        col.solid.insert(tile_key(20, 20), Spans::One((0, 2)));
         assert!(col.find_path((10, 20), (25, 20), 0, 4_000).is_some());
         // 目標在二樓時，只有走到那一層才算。
         assert!(col.find_path_to((10, 20), (25, 20), 0, 5, 4_000).is_none());
