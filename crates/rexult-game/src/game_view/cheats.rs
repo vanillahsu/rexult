@@ -185,7 +185,7 @@ impl GameView {
         let dead = self.talk.update(cx, |t, _| t.revive_party());
         let Some((x, y, z)) = self.data.as_ref().ok().and_then(|l| l.map.npcs.first().map(|a| (a.cur.0, a.cur.1, a.tz))) else { return 0 };
         for &n in &dead {
-            self.revivals.push((n, None));
+            self.rt.revivals.push((n, None));
         }
         self.settle_deaths(cx);
         // 屍體可能在別處：活過來以後一個一個帶到身邊。

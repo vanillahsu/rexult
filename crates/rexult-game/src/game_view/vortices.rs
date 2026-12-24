@@ -21,7 +21,7 @@ impl GameView {
         let at = (i32::from(from.0), i32::from(from.1), i32::from(from.2));
         let mut vortex = Vortex::new(at, target, weapon, strength);
         vortex.by_avatar = by_avatar;
-        self.vortices.push(vortex);
+        self.rt.vortices.push(vortex);
         if let Some(n) = self.explosion_art(weapon).1 {
             self.music.sfx(i64::from(n));
         }
@@ -31,7 +31,7 @@ impl GameView {
 
     /// 每 100ms 前進一步。
     pub(super) fn vortex_tick(&mut self, cx: &mut Context<Self>) {
-        let mut vortices = std::mem::take(&mut self.vortices);
+        let mut vortices = std::mem::take(&mut self.rt.vortices);
         let Ok(l) = &self.data else { return };
         vortices.retain_mut(|v| v.advance(&l.map.npcs));
         for v in vortices.iter().filter(|v| v.pulses()) {
@@ -45,11 +45,11 @@ impl GameView {
                 self.provoke(i, cx);
             }
         }
-        self.vortices = vortices;
+        self.rt.vortices = vortices;
     }
 
     pub(super) fn vortex_pictures(&self) -> impl Iterator<Item = Sprite> + '_ {
-        self.vortices.iter().filter_map(|v| {
+        self.rt.vortices.iter().filter_map(|v| {
             let l = self.data.as_ref().ok()?;
             let sprite = self.explosion_art(v.weapon).0;
             let frames = l.renderer.sprite_frames(sprite).max(1);

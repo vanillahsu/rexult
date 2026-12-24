@@ -43,7 +43,7 @@ fn reachable(l: &Loaded, shape: u16, frame: u8, (x, y, z): (u16, u16, u8)) -> bo
 impl GameView {
     /// usecode 的 `nap_time(bed)`。
     pub(super) fn lie_down(&mut self, shape: u16, frame: u8, (x, y, z): (i64, i64, i64)) {
-        if self.napping.is_some() || self.dying.is_some() {
+        if self.napping.is_some() || self.rt.dying.is_some() {
             return;
         }
         let at = (x.clamp(0, 3071) as u16, y.clamp(0, 3071) as u16, z.clamp(0, 15) as u8);

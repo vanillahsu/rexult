@@ -581,7 +581,7 @@ impl GameView {
             .filter(|(_, n)| !n.unused && n.shape != 0 && !safe.contains(&n.shape) && (!n.monster || (rexult_data::map::dist(n.cur, at) as u16) <= 40))
             .map(|(i, _)| i)
             .collect();
-        self.deaths.extend(dying);
+        self.rt.deaths.extend(dying);
     }
 
     /// `attack_avatar`：附近最多三個人轉而攻擊聖者，盤問中的衛兵優先。
@@ -739,7 +739,7 @@ impl GameView {
                     continue;
                 }
                 Event::Kill { npc } => {
-                    self.deaths.push(npc);
+                    self.rt.deaths.push(npc);
                     continue;
                 }
                 Event::MoveParty { to } => {
@@ -888,7 +888,7 @@ impl GameView {
                     continue;
                 }
                 Event::Camera { npc, at } => {
-                    self.camera = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map(|a| a.cur).filter(|_| npc != Some(0)).map(|avatar| (npc, at, avatar));
+                    self.rt.camera = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map(|a| a.cur).filter(|_| npc != Some(0)).map(|avatar| (npc, at, avatar));
                     self.dirty = true;
                     continue;
                 }
@@ -1056,7 +1056,7 @@ impl GameView {
                     continue;
                 }
                 Event::Resurrect { npc, body } => {
-                    self.revivals.push((npc, body));
+                    self.rt.revivals.push((npc, body));
                     continue;
                 }
                 Event::Summon { shape, caster } => {
@@ -1339,7 +1339,7 @@ impl GameView {
         if let Ok(l) = &mut self.data {
             for i in fx.gone_eggs {
                 l.map.remove_egg(i);
-                self.traps.retain(|t| t.egg != i);
+                self.rt.traps.retain(|t| t.egg != i);
             }
             for n in fx.gone_npcs {
                 l.map.remove_npc(n, n >= l.base_npcs);

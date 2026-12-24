@@ -590,6 +590,24 @@ struct WorldRuntime {
     pushed: Option<Pushed>,
     /// 浮在物件／NPC 頭上的暫時文字標籤。
     labels: Vec<Label>,
+    /// 啟動中的陷阱。
+    traps: Vec<traps::Trap>,
+    missiles: Vec<rexult_data::trap::Missile>,
+    /// 飛行中的箭矢。
+    flights: Vec<rexult_data::projectile::Shot>,
+    /// 追蹤型投射物（死亡漩渦、能量霧）。
+    vortices: Vec<rexult_data::vortex::Vortex>,
+    /// usecode 執行期間死掉、復活的 NPC，等物品套回後處理。
+    deaths: Vec<usize>,
+    revivals: Vec<Revival>,
+    /// 會特殊能力的怪物的計時（鍵是 NPC 編號）。
+    specials: std::collections::HashMap<usize, monsters::Special>,
+    /// 聖者的死亡流程進行中（經過的 tick 數）。
+    dying: Option<u16>,
+    /// usecode 移開的鏡頭：（跟著的 NPC, 地點, 設定時聖者的位置）。聖者一走動就回來。
+    camera: Option<Camera>,
+    /// 自動戰鬥狀態。
+    auto: autofight::AutoFight,
 }
 
 pub struct GameView {
@@ -752,15 +770,9 @@ pub struct GameView {
     cur_root: (f32, f32),
     /// 身上穿戴／手持的東西：（欄位, shape）。物品本身仍在 `inventory` 裡。
     worn: Vec<(u8, u16)>,
-    /// 飛行中的箭矢：（起點 x, y, 終點 x, y, 已飛的 tick 數），單位是格。
-    flights: Vec<rexult_data::projectile::Shot>,
-    vortices: Vec<rexult_data::vortex::Vortex>,
     /// 可隨存檔整組重置的世界執行期狀態。
     rt: WorldRuntime,
     errands: errands::Errands,
-    /// 啟動中的陷阱。
-    traps: Vec<traps::Trap>,
-    missiles: Vec<rexult_data::trap::Missile>,
     /// 照明術剩下的遊戲分鐘。
     light: u32,
     /// `ambient_light`：黑暗中也看得清楚。
@@ -769,8 +781,6 @@ pub struct GameView {
     ending: Option<ending::Ending>,
     /// 遊戲的 `static/` 目錄。
     static_dir: std::path::PathBuf,
-    /// usecode 移開的鏡頭：（跟著的 NPC, 地點, 設定時聖者的位置）。聖者一走動就回來。
-    camera: Option<Camera>,
     /// 路徑上開過、還沒關的門。
     opened_doors: Vec<doors::OpenedDoor>,
     theft: guards::Theft,
@@ -805,15 +815,10 @@ pub struct GameView {
     pub(crate) calls: Vec<scripts::Call>,
     /// 排著、要對清單裡的物品呼叫的函式。
     item_calls: Vec<scripts::ItemCall>,
-    /// 會特殊能力的怪物的計時（鍵是 NPC 編號）。
-    specials: std::collections::HashMap<usize, monsters::Special>,
     /// 正按著的方向鍵：放開前由 [`Self::avatar_tick`] 固定步速走。
     key_walk: Option<(i32, i32)>,
     /// 正在打鬥、暫時不跟隨的隊友。
     party_busy: Vec<usize>,
-    /// usecode 執行期間死掉、復活的 NPC，等物品套回後處理。
-    deaths: Vec<usize>,
-    revivals: Vec<Revival>,
     /// 正在執行 script 接續呼叫的 usecode。
     from_script: bool,
     /// usecode 要求的搬移（`None` 是整隊）。
@@ -828,8 +833,6 @@ pub struct GameView {
     restart: bool,
     /// 剛開始遊戲時的狀態（重新開始用）。
     opening: Option<rexult_data::save::SaveData>,
-    /// 聖者的死亡流程進行中（經過的 tick 數）。
-    dying: Option<u16>,
     /// 聖者是因為昏迷才被放倒的（睡床等其他躺下的動作不要叫醒）。
     fainted: bool,
     /// 世界畫面的淡出狀態。
@@ -838,8 +841,6 @@ pub struct GameView {
     napping: Option<sleep::Nap>,
     /// usecode 叫了衛兵。
     guards_wanted: bool,
-    /// 戰鬥模式下聖者的自動攻擊。
-    auto: autofight::AutoFight,
 }
 
 impl GameView {
@@ -1084,17 +1085,12 @@ impl GameView {
             cur_win: Win::Actor,
             cur_root: (0.0, 0.0),
             worn: Vec::new(),
-            flights: Vec::new(),
-            vortices: Vec::new(),
-            traps: Vec::new(),
-            missiles: Vec::new(),
             ending: None,
             static_dir: game.static_dir.clone(),
             rt: WorldRuntime::default(),
             errands: Default::default(),
             light: 0,
             ambient: false,
-            camera: None,
             opened_doors: Vec::new(),
             theft: Default::default(),
             hunger: Default::default(),
@@ -1115,11 +1111,8 @@ impl GameView {
             scripts: Vec::new(),
             calls: Vec::new(),
             item_calls: Vec::new(),
-            specials: Default::default(),
             key_walk: None,
             party_busy: Vec::new(),
-            deaths: Vec::new(),
-            revivals: Vec::new(),
             from_script: false,
             moves: Vec::new(),
             runs: Vec::new(),
@@ -1127,12 +1120,10 @@ impl GameView {
             effects: Vec::new(),
             restart: false,
             opening: None,
-            dying: None,
             fainted: false,
             fade: Default::default(),
             napping: None,
             guards_wanted: false,
-            auto: Default::default(),
             _sub: sub,
         };
         // 主角起點：npc.dat 的第 0 號角色。
@@ -1257,7 +1248,7 @@ impl GameView {
             if let Some(n) = l.map.npcs.get_mut(i) {
                 n.action = None;
             }
-            self.specials.remove(&i);
+            self.rt.specials.remove(&i);
         }
         if !monsters.is_empty() {
             l.map.sync_npc_objects();
@@ -1306,7 +1297,7 @@ impl GameView {
             // 重新開始時不重播當下正在跑的 script。
             self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
         }
-        let story = self.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| self.story_script(r)) || self.session.is_some();
+        let story = self.rt.dying.is_some() || !self.calls.is_empty() || self.scripts.iter().any(|r| self.story_script(r)) || self.session.is_some();
         if self.fade.watch(story) {
             cx.notify();
         }
@@ -1377,7 +1368,7 @@ impl GameView {
         self.ambient_tick();
         self.bash_tick(cx);
         // 死亡流程中敵人不再追打（Exult 不打死者）。
-        if self.dying.is_none() {
+        if self.rt.dying.is_none() {
             self.foes_tick(cx);
             self.traps_tick();
             self.blast_tick(cx);
@@ -1393,7 +1384,7 @@ impl GameView {
         if !self.avatar_down() {
             self.auto_fight(cx);
         }
-        if self.dying.is_none() {
+        if self.rt.dying.is_none() {
             self.hunger_tick(cx);
             self.drip();
         }
@@ -1447,7 +1438,7 @@ impl GameView {
         }
         let mut approaching = None;
         l.map.lost_patrol_loiters = self.is_si;
-        l.map.eye = self.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n)).map(|n| n.cur);
+        l.map.eye = self.rt.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n)).map(|n| n.cur);
         if let Some(at) = l.map.npcs.first().map(|a| a.cur) {
             let rng = &mut self.rng;
             approaching = l.map.roam_npcs(&l.col, &self.closed_doors, at, &mut |n| {
@@ -1520,7 +1511,7 @@ impl GameView {
         {
             return;
         }
-        let watched = self.camera.and_then(|(npc, ..)| npc);
+        let watched = self.rt.camera.and_then(|(npc, ..)| npc);
         let Ok(l) = &self.data else { return };
         let Some(&i) = l.map.barkers.iter().find(|&&i| Some(i) == watched).or_else(|| l.map.barkers.first()) else { return };
         // 淡出中不插話；鏡頭正看著的人除外：觀看畫面要靠牠的函式淡入（水晶球的貓）。
@@ -2665,7 +2656,7 @@ impl GameView {
     /// 開著任何視窗（Exult 的 gump 會暫停遊戲），或戰鬥中按了暫停。劇情進行中不停。
     /// 有劇情正在進行（昏迷、睡覺、對話、排隊的呼叫、會結束的 script、走到定點的回呼）。
     fn story_running(&self) -> bool {
-        self.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || !self.walks.is_empty() || self.scripts.iter().any(|r| self.story_script(r))
+        self.rt.dying.is_some() || self.napping.is_some() || self.session.is_some() || !self.calls.is_empty() || !self.walks.is_empty() || self.scripts.iter().any(|r| self.story_script(r))
     }
 
     fn paused(&self) -> bool {
@@ -3554,8 +3545,8 @@ impl GameView {
             if clicks >= 2 && self.combat && !self.combat_paused {
                 self.path.clear();
                 // Exult `set_target`：之後自動追著這個對象打。
-                self.auto.target = Some(n);
-                self.auto.finish = target.knocked_out().then_some(n);
+                self.rt.auto.target = Some(n);
+                self.rt.auto.finish = target.knocked_out().then_some(n);
                 // 雙擊只是指定對象；出手一樣照敏捷的節奏，還沒到就由自動戰鬥接手。
                 self.swing_at(n, cx);
                 return;
@@ -4536,7 +4527,7 @@ impl GameView {
         for &n in &died {
             self.talk.update(cx, |t, _| t.set_npc_flag(n, 4));
         }
-        self.deaths.extend(died);
+        self.rt.deaths.extend(died);
     }
 
     /// 依 usecode 的隊伍旗標更新哪些 NPC 跟隨主角。
@@ -4694,7 +4685,7 @@ impl GameView {
                         if let Some(n) = found {
                             if o.removed {
                                 l.map.remove_egg(n);
-                                self.traps.retain(|t| t.egg != n);
+                                self.rt.traps.retain(|t| t.egg != n);
                             } else if let Some(g) = l.map.eggs.get_mut(n) {
                                 g.changed = true;
                                 g.data1 = (g.data1 & !0xff) | u16::from(o.quality);
@@ -5478,7 +5469,7 @@ impl GameView {
         let done = if self.is_si { SI_DID_FIRST_SCENE } else { BG_DID_FIRST_SCENE };
         let talk = self.talk.read(cx);
         // usecode 讓鏡頭跟著別人時也要定住：走一步鏡頭就回來，收尾就不會跑了。
-        let watching = self.camera.is_some_and(|c| c.0.is_some());
+        let watching = self.rt.camera.is_some_and(|c| c.0.is_some());
         talk.npc_flag(0, DONT_MOVE) && (!talk.global_flag(done) || self.story_running() || watching)
     }
 
@@ -5861,15 +5852,15 @@ impl GameView {
     /// 視線移動 `(dx, dy)` 格。
     pub(super) fn move_eye(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
         let Some(avatar) = self.avatar() else { return };
-        let at = self.camera.map_or(avatar, |c| c.1);
+        let at = self.rt.camera.map_or(avatar, |c| c.1);
         let clamp = rexult_data::map::wrap;
-        self.camera = Some((None, (clamp(at.0 as i32 + dx), clamp(at.1 as i32 + dy)), avatar));
+        self.rt.camera = Some((None, (clamp(at.0 as i32 + dx), clamp(at.1 as i32 + dy)), avatar));
         self.dirty = true;
         cx.notify();
     }
 
     fn end_wizard_eye(&mut self, cx: &mut Context<Self>) {
-        (self.rt.wizard_eye, self.camera) = (0, None);
+        (self.rt.wizard_eye, self.rt.camera) = (0, None);
         self.dirty = true;
         cx.notify();
     }
@@ -5890,14 +5881,14 @@ impl GameView {
 
     fn render_view(&mut self) {
         let Some(avatar) = self.avatar() else { return };
-        if self.camera.is_some_and(|c| c.2 != avatar) {
-            self.camera = None;
+        if self.rt.camera.is_some_and(|c| c.2 != avatar) {
+            self.rt.camera = None;
         }
         let outlined = self.outlined_tiles();
         let Ok(l) = &self.data else { return };
         // 鏡頭被移開時看那邊。跟著某人時，屋頂與地城依那個人判斷（Exult 用 camera actor）。
-        let watched = self.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n));
-        let (ax, ay) = watched.map_or_else(|| self.camera.map_or(avatar, |c| c.1), |n| n.cur);
+        let watched = self.rt.camera.and_then(|(npc, ..)| npc).and_then(|n| l.map.npcs.get(n));
+        let (ax, ay) = watched.map_or_else(|| self.rt.camera.map_or(avatar, |c| c.1), |n| n.cur);
         let above = watched.map_or(avatar, |n| n.cur);
         let az = watched.or_else(|| l.map.npcs.first()).map_or(0, |a| a.tz as i32);
         let (w, h) = ((self.view_w / (8 * self.scale) as f32) as i32, (self.view_h / (8 * self.scale) as f32) as i32);
@@ -5905,7 +5896,7 @@ impl GameView {
             return;
         }
         // 跟著人時，樓層每高兩層畫面往左上捲一格，人才留在中央；鏡頭指著固定位置時不調。
-        let raised = if watched.is_some() || self.camera.is_none() { az } else { 0 };
+        let raised = if watched.is_some() || self.rt.camera.is_none() { az } else { 0 };
         let cam = follow_tile((ax, ay), raised);
         let (dcx, dcy) = (rexult_data::map::delta(self.last_cam.0, cam.0), rexult_data::map::delta(self.last_cam.1, cam.1));
         // 還沒追上的位移以固定速度（一格 8 像素花一步的時間）縮小，新的一步再加上去；
@@ -5916,7 +5907,7 @@ impl GameView {
         let decay = |v: f32| v - v.signum() * v.abs().min(reach);
         self.glide = (decay(self.glide.0), decay(self.glide.1));
         // 畫面慢一點時兩三步才畫一次，一樣接著滑（Exult 也接受 3 格以內）。
-        if self.camera.is_none() && dcx.abs() <= 3 && dcy.abs() <= 3 {
+        if self.rt.camera.is_none() && dcx.abs() <= 3 && dcy.abs() <= 3 {
             self.glide = ((self.glide.0 + dcx as f32 * 8.0).clamp(-32.0, 32.0), (self.glide.1 + dcy as f32 * 8.0).clamp(-32.0, 32.0));
         } else {
             self.glide = (0.0, 0.0);

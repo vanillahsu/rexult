@@ -120,7 +120,7 @@ impl GameView {
         const TEMPORARY: u32 = 18;
         /// Exult 保留中心前後兩個區塊。
         const KEPT: i32 = 40;
-        let watched = self.camera.and_then(|(npc, ..)| npc);
+        let watched = self.rt.camera.and_then(|(npc, ..)| npc);
         let Ok(l) = &mut self.data else { return };
         let Some(center) = watched.and_then(|n| l.map.npcs.get(n)).or_else(|| l.map.npcs.first()).map(|n| n.cur) else { return };
         let Some(before) = self.cache_center.replace(center).filter(|&b| b != center) else { return };
@@ -215,7 +215,7 @@ impl GameView {
             self.dirty = true;
         }
         for (i, n) in l.map.npcs.iter_mut().enumerate().skip(1) {
-            let Some(s) = self.specials.get_mut(&i) else { continue };
+            let Some(s) = self.rt.specials.get_mut(&i) else { continue };
             s.teleport_wait = s.teleport_wait.saturating_sub(1);
             if s.invisible_left > 0 {
                 s.invisible_left -= 1;
@@ -262,12 +262,12 @@ impl GameView {
         let closed = &self.closed_doors;
         let sight = l.col.clear_line(src, target, z as i32, &|x, y| closed.contains(&(rexult_data::map::wrap(x), rexult_data::map::wrap(y))));
         let distance = rexult_data::map::delta(src.0, target.0).abs().max(rexult_data::map::delta(src.1, target.1).abs());
-        let cooling = self.specials.get(&i).is_some_and(|s| s.teleport_wait > 0);
+        let cooling = self.rt.specials.get(&i).is_some_and(|s| s.teleport_wait > 0);
 
         // 瞬移：離得遠時跳到聖者附近（4 次判定約每秒一次，各 1/4）。
         if can.teleport && distance > 1 && !cooling && sight && self.rand(16) == 0 {
             let wait = 8 + self.rand(8) as u16;
-            self.specials.entry(i).or_default().teleport_wait = wait;
+            self.rt.specials.entry(i).or_default().teleport_wait = wait;
             let aim = (target.0 + self.rand(8) as i32 - 4, target.1 + self.rand(8) as i32 - 4);
             let Some(spot) = self.free_spot(aim, z as i32, 3) else { return false };
             // 跳得太遠有一半機率失敗，讓玩家有機會逃。
@@ -296,7 +296,7 @@ impl GameView {
         }
         if can.invisible && !hidden && self.rand(300) < int {
             let left = 240 + self.rand(80) as u16;
-            self.specials.entry(i).or_default().invisible_left = left;
+            self.rt.specials.entry(i).or_default().invisible_left = left;
             if let Ok(l) = &mut self.data {
                 if let Some(n) = l.map.npcs.get_mut(i) {
                     n.flags |= INVISIBLE;

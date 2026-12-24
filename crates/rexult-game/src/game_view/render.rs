@@ -321,7 +321,7 @@ impl Render for GameView {
                                 }
                             }
                             "home" if t.rt.wizard_eye == 0 => {
-                                t.camera = None;
+                                t.rt.camera = None;
                                 t.dirty = true;
                                 cx.notify();
                             }

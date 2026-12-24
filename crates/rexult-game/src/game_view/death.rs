@@ -69,7 +69,7 @@ impl GameView {
             }
         }
         l.map.sync_npc_objects();
-        self.specials.remove(&num);
+        self.rt.specials.remove(&num);
         self.scripts.retain(|r| r.target != super::scripts::Target::Npc(num));
         self.calls.retain(|c| c.npc != Some(num));
         self.status = format!("{name}倒下了").into();
@@ -169,7 +169,7 @@ impl GameView {
 
     /// 聖者重傷：照 Exult `Main_actor::die`，交給死亡 usecode。
     pub(super) fn check_avatar_death(&mut self) {
-        if self.dying.is_some() {
+        if self.rt.dying.is_some() {
             return;
         }
         let kind = self.body_kind();
@@ -183,11 +183,11 @@ impl GameView {
         self.get_up();
         self.combat = false;
         self.rt.battle = 0;
-        self.auto = Default::default();
+        self.rt.auto = Default::default();
         self.path.clear();
         self.close_all();
         self.calls.push(call);
-        self.dying = Some(0);
+        self.rt.dying = Some(0);
         self.status = "你倒下了……".into();
     }
 
@@ -198,19 +198,19 @@ impl GameView {
         let Ok(l) = &mut self.data else { return };
         let r = &l.renderer;
         let Some(a) = l.map.npcs.first_mut() else { return };
-        if let Some(ticks) = self.dying {
+        if let Some(ticks) = self.rt.dying {
             if a.props[3] > 0 && !waiting {
-                self.dying = None;
+                self.rt.dying = None;
             } else if ticks > 200 && !waiting {
                 // 死亡 usecode 沒把人救回來（不該發生）：原地恢復。
                 a.props[3] = a.props[0].max(10);
-                self.dying = None;
+                self.rt.dying = None;
             } else {
-                self.dying = Some(ticks.saturating_add(1));
+                self.rt.dying = Some(ticks.saturating_add(1));
             }
         }
         let lying = a.facing + 13;
-        if self.dying.is_some() || a.out_cold() {
+        if self.rt.dying.is_some() || a.out_cold() {
             self.fainted = true;
             if a.frame != lying && r.has_frame(a.shape, lying) {
                 a.frame = lying;
@@ -226,15 +226,15 @@ impl GameView {
 
     /// 聖者現在能不能行動。
     pub(super) fn avatar_down(&self) -> bool {
-        self.dying.is_some() || self.napping.is_some() || self.data.as_ref().is_ok_and(|l| l.map.npcs.first().is_some_and(|a| a.out_cold()))
+        self.rt.dying.is_some() || self.napping.is_some() || self.data.as_ref().is_ok_and(|l| l.map.npcs.first().is_some_and(|a| a.out_cold()))
     }
 
     /// usecode 執行完後處理死亡與復活（物品清單套回之後才能動）。
     pub(super) fn settle_deaths(&mut self, cx: &mut Context<Self>) {
-        for num in std::mem::take(&mut self.deaths) {
+        for num in std::mem::take(&mut self.rt.deaths) {
             self.bury(num, cx);
         }
-        let revived = std::mem::take(&mut self.revivals);
+        let revived = std::mem::take(&mut self.rt.revivals);
         if !revived.is_empty() {
             for (num, body) in revived {
                 self.resurrect(num, body);

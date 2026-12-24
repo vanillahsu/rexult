@@ -118,7 +118,7 @@ impl GameView {
             let paralyzed = talk.npc_flag(num, PARALYZED);
             let spells = SPELLS.map(|s| talk.npc_flag(num, s.0));
             // 怪物自己施的隱形只記在遊戲這邊。
-            let own_invisible = self.specials.get(&i).is_some_and(|s| s.invisible_left > 0);
+            let own_invisible = self.rt.specials.get(&i).is_some_and(|s| s.invisible_left > 0);
             let mode = talk.attack_mode(num);
             let mut roll = |n: u32| self.rand(n);
             // Exult：60–120 秒。

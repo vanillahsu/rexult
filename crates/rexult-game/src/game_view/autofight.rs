@@ -16,19 +16,19 @@ pub(super) struct AutoFight {
 impl GameView {
     /// 聖者出一次手；離上一次太近就不動。
     pub(super) fn swing_at(&mut self, num: usize, cx: &mut Context<Self>) {
-        if self.auto.cooldown > 0 || self.paused() {
+        if self.rt.auto.cooldown > 0 || self.paused() {
             return;
         }
         let dex = self.data.as_ref().ok().and_then(|l| l.map.npcs.first()).map_or(1, |a| a.props[1]);
-        self.auto.cooldown = swing_ticks(dex);
+        self.rt.auto.cooldown = swing_ticks(dex);
         self.attack(num, cx);
     }
 
     pub(super) fn auto_fight(&mut self, cx: &mut Context<Self>) {
         // 戰鬥模式關掉也要倒數，否則切一下就能連打。
-        self.auto.cooldown = self.auto.cooldown.saturating_sub(1);
+        self.rt.auto.cooldown = self.rt.auto.cooldown.saturating_sub(1);
         if !self.combat {
-            self.auto.target = None;
+            self.rt.auto.target = None;
             return;
         }
         // 施法等動作播放中不打斷。
@@ -43,10 +43,10 @@ impl GameView {
         let mut dice = vec![self.rand(1 << 16), self.rand(1 << 16)];
         let in_dungeon = self.avatar_in_dungeon();
         let Ok(l) = &self.data else { return };
-        let finishing = self.auto.finish.filter(|&i| self.auto.target == Some(i) && l.map.npcs.get(i).is_some_and(|n| !n.unused && n.knocked_out()));
-        self.auto.finish = finishing;
-        self.auto.target = finishing.or_else(|| avatar_target(&l.map.npcs, self.auto.target, in_dungeon, &mut |n| dice.pop().unwrap_or(0) % n.max(1)));
-        let Some(i) = self.auto.target else { return };
+        let finishing = self.rt.auto.finish.filter(|&i| self.rt.auto.target == Some(i) && l.map.npcs.get(i).is_some_and(|n| !n.unused && n.knocked_out()));
+        self.rt.auto.finish = finishing;
+        self.rt.auto.target = finishing.or_else(|| avatar_target(&l.map.npcs, self.rt.auto.target, in_dungeon, &mut |n| dice.pop().unwrap_or(0) % n.max(1)));
+        let Some(i) = self.rt.auto.target else { return };
         let (Some(a), Some(t)) = (l.map.npcs.first(), l.map.npcs.get(i)) else { return };
         let (from, to, z, to_z, num) = (a.cur, t.cur, a.tz as i32, t.tz as i32, t.num);
         let (from_i, to_i) = ((from.0 as i32, from.1 as i32), (to.0 as i32, to.1 as i32));

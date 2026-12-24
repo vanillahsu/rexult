@@ -15,17 +15,17 @@ const SIGHT: (u16, u16) = (30, 23);
 
 impl GameView {
     pub(super) fn arm_trap(&mut self, egg: usize) {
-        if !self.traps.iter().any(|t| t.egg == egg) {
-            self.traps.push(Trap { egg, wait: 0 });
+        if !self.rt.traps.iter().any(|t| t.egg == egg) {
+            self.rt.traps.push(Trap { egg, wait: 0 });
         }
     }
 
     /// 到時間的陷阱發射一發。
     pub(super) fn traps_tick(&mut self) {
-        if self.traps.is_empty() {
+        if self.rt.traps.is_empty() {
             return;
         }
-        let mut traps = std::mem::take(&mut self.traps);
+        let mut traps = std::mem::take(&mut self.rt.traps);
         let rng = &mut self.rng;
         let mut roll = |n: u32| next(rng, n);
         let Ok(l) = &self.data else { return };
@@ -48,21 +48,21 @@ impl GameView {
             // 間隔以 200ms 為單位，我們一個 tick 是 250ms。
             t.wait = ((egg.data2 >> 8) as u32 * 200 / 250).max(1);
             let speed = weapon.map_or(4, |s| s.speed);
-            self.missiles.extend(trap::launch(egg, &l.map.npcs, &l.col, &self.closed_doors, range, speed, &mut roll));
+            self.rt.missiles.extend(trap::launch(egg, &l.map.npcs, &l.col, &self.closed_doors, range, speed, &mut roll));
             repeats
         });
-        self.traps = traps;
+        self.rt.traps = traps;
     }
 
     /// 飛行中的飛彈前進一步（每 100ms），打中就扣血。世界暫停時停在半空。
     pub(super) fn missile_tick(&mut self, cx: &mut Context<Self>) {
-        if (self.missiles.is_empty() && self.flights.is_empty() && self.vortices.is_empty()) || self.talking || self.choosing || self.rt.time_stop > 0 || self.dying.is_some() {
+        if (self.rt.missiles.is_empty() && self.rt.flights.is_empty() && self.rt.vortices.is_empty()) || self.talking || self.choosing || self.rt.time_stop > 0 || self.rt.dying.is_some() {
             return;
         }
-        self.flights.retain_mut(rexult_data::projectile::Shot::advance);
+        self.rt.flights.retain_mut(rexult_data::projectile::Shot::advance);
         self.vortex_tick(cx);
         let worn = self.worn_shapes();
-        let mut missiles = std::mem::take(&mut self.missiles);
+        let mut missiles = std::mem::take(&mut self.rt.missiles);
         let mut dead = Vec::new();
         let mut wounds = Vec::new();
         let mut immune = Vec::new();
@@ -102,7 +102,7 @@ impl GameView {
             }
             false
         });
-        self.missiles = missiles;
+        self.rt.missiles = missiles;
         for i in immune {
             self.blocked_now(i, false);
         }

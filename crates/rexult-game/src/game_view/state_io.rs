@@ -9,12 +9,12 @@ impl GameView {
         }
         // 劇情播到一半的狀態（排著的 script、替身）不在存檔裡。
         // 觀看畫面（水晶球等）的收尾靠場上的臨時角色，存了讀回來會卡住。
-        if self.frozen(cx) || self.camera.is_some() || !self.walks.is_empty() {
+        if self.frozen(cx) || self.rt.camera.is_some() || !self.walks.is_empty() {
             self.status = "劇情進行中，不能存檔".into();
             cx.notify();
             return;
         }
-        if self.dying.is_some() || self.napping.is_some() {
+        if self.rt.dying.is_some() || self.napping.is_some() {
             self.status = "現在不能存檔".into();
             cx.notify();
             return;
@@ -156,26 +156,24 @@ impl GameView {
 
     /// 把存檔內容套到目前的世界。
     pub(super) fn apply_save(&mut self, sd: rexult_data::save::SaveData, cx: &mut Context<Self>) {
-        self.dying = None;
+        self.rt = WorldRuntime::default();
         self.fainted = false;
         self.fade = Default::default();
         self.get_up();
-        self.rt.slept.clear();
         self.guards_wanted = false;
         self.theft = Default::default();
         self.moves.clear();
         self.runs.clear();
         self.walks.clear();
         self.effects.clear();
-        (self.rt.lightning, self.rt.quake) = (0, 0);
         self.restart = false;
         // 讀得到存檔才丟掉正在播的 script；NPC 解除控制。
         self.scripts.clear();
         self.calls.clear();
         self.item_calls.clear();
-        self.specials.clear();
+        self.rt.specials.clear();
         self.rt.fires.clear();
-        self.auto = Default::default();
+        self.rt.auto = Default::default();
         self.mark_scripted();
         let Ok(l) = &mut self.data else { return };
         sd.apply_world(&mut l.map);
@@ -195,7 +193,7 @@ impl GameView {
             // 舊存檔沒記船：至少不要停在行進中。
             None => l.map.barges.iter_mut().for_each(|b| b.moving = false),
         }
-        (self.light, self.ambient, self.rt.time_stop, self.camera) = (0, false, 0, None);
+        (self.light, self.ambient, self.rt.time_stop, self.rt.camera) = (0, false, 0, None);
         self.cache_center = None;
         self.rt.wizard_eye = 0;
         self.opened_doors.clear();
@@ -358,11 +356,10 @@ impl GameView {
         }
         self.path.clear();
         self.session = None;
-        self.traps.clear();
-        self.missiles.clear();
-        self.flights.clear();
-        self.vortices.clear();
         self.rt = WorldRuntime::default();
+        self.walks.clear();
+        self.moves.clear();
+        self.runs.clear();
         self.forget_gore();
         self.hurt = Default::default();
         self.sounds.clear();
@@ -402,15 +399,6 @@ impl GameView {
             }
             l.map.sync_npc_objects();
         }
-        self.deaths.clear();
-        self.revivals.clear();
-        self.specials.clear();
-        self.walks.clear();
-        self.moves.clear();
-        self.runs.clear();
-        self.camera = None;
-        self.dying = None;
-        self.auto = Default::default();
         self.restore_tasks(sd.tasks.as_ref());
         self.drag = None;
         if std::mem::take(&mut self.choosing) {

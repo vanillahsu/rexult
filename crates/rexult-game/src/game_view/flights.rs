@@ -47,7 +47,7 @@ impl GameView {
             z += l.infos.dims(n.shape, n.frame).2 * 3 / 4;
         }
         let speed = l.shots.get(&shot.weapon).filter(|_| shot.sprite.is_none()).map_or(SPEED, |w| w.speed);
-        self.flights.push(Shot::new(shape, frame, (x, y), shot.to, z).flying(speed, l.looks.spin(shot.weapon), shot.returns));
+        self.rt.flights.push(Shot::new(shape, frame, (x, y), shot.to, z).flying(speed, l.looks.spin(shot.weapon), shot.returns));
         self.dirty = true;
         let distance = rexult_data::map::delta(x, shot.to.0).abs().max(rexult_data::map::delta(y, shot.to.1).abs());
         Some(1 + super::sounds::arrival_ticks(distance, speed))
@@ -56,10 +56,10 @@ impl GameView {
     /// 這一刻所有要蓋在畫面上的圖：特效、飛行物、陷阱飛彈。
     pub(super) fn overlays(&self) -> Vec<Sprite> {
         let mut out = self.effects.clone();
-        out.extend(self.flights.iter().map(Shot::picture));
+        out.extend(self.rt.flights.iter().map(Shot::picture));
         out.extend(self.vortex_pictures());
         let Ok(l) = &self.data else { return out };
-        out.extend(self.missiles.iter().filter_map(|m| {
+        out.extend(self.rt.missiles.iter().filter_map(|m| {
             let shape = l.looks.trap_sprite(m.weapon);
             let from = (i32::from(m.from.0), i32::from(m.from.1));
             let mut frame = projectile::first_frame(l.renderer.shape_frames(shape), l.explosives.contains_key(&m.weapon), from, m.to)?;
