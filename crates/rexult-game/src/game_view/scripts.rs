@@ -240,8 +240,6 @@ struct Effects {
     taken: Vec<(ContRef, usize)>,
     /// 門變了：只要重算關著的門。
     doors: bool,
-    /// 會擋路的一般物件變了：要重建整張碰撞表（很慢，約 0.4 秒）。
-    collision: bool,
 }
 
 fn chunk_of(x: u16, y: u16) -> usize {
@@ -278,8 +276,10 @@ impl World<'_> {
         }
         let (a, b) = (self.l.infos.get(old.shape), self.l.infos.get(new.shape));
         self.fx.doors |= a.door || b.door;
-        // 換影格不影響碰撞表（和 `finish_object` 相同）。
-        self.fx.collision |= ((a.solid && !a.door) || (b.solid && !b.door)) && (old.shape, old.tz) != (new.shape, new.tz);
+        // 換影格不影響碰撞表（和 `finish_object` 相同）；形狀、位置或高度變了就增量更新。
+        if ((a.solid && !a.door) || (b.solid && !b.door)) && (old.tx, old.ty, old.tz, old.shape) != (new.tx, new.ty, new.tz, new.shape) {
+            std::sync::Arc::make_mut(&mut self.l.col).move_objects(&[old], &[new], &self.l.infos);
+        }
         self.fx.changed = true;
         let new_ci = chunk_of(new.tx, new.ty);
         if new_ci != ci && new_ci < self.l.map.objects.len() {
@@ -462,7 +462,9 @@ impl ScriptWorld for World<'_> {
         let o = self.l.map.objects[ci].remove(i);
         let info = self.l.infos.get(o.shape);
         self.fx.doors |= info.door;
-        self.fx.collision |= info.solid && !info.door;
+        if info.solid && !info.door {
+            std::sync::Arc::make_mut(&mut self.l.col).move_objects(&[o], &[], &self.l.infos);
+        }
         self.fx.changed = true;
     }
 
@@ -1298,11 +1300,8 @@ impl GameView {
             *wait = script.step(&mut w, false);
         }
         self.scripts.retain(|r| !r.script.done());
-        if fx.doors || fx.collision {
+        if fx.doors {
             self.closed_doors = l.map.closed_door_tiles(&l.infos);
-        }
-        if fx.collision {
-            l.col = std::sync::Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
         }
         if fx.changed {
             l.map.sync_npc_objects();
