@@ -450,6 +450,40 @@ impl Render for GameView {
                             "S：存檔欄位　Ctrl-S／Ctrl-R（或 F5／F9）：快速存讀檔　Cmd-Ctrl-F／Alt-Enter：全螢幕　V：畫質　Shift-V：音樂與語音開關",
                             "Ctrl-H（或 F2）：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　Ctrl-Alt-M（或 F3）：傳送地圖　Ctrl-Alt-D（或 Shift-F3）：小地圖 PNG",
                         ];
+                        let (mv, sv, vv) = self.music.volumes();
+                        let vol_row = |label: &'static str, idx: usize, val: f32, cx: &mut Context<Self>| {
+                            let pct = (val * 100.0).round() as u32;
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().text_sm().w(px(40.0)).child(label))
+                                .child(Button::new(("vol-dec", idx)).label("−").on_click(cx.listener(move |t, _, _, cx| {
+                                    let (mut m, mut s, mut v) = t.music.volumes();
+                                    let target = match idx {
+                                        0 => &mut m,
+                                        1 => &mut s,
+                                        _ => &mut v,
+                                    };
+                                    *target = ((*target * 10.0).round() - 1.0).clamp(0.0, 10.0) / 10.0;
+                                    t.music.set_volumes(m, s, v);
+                                    t.save_prefs();
+                                    cx.notify();
+                                })))
+                                .child(div().text_sm().w(px(42.0)).child(format!("{pct}%")))
+                                .child(Button::new(("vol-inc", idx)).label("+").on_click(cx.listener(move |t, _, _, cx| {
+                                    let (mut m, mut s, mut v) = t.music.volumes();
+                                    let target = match idx {
+                                        0 => &mut m,
+                                        1 => &mut s,
+                                        _ => &mut v,
+                                    };
+                                    *target = ((*target * 10.0).round() + 1.0).clamp(0.0, 10.0) / 10.0;
+                                    t.music.set_volumes(m, s, v);
+                                    t.save_prefs();
+                                    cx.notify();
+                                })))
+                        };
+                        let vol_controls = h_flex().gap_4().pt_1().child(vol_row("配樂", 0, mv, cx)).child(vol_row("音效", 1, sv, cx)).child(vol_row("語音", 2, vv, cx));
                         d.child(
                             v_flex()
                                 .absolute()
@@ -460,7 +494,8 @@ impl Render for GameView {
                                 .bg(cx.theme().background)
                                 .border_1()
                                 .border_color(border)
-                                .children(lines.into_iter().enumerate().map(|(i, t)| div().text_sm().when(i == 0, |d| d.font_weight(FontWeight::BOLD)).child(t))),
+                                .children(lines.into_iter().enumerate().map(|(i, t)| div().text_sm().when(i == 0, |d| d.font_weight(FontWeight::BOLD)).child(t)))
+                                .child(vol_controls),
                         )
                     })
                     .children(gumps_ui)
