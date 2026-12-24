@@ -163,7 +163,8 @@ fn format_save_report(raw: &[u8]) -> R<String> {
     let mut out = String::new();
     let slot = (sd.clock % 1440) / 180;
     let _ = writeln!(out, "format={version} bytes={}", raw.len());
-    let _ = writeln!(out, "avatar=({}, {}, {}) facing={} clock={} slot={slot} female={}", sd.avatar.0, sd.avatar.1, sd.avatar.2, sd.facing, sd.clock, sd.female);
+    let avatar_oob = if sd.avatar.0 >= 3072 || sd.avatar.1 >= 3072 { " [WARN: OUT OF BOUNDS]" } else { "" };
+    let _ = writeln!(out, "avatar=({}, {}, {}) facing={} clock={} slot={slot} female={}{avatar_oob}", sd.avatar.0, sd.avatar.1, sd.avatar.2, sd.facing, sd.clock, sd.female);
     if let Some(w) = &sd.world {
         let _ = writeln!(out, "world: day={} light={} ambient={} combat={} music={:?} foes={:?} eggs={} timers={}", w.day, w.light, w.ambient, w.combat, w.music, w.foes, w.eggs.len(), w.timers.len());
     }
@@ -213,6 +214,25 @@ fn format_save_report(raw: &[u8]) -> R<String> {
                     let _ = writeln!(out, "  npc {num}: place.kind={kind} pos={pos:?} sched_kinds={sched_kinds:?} [WARN: SCHEDULE MISMATCH]");
                 }
             }
+        }
+        let oob_npcs: Vec<_> = places.iter().filter(|p| p.pos.0 >= 3072 || p.pos.1 >= 3072).collect();
+        if !oob_npcs.is_empty() {
+            let _ = writeln!(out, "out_of_bounds_npcs ({}):", oob_npcs.len());
+            for p in oob_npcs {
+                let _ = writeln!(out, "  npc {}: pos={:?} [WARN: OUT OF BOUNDS]", p.num, p.pos);
+            }
+        }
+    }
+    let mut temp_counts: std::collections::HashMap<(u16, u16, u8, u16, u8), usize> = std::collections::HashMap::new();
+    for o in sd.objects.iter().filter(|o| o.temporary) {
+        *temp_counts.entry((o.tx, o.ty, o.tz, o.shape, o.frame)).or_default() += 1;
+    }
+    let mut dup_temps: Vec<_> = temp_counts.into_iter().filter(|&(_, c)| c > 1).collect();
+    if !dup_temps.is_empty() {
+        dup_temps.sort_by_key(|&(k, _)| k);
+        let _ = writeln!(out, "duplicate_temporary_objects ({}):", dup_temps.len());
+        for ((tx, ty, tz, shape, frame), count) in dup_temps.iter().take(20) {
+            let _ = writeln!(out, "  ({tx}, {ty}, {tz}) shape={shape} frame={frame} count={count} [WARN: DUPLICATE TEMP]");
         }
     }
     Ok(out)
@@ -784,5 +804,19 @@ mod tests {
         sd.npc_schedules = Some(vec![(1, vec![ScheduleEntry { slot: 0, kind: 11, tx: 802, ty: 2266 }])]);
         let report = super::format_save_report(&sd.to_bytes()).unwrap();
         assert!(report.contains("[WARN: SCHEDULE MISMATCH]"));
+    }
+
+    #[test]
+    fn format_save_report_flags_oob_and_duplicate_temp_objects() {
+        use rexult_data::map::{FixedObject, ObjKind};
+        use rexult_data::save::{SaveData, SavedPlace};
+        let mut sd = SaveData { clock: 100, avatar: (3100, 100, 0), facing: 0, ..SaveData::default() };
+        sd.npc_places = Some(vec![SavedPlace { num: 3, pos: (50, 4000, 0), kind: 11, alignment: 0, held: false }]);
+        let obj = FixedObject { kind: ObjKind::Loose, tx: 10, ty: 20, tz: 0, shape: 377, frame: 0, quality: 0, temporary: true };
+        sd.objects = vec![obj, obj];
+        let report = super::format_save_report(&sd.to_bytes()).unwrap();
+        assert!(report.contains("[WARN: OUT OF BOUNDS]"));
+        assert!(report.contains("out_of_bounds_npcs (1):"));
+        assert!(report.contains("[WARN: DUPLICATE TEMP]"));
     }
 }

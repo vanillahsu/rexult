@@ -71,7 +71,7 @@ impl GameView {
             for row in active_rows {
                 list = list.child(row);
             }
-            if !done_rows.is_empty() {
+            if !done_rows.is_empty() && self.show_guide_done {
                 list = list.child(div().pt_1().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child("已完成"));
                 for row in done_rows {
                     list = list.child(row);
@@ -113,10 +113,18 @@ impl GameView {
                         .text_color(ink)
                         .child(div().text_lg().font_weight(FontWeight::BOLD).child(heading))
                         .child(list)
-                        .child(h_flex().gap_2().child(theme::parchment_btn("guide-close", "關閉").on_click(cx.listener(|t, _, _, cx| {
-                            t.show_guide = false;
-                            cx.notify();
-                        })))),
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(theme::parchment_btn("guide-done-toggle", if self.show_guide_done { "隱藏已完成" } else { "顯示已完成" }).on_click(cx.listener(|t, _, _, cx| {
+                                    t.show_guide_done = !t.show_guide_done;
+                                    cx.notify();
+                                })))
+                                .child(theme::parchment_btn("guide-close", "關閉").on_click(cx.listener(|t, _, _, cx| {
+                                    t.show_guide = false;
+                                    cx.notify();
+                                }))),
+                        ),
                 )
                 .into_any_element(),
         )
