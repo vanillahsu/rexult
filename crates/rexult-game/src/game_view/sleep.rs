@@ -1,7 +1,5 @@
 //! 睡床：usecode 的 `nap_time` 讓聖者躺到床上，再跑睡覺 usecode（淡出、回復、時間快轉、醒來）。
 
-use std::sync::Arc;
-
 use super::{scripts::Call, GameView, Loaded};
 use gpui_kit::Context;
 
@@ -123,7 +121,6 @@ impl GameView {
                 let r = &l.renderer;
                 l.map.apply_poses(&|s, f| r.has_frame(s, f));
                 l.map.sync_npc_objects();
-                l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
                 l.map.settle_heights(&l.col);
             }
         }

@@ -67,14 +67,16 @@ impl GameView {
     fn explode(&mut self, at: (u16, u16, u8), keg: bool, weapon: u16, ammo: Option<u16>, strength: i64, cx: &mut Context<Self>) {
         let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
         let (sprite, sound) = explosion_look(kind, ammo.filter(|&a| explosion_look(kind, a).1.is_some()).unwrap_or(weapon));
-        if keg {
+        let removed_keg = if keg {
             let Ok(l) = &mut self.data else { return };
             let chunk = (at.1 as usize / 16) * 192 + at.0 as usize / 16;
             let Some(list) = l.map.objects.get_mut(chunk) else { return };
             // 桶子已經被搬走或炸掉了。
             let Some(i) = list.iter().position(|o| o.shape == KEG && (o.tx, o.ty, o.tz) == at) else { return };
-            list.remove(i);
-        }
+            Some(list.remove(i))
+        } else {
+            None
+        };
         let Some(struck) = self.hurt_around(at, sprite, weapon, ammo, strength, false) else { return };
         let rng = &mut self.rng;
         let mut roll = |n: u32| {
@@ -115,8 +117,10 @@ impl GameView {
         }
         self.rt.broken.extend(broken.iter().map(|c| (c.at.0, c.at.1, c.at.2, c.shape)));
         self.calls.extend(broken);
-        if l.infos.get(KEG).solid {
-            l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
+        if let Some(removed) = removed_keg {
+            if l.infos.get(KEG).solid {
+                Arc::make_mut(&mut l.col).move_objects(&[removed], &[], &l.infos);
+            }
         }
         self.add_effect(Sprite::once(sprite, (at.0 as i32, at.1 as i32, at.2 as i32)));
         if let Some(n) = sound {

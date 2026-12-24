@@ -1314,7 +1314,7 @@ impl GameView {
             return;
         }
         if gone.iter().any(|o| l.infos.get(o.shape).solid) {
-            l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
+            Arc::make_mut(&mut l.col).move_objects(&gone, &[], &l.infos);
             self.closed_doors = l.map.closed_door_tiles(&l.infos);
         }
         self.open.retain(|o| !matches!(o.r.root, Root::World(k) if gone.iter().any(|g| (g.tx, g.ty, g.tz, g.shape) == k)));
