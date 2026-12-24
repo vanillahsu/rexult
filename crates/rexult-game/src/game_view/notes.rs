@@ -47,7 +47,7 @@ impl GameView {
         let total = self.notebook.notes.len();
         let pages = total.div_ceil(PER_PAGE).max(1);
         let page = self.notes_page.min(pages - 1);
-        let ink = rgb(0x2b1a0a);
+        let ink = rgb(theme::PARCHMENT_INK);
         let mut list = v_flex().gap_2().w(px(460.0));
         if total == 0 {
             let hint = if self.autonotes.is_empty() { "還沒有筆記。（譯文資料夾裡沒有 autonotes 檔，所以不會自動記。）" } else { "還沒有筆記。" };
@@ -56,7 +56,7 @@ impl GameView {
         for n in self.notebook.notes.iter().skip(page * PER_PAGE).take(PER_PAGE) {
             list = list.child(
                 v_flex()
-                    .child(div().text_xs().text_color(rgb(0x7a5a2c)).child(format!("第 {} 天 {:02}:{:02}　位置 {}, {}", n.day, n.hour, n.minute, n.at.0, n.at.1)))
+                    .child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child(format!("第 {} 天 {:02}:{:02}　位置 {}, {}", n.day, n.hour, n.minute, n.at.0, n.at.1)))
                     .child(div().text_sm().child(n.text.clone())),
             );
         }
@@ -72,7 +72,7 @@ impl GameView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::rgba(0x00000099))
+                .bg(gpui::rgba(theme::BACKDROP))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|t, _, _, cx| {
@@ -84,25 +84,25 @@ impl GameView {
                     v_flex()
                         .gap_3()
                         .p_5()
-                        .bg(rgb(0xe8dab0))
+                        .bg(rgb(theme::PARCHMENT_BG))
                         .border_2()
-                        .border_color(rgb(0x6b4a1c))
-                        .rounded_md()
+                        .border_color(rgb(theme::PARCHMENT_BORDER))
+                        .rounded_sm()
                         .text_color(ink)
                         .child(div().text_lg().font_weight(FontWeight::BOLD).child(format!("筆記本（{}／{}）", page + 1, pages)))
                         .child(list)
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(Button::new("notes-prev").label("上一頁").on_click(cx.listener(|t, _, _, cx| {
+                                .child(theme::parchment_btn("notes-prev", "上一頁").on_click(cx.listener(|t, _, _, cx| {
                                     t.notes_page = t.notes_page.saturating_sub(1);
                                     cx.notify();
                                 })))
-                                .child(Button::new("notes-next").label("下一頁").on_click(cx.listener(move |t, _, _, cx| {
+                                .child(theme::parchment_btn("notes-next", "下一頁").on_click(cx.listener(move |t, _, _, cx| {
                                     t.notes_page = (t.notes_page + 1).min(pages - 1);
                                     cx.notify();
                                 })))
-                                .child(Button::new("notes-close").label("關閉（N）").on_click(cx.listener(|t, _, _, cx| {
+                                .child(theme::parchment_btn("notes-close", "關閉（N）").on_click(cx.listener(|t, _, _, cx| {
                                     t.show_notes = false;
                                     cx.notify();
                                 }))),

@@ -56,8 +56,6 @@ impl Render for GameView {
         if !self.talking && !naming && !searching && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
         let talking = self.talking;
         // 對話時收起視窗；等目標時留著，才點得到人像（Exult 也是）。
         let gumps_ui = if talking && !self.talk.read(cx).targeting() { Vec::new() } else { self.build_gumps(cx) };
@@ -65,38 +63,34 @@ impl Render for GameView {
 
         v_flex()
             .size_full()
-            .p_3()
-            .gap_2()
+            .bg(rgb(theme::BG_WORLD))
             .child(
                 h_flex()
-                    .gap_3()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
                     .items_center()
+                    .bg(rgb(theme::HUD_BG))
+                    .border_b_1()
+                    .border_color(rgb(theme::HUD_BORDER))
                     // 開場畫面沒有工具列（留著位置，進遊戲時畫面大小不變）。
                     .when(self.choosing, |d| d.invisible())
-                    .child(div().font_weight(FontWeight::BOLD).child(format!("遊戲時間 {clock}")))
-                    .child(div().text_sm().text_color(muted).child(self.status.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(rgb(theme::HUD_TEXT)).child(clock))
+                    .child(div().text_xs().text_color(rgb(theme::HUD_MUTED)).child(self.hp_text()))
+                    .child(div().text_xs().text_color(rgb(0xd6c39c)).child(self.status.clone()))
                     .child(div().flex_1())
-                    .child(Button::new("save").label("存檔（Ctrl-S）").on_click(cx.listener(|t, _, _, cx| t.save_game(cx))))
-                    .child(Button::new("load").label("讀檔（Ctrl-R）").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
-                    .child(Button::new("music-prev").label("◀").on_click(cx.listener(|t, _, _, cx| {
-                        t.music.step(-1);
+                    .child(theme::wood_btn("inv", format!("背包 {}", self.pack_count()), self.show_inventory).on_click(cx.listener(|t, _, _, cx| {
+                        t.show_inventory = !t.show_inventory;
                         cx.notify();
                     })))
-                    .child(div().text_sm().child(match (self.music.current, self.music.status.is_empty()) {
-                        (Some(c), _) => format!("曲 {c}"),
-                        (None, true) => "無曲".to_string(),
-                        (None, false) => self.music.status.clone(),
-                    }))
-                    .child(Button::new("music-next").label("▶").on_click(cx.listener(|t, _, _, cx| {
-                        t.music.step(1);
+                    .child(theme::wood_btn("spells", "法術", self.show_spells).on_click(cx.listener(|t, _, _, cx| t.toggle_spells(cx))))
+                    .child(theme::wood_btn("stats", "狀態", self.show_stats).on_click(cx.listener(|t, _, _, cx| {
+                        t.show_stats = !t.show_stats;
                         cx.notify();
                     })))
-                    .child(Button::new("music").label(if self.music.muted { "音樂：關（M）" } else { "音樂：開（M）" }).on_click(cx.listener(|t, _, _, cx| {
-                        let m = !t.music.muted;
-                        t.music.set_muted(m);
-                        cx.notify();
-                    })))
-                    .child(Button::new("combat").label(if self.combat { "戰鬥：開（C）" } else { "戰鬥：關（C）" }).on_click(cx.listener(|t, _, _, cx| {
+                    .child(theme::wood_btn("notes", if self.notes_new { "筆記＊" } else { "筆記" }, self.show_notes).on_click(cx.listener(|t, _, _, cx| t.toggle_notes(cx))))
+                    .child(theme::wood_btn("guide", "攻略", self.show_guide).on_click(cx.listener(|t, _, _, cx| t.toggle_guide(cx))))
+                    .child(theme::wood_btn("combat", if self.combat { "戰鬥中" } else { "戰鬥" }, self.combat).on_click(cx.listener(|t, _, _, cx| {
                         t.combat = !t.combat;
                         t.combat_paused = false;
                         if t.combat {
@@ -105,26 +99,11 @@ impl Render for GameView {
                         }
                         cx.notify();
                     })))
-                    .child(div().text_sm().child(self.hp_text()))
-                    .child(Button::new("saves").label("存檔（O）").on_click(cx.listener(|t, _, _, cx| t.toggle_saves(cx))))
-                    .child(Button::new("help").label("說明（H）").on_click(cx.listener(|t, _, _, cx| {
+                    .child(theme::wood_btn("saves", "存檔", self.saves.is_open()).on_click(cx.listener(|t, _, _, cx| t.toggle_saves(cx))))
+                    .child(theme::wood_btn("help", "設定", self.show_help).on_click(cx.listener(|t, _, _, cx| {
                         t.show_help = !t.show_help;
                         cx.notify();
-                    })))
-                    .child(Button::new("stats").label("狀態（P）").on_click(cx.listener(|t, _, _, cx| {
-                        t.show_stats = !t.show_stats;
-                        cx.notify();
-                    })))
-                    .child(Button::new("notes").label(if self.notes_new { "筆記（N）＊" } else { "筆記（N）" }).on_click(cx.listener(|t, _, _, cx| t.toggle_notes(cx))))
-                    .child(Button::new("guide").label("攻略").on_click(cx.listener(|t, _, _, cx| t.toggle_guide(cx))))
-                    .child(Button::new("spells").label("法術（B）").on_click(cx.listener(|t, _, _, cx| {
-                        t.toggle_spells(cx);
-                    })))
-                    .child(Button::new("inv").label(format!("背包（I）{}", self.pack_count())).on_click(cx.listener(|t, _, _, cx| {
-                        t.show_inventory = !t.show_inventory;
-                        cx.notify();
-                    })))
-                    .child(Button::new("talk").label("對話（空白鍵）").on_click(cx.listener(|t, _, _, cx| t.talk_nearby(cx)))),
+                    }))),
             )
             .child(
                 div()
@@ -150,7 +129,7 @@ impl Render for GameView {
                     .h(px(self.view_h))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(border)
+                    .border_color(rgb(theme::HUD_BORDER))
                     .bg(rgb(0x000000))
                     .when_some(self.image.clone(), |d, im| d.child(img(im).w(px(self.view_w)).h(px(self.view_h))))
                     .when(dark > 0.0, |d| d.child(div().absolute().top_0().left_0().w(px(self.view_w)).h(px(self.view_h)).bg(gpui::black().opacity(dark))))
@@ -451,13 +430,18 @@ impl Render for GameView {
                             "Ctrl-H（或 F2）：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　Ctrl-Alt-M（或 F3）：傳送地圖　Ctrl-Alt-D（或 Shift-F3）：小地圖 PNG",
                         ];
                         let (mv, sv, vv) = self.music.volumes();
+                        let track_label = match (self.music.current, self.music.status.is_empty()) {
+                            (Some(c), _) => format!("曲 {c}"),
+                            (None, true) => "無曲".to_string(),
+                            (None, false) => self.music.status.clone(),
+                        };
                         let vol_row = |label: &'static str, idx: usize, val: f32, cx: &mut Context<Self>| {
                             let pct = (val * 100.0).round() as u32;
                             h_flex()
-                                .gap_2()
+                                .gap_1()
                                 .items_center()
-                                .child(div().text_sm().w(px(40.0)).child(label))
-                                .child(Button::new(("vol-dec", idx)).label("−").on_click(cx.listener(move |t, _, _, cx| {
+                                .child(div().text_xs().w(px(34.0)).text_color(rgb(theme::PARCHMENT_MUTED)).child(label))
+                                .child(theme::parchment_btn(("vol-dec", idx), "−").on_click(cx.listener(move |t, _, _, cx| {
                                     let (mut m, mut s, mut v) = t.music.volumes();
                                     let target = match idx {
                                         0 => &mut m,
@@ -469,8 +453,8 @@ impl Render for GameView {
                                     t.save_prefs();
                                     cx.notify();
                                 })))
-                                .child(div().text_sm().w(px(42.0)).child(format!("{pct}%")))
-                                .child(Button::new(("vol-inc", idx)).label("+").on_click(cx.listener(move |t, _, _, cx| {
+                                .child(div().text_xs().w(px(38.0)).text_center().child(format!("{pct}%")))
+                                .child(theme::parchment_btn(("vol-inc", idx), "+").on_click(cx.listener(move |t, _, _, cx| {
                                     let (mut m, mut s, mut v) = t.music.volumes();
                                     let target = match idx {
                                         0 => &mut m,
@@ -483,19 +467,65 @@ impl Render for GameView {
                                     cx.notify();
                                 })))
                         };
+                        let sys_row = h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(theme::parchment_btn("save", "快速存檔 (F5)").on_click(cx.listener(|t, _, _, cx| t.save_game(cx))))
+                            .child(theme::parchment_btn("load", "快速讀檔 (F9)").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
+                            .child(theme::parchment_btn("music-prev", "◀").on_click(cx.listener(|t, _, _, cx| {
+                                t.music.step(-1);
+                                cx.notify();
+                            })))
+                            .child(div().text_xs().child(track_label))
+                            .child(theme::parchment_btn("music-next", "▶").on_click(cx.listener(|t, _, _, cx| {
+                                t.music.step(1);
+                                cx.notify();
+                            })))
+                            .child(theme::parchment_btn("music", if self.music.muted { "音樂：關" } else { "音樂：開" }).on_click(cx.listener(|t, _, _, cx| {
+                                let m = !t.music.muted;
+                                t.music.set_muted(m);
+                                cx.notify();
+                            })));
                         let vol_controls = h_flex().gap_4().pt_1().child(vol_row("配樂", 0, mv, cx)).child(vol_row("音效", 1, sv, cx)).child(vol_row("語音", 2, vv, cx));
                         d.child(
-                            v_flex()
+                            div()
+                                .id("help-overlay")
+                                .occlude()
                                 .absolute()
-                                .top_2()
-                                .left_2()
-                                .p_2()
-                                .gap_1()
-                                .bg(cx.theme().background)
-                                .border_1()
-                                .border_color(border)
-                                .children(lines.into_iter().enumerate().map(|(i, t)| div().text_sm().when(i == 0, |d| d.font_weight(FontWeight::BOLD)).child(t)))
-                                .child(vol_controls),
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(gpui::rgba(theme::BACKDROP))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|t, _, _, cx| {
+                                        t.show_help = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    v_flex()
+                                        .p_5()
+                                        .gap_2()
+                                        .bg(rgb(theme::PARCHMENT_BG))
+                                        .border_2()
+                                        .border_color(rgb(theme::PARCHMENT_BORDER))
+                                        .rounded_sm()
+                                        .text_color(rgb(theme::PARCHMENT_INK))
+                                        .child(div().text_lg().font_weight(FontWeight::BOLD).child("設定與操作說明"))
+                                        .child(sys_row)
+                                        .child(vol_controls)
+                                        .child(div().h(px(1.0)).bg(rgb(theme::PARCHMENT_BORDER)).opacity(0.35))
+                                        .children(lines.into_iter().skip(1).map(|t| div().text_xs().child(t)))
+                                        .child(h_flex().pt_1().child(theme::parchment_btn("help-close", "關閉（H）").on_click(cx.listener(|t, _, _, cx| {
+                                            t.show_help = false;
+                                            cx.notify();
+                                        })))),
+                                ),
                         )
                     })
                     .children(gumps_ui)

@@ -4,7 +4,7 @@
 use crate::clock::Instant;
 use crate::mouse::{self, Release, RightMouse};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{button::*, h_flex, v_flex, ActiveTheme};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rexult_data::combat::{self, armor_of};
@@ -331,6 +331,7 @@ mod stacks;
 mod state_io;
 mod status;
 mod theft;
+mod theme;
 mod traps;
 mod viewport;
 mod vm_sync;

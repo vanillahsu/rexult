@@ -18,7 +18,7 @@ impl GameView {
         if !self.show_guide {
             return None;
         }
-        let ink = rgb(0x2b1a0a);
+        let ink = rgb(theme::PARCHMENT_INK);
         let talk = self.talk.read(cx);
         let mut list = v_flex().id("guide-list").gap_2().w(px(500.0)).max_h(px(460.0)).overflow_y_scroll();
         if self.guide.is_empty() {
@@ -37,7 +37,7 @@ impl GameView {
                 let loc = step.location.map_or_else(String::new, |(x, y)| format!("（{x}, {y}）"));
                 let mut header = h_flex().gap_2().items_center().child(div().text_sm().font_weight(FontWeight::BOLD).text_color(title_color).child(format!("{badge} {}{loc}", step.title)));
                 if let Some((x, y)) = step.location {
-                    header = header.child(Button::new(("guide-map", idx)).label("查看位置").on_click(cx.listener(move |t, _, _, cx| {
+                    header = header.child(theme::parchment_btn(("guide-map", idx), "查看位置").on_click(cx.listener(move |t, _, _, cx| {
                         t.status = format!("攻略目標座標：({x}, {y})").into();
                         t.show_guide = false;
                         t.cheats.map = true;
@@ -51,7 +51,7 @@ impl GameView {
                         row = row.child(div().text_xs().text_color(rgb(0x4a3519)).child(format!("• {hint}")));
                     }
                     if shown < step.hints.len() {
-                        row = row.child(h_flex().child(Button::new(("guide-hint", idx)).label(format!("再提示一點（{shown}/{}）", step.hints.len())).on_click(cx.listener(move |t, _, _, cx| {
+                        row = row.child(h_flex().child(theme::parchment_btn(("guide-hint", idx), format!("再提示一點（{shown}/{}）", step.hints.len())).on_click(cx.listener(move |t, _, _, cx| {
                             let next = shown + 1;
                             t.guide_hints.insert(idx, next);
                             cx.notify();
@@ -61,7 +61,7 @@ impl GameView {
                 list = list.child(row);
             }
             if locked_count > 0 {
-                list = list.child(div().text_xs().text_color(rgb(0x7a5a2c)).child(format!("（尚有 {locked_count} 個未解鎖步驟已折疊隱藏）")));
+                list = list.child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child(format!("（尚有 {locked_count} 個未解鎖步驟已折疊隱藏）")));
             }
         }
         let heading = if self.guide.title.is_empty() { "攻略與任務提示".to_string() } else { format!("攻略：{}", self.guide.title) };
@@ -77,7 +77,7 @@ impl GameView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::rgba(0x00000099))
+                .bg(gpui::rgba(theme::BACKDROP))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|t, _, _, cx| {
@@ -89,14 +89,14 @@ impl GameView {
                     v_flex()
                         .gap_3()
                         .p_5()
-                        .bg(rgb(0xe8dab0))
+                        .bg(rgb(theme::PARCHMENT_BG))
                         .border_2()
-                        .border_color(rgb(0x6b4a1c))
-                        .rounded_md()
+                        .border_color(rgb(theme::PARCHMENT_BORDER))
+                        .rounded_sm()
                         .text_color(ink)
                         .child(div().text_lg().font_weight(FontWeight::BOLD).child(heading))
                         .child(list)
-                        .child(h_flex().gap_2().child(Button::new("guide-close").label("關閉").on_click(cx.listener(|t, _, _, cx| {
+                        .child(h_flex().gap_2().child(theme::parchment_btn("guide-close", "關閉").on_click(cx.listener(|t, _, _, cx| {
                             t.show_guide = false;
                             cx.notify();
                         })))),

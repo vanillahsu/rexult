@@ -22,6 +22,12 @@ pub(super) struct Saves {
     overwrite: Option<usize>,
 }
 
+impl Saves {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 /// 第 `n`（0 起算）欄的檔案：第一欄是原本的存檔，其餘在旁邊加編號。
 fn slot_path(quick: &Path, n: usize) -> PathBuf {
     if n == 0 {
