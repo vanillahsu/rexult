@@ -335,9 +335,10 @@ fn strike(objects: &mut [Vec<FixedObject>], kind: u8, at: (u16, u16), rand: &mut
     }
     if rand(4 + 2 * o.frame as u32) == 0 {
         // 露出值錢的東西：金塊（第 0 級）或寶石。
+        let old = *o;
         (o.shape, o.frame) = if o.frame == 0 { (645, rand(2) as u8) } else { (760, rand(10) as u8) };
         o.kind = ObjKind::Loose;
-        return Struck::Uncovered;
+        return Struck::Uncovered(old, *o);
     }
     o.frame += 1;
     if o.frame >= 3 {
@@ -354,8 +355,8 @@ enum Struck {
     Done,
     /// 割下一株作物（附它的影格組）。
     Harvested(u8),
-    /// 礦石露出金塊或寶石：擋路的東西變了。
-    Uncovered,
+    /// 礦石露出金塊或寶石：擋路的東西變了（附舊／新物件供增量更新碰撞表）。
+    Uncovered(FixedObject, FixedObject),
 }
 
 /// 從 `from` 看向 `to` 的面向（影格組：北 0、南 16、西 32、東 48）。
@@ -1570,7 +1571,10 @@ impl WorldMap {
                     if cheb(n.cur, at) <= 2 {
                         if roam.swinging {
                             let struck = strike(&mut self.objects, kind, at, rand);
-                            self.reshaped |= matches!(struck, Struck::Uncovered);
+                            if let Struck::Uncovered(old, new) = struck {
+                                self.solid_from.push(old);
+                                self.solid_to.push(new);
+                            }
                             if let Struck::Harvested(group) = struck {
                                 if roam.grown < 4 && rand(2) == 0 {
                                     grow_crops(&mut self.objects, n.cur, group, rand);

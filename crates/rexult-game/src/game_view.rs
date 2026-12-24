@@ -1418,6 +1418,11 @@ impl GameView {
         l.map.hold_weapons(&l.ready, avatar_hand);
         l.map.advance_npcs(1, &l.col, &has);
         l.map.assign_furniture(&l.infos, &has);
+        if !l.map.solid_from.is_empty() || !l.map.solid_to.is_empty() {
+            let from = std::mem::take(&mut l.map.solid_from);
+            let to = std::mem::take(&mut l.map.solid_to);
+            Arc::make_mut(&mut l.col).move_objects(&from, &to, &l.infos);
+        }
         if std::mem::take(&mut l.map.reshaped) {
             l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
         }

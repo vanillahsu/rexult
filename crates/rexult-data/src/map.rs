@@ -320,6 +320,9 @@ pub struct WorldMap {
     pub potion_frames: u8,
     /// NPC 工作改變了擋路的東西（礦石敲開），碰撞資料要重算。
     pub reshaped: bool,
+    /// 本輪工作直接替換的實體物件（供呼叫端以 `move_objects` 增量更新碰撞表，免去全圖重建）。
+    pub solid_from: Vec<FixedObject>,
+    pub solid_to: Vec<FixedObject>,
     /// 這一輪想執行「靠近」usecode（事件 0）的 NPC 索引，由 `roam_npcs` 填入、遊戲端取走。
     pub barkers: Vec<usize>,
     /// 鏡頭被 usecode 移開時看的地方：那一帶的人也會開口。
@@ -466,6 +469,8 @@ impl WorldMap {
             dough: (658, 0),
             potion_frames: 8,
             reshaped: false,
+            solid_from: Vec::new(),
+            solid_to: Vec::new(),
             barkers: Vec::new(),
             eye: None,
             lost_patrol_loiters: false,
