@@ -55,13 +55,18 @@ fn backup_path(path: &Path) -> PathBuf {
     PathBuf::from(bak)
 }
 
+fn format_summary(sd: &rexult_data::save::SaveData) -> String {
+    let day = sd.world.as_ref().map_or(0, |w| w.day);
+    let in_party = 1u64 << rexult_data::vm::FLAG_IN_PARTY;
+    let dead = 1u64 << rexult_data::vm::FLAG_DEAD;
+    let party = 1 + sd.npc_flags.iter().skip(1).filter(|&&f| f & in_party != 0 && f & dead == 0).count();
+    format!("{}　第 {} 天 {:02}:{:02}　({}, {})　{} 人", sd.name.as_deref().unwrap_or_default(), day + 1, sd.clock % 1440 / 60, sd.clock % 60, sd.avatar.0, sd.avatar.1, party)
+}
+
 fn describe(path: &Path) -> Option<Slot> {
     let meta = std::fs::metadata(path).ok()?;
     let summary = match std::fs::read(path).ok().and_then(|b| rexult_data::save::SaveData::from_bytes(&b).ok()) {
-        Some(sd) => {
-            let day = sd.world.as_ref().map_or(0, |w| w.day);
-            format!("{}　第 {} 天 {:02}:{:02}", sd.name.unwrap_or_default(), day + 1, sd.clock % 1440 / 60, sd.clock % 60)
-        }
+        Some(sd) => format_summary(&sd),
         None => "（無法讀取）".to_string(),
     };
     Some(Slot { summary, age: meta.modified().map_or_else(|_| String::new(), age), has_bak: backup_path(path).exists() })
@@ -130,7 +135,7 @@ impl GameView {
                 .gap_2()
                 .items_center()
                 .child(div().w(px(70.)).text_sm().text_color(rgb(theme::PARCHMENT_MUTED)).child(if n == 0 { "快速".to_string() } else { format!("欄位 {}", n + 1) }))
-                .child(div().w(px(300.)).text_sm().child(text))
+                .child(div().w(px(380.)).text_sm().child(text))
                 // 還在主選單時沒有可存的進度。
                 .when(!self.choosing, |d| d.child(theme::parchment_btn(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx)))))
                 .when(slot.is_some(), |d| d.child(theme::parchment_btn(("load", n), "讀").on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, false, cx)))))
@@ -178,7 +183,7 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::{backup_path, slot_path};
+    use super::{backup_path, format_summary, slot_path};
     use std::path::Path;
 
     #[test]
@@ -187,5 +192,15 @@ mod tests {
         assert_eq!(slot_path(quick, 0), quick);
         assert_eq!(slot_path(quick, 2), Path::new("/a/bg-3.sav"));
         assert_eq!(backup_path(quick), Path::new("/a/bg.sav.bak"));
+    }
+
+    #[test]
+    fn format_summary_shows_coords_and_living_party_count() {
+        let mut sd = rexult_data::save::SaveData { name: Some("聖者".into()), clock: 12 * 60 + 30, avatar: (935, 1134, 0), ..Default::default() };
+        let in_party = 1u64 << rexult_data::vm::FLAG_IN_PARTY;
+        let dead = 1u64 << rexult_data::vm::FLAG_DEAD;
+        sd.npc_flags = vec![0, in_party, in_party | dead, in_party];
+        let s = format_summary(&sd);
+        assert_eq!(s, "聖者　第 1 天 12:30　(935, 1134)　3 人");
     }
 }
