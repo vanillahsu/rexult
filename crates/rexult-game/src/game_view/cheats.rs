@@ -251,8 +251,6 @@ impl GameView {
 
     fn npc_list(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let query = self.cheat_search.read(cx).value().to_string();
-        let button =
-            |id: (&'static str, usize), label: &'static str| div().id(id).px_2().cursor_pointer().border_1().border_color(rgb(0x6b4a1c)).rounded_sm().hover(|d| d.bg(rgb(0xd0bc80))).child(label);
         let rows: Vec<_> = self
             .listed_npcs(&query)
             .into_iter()
@@ -260,26 +258,27 @@ impl GameView {
                 h_flex()
                     .gap_2()
                     .py_0p5()
-                    .child(div().flex_1().child(label))
-                    .child(button(("go", num), "前往").on_click(cx.listener(move |t, _, _, cx| t.visit_npc(num, false, cx))))
-                    .child(button(("call", num), "叫來").on_click(cx.listener(move |t, _, _, cx| t.visit_npc(num, true, cx))))
+                    .items_center()
+                    .child(div().flex_1().text_sm().child(label))
+                    .child(theme::parchment_btn(("go", num), "前往").on_click(cx.listener(move |t, _, _, cx| t.visit_npc(num, false, cx))))
+                    .child(theme::parchment_btn(("call", num), "叫來").on_click(cx.listener(move |t, _, _, cx| t.visit_npc(num, true, cx))))
             })
             .collect();
         let empty = rows.is_empty();
         let panel = v_flex()
             .gap_2()
-            .p_4()
+            .p_5()
             .w(px(420.0))
-            .bg(rgb(0xe8dab0))
+            .bg(rgb(theme::PARCHMENT_BG))
             .border_2()
-            .border_color(rgb(0x6b4a1c))
-            .rounded_md()
-            .text_color(rgb(0x2b1a0a))
-            .child(div().font_weight(FontWeight::BOLD).child("NPC 傳送"))
-            .child(div().border_b_1().border_color(rgb(0x6b4a1c)).child(Input::new(&self.cheat_search).appearance(false)))
+            .border_color(rgb(theme::PARCHMENT_BORDER))
+            .rounded_sm()
+            .text_color(rgb(theme::PARCHMENT_INK))
+            .child(div().text_lg().font_weight(FontWeight::BOLD).child("NPC 傳送"))
+            .child(div().border_b_1().border_color(rgb(theme::PARCHMENT_BORDER)).child(Input::new(&self.cheat_search).appearance(false)))
             .child(div().id("npc-rows").h(px((self.view_h - 180.0).clamp(120.0, 480.0))).overflow_y_scroll().children(rows).when(empty, |d| d.child("找不到符合的人")))
-            .child(div().text_sm().child("輸入名字、種類或編號搜尋，Esc 關閉"));
-        div().id("npc-picker").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().child(panel).into_any_element()
+            .child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child("輸入名字、種類或編號搜尋，Esc 關閉"));
+        div().id("npc-picker").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(theme::BACKDROP)).child(panel).into_any_element()
     }
 
     fn cheat_map(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -332,25 +331,28 @@ impl GameView {
             div()
                 .id(("cheat", key.parse::<usize>().unwrap_or(0)))
                 .px_3()
+                .py_0p5()
+                .rounded_xs()
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(0xd0bc80)))
+                .text_sm()
+                .hover(|d| d.bg(rgb(theme::PARCHMENT_BTN_HOVER)))
                 .child(format!("{key}　{label}"))
                 .on_click(cx.listener(move |t, _, _, cx| t.cheat(key, cx)))
         });
         let panel = v_flex()
             .gap_1()
-            .p_4()
+            .p_5()
             .min_w(px(260.0))
-            .bg(rgb(0xe8dab0))
+            .bg(rgb(theme::PARCHMENT_BG))
             .border_2()
-            .border_color(rgb(0x6b4a1c))
-            .rounded_md()
-            .text_color(rgb(0x2b1a0a))
-            .child(div().font_weight(FontWeight::BOLD).child("作弊選單"))
+            .border_color(rgb(theme::PARCHMENT_BORDER))
+            .rounded_sm()
+            .text_color(rgb(theme::PARCHMENT_INK))
+            .child(div().text_lg().font_weight(FontWeight::BOLD).child("作弊選單"))
             .children(rows)
-            .child(div().text_sm().child(self.status.clone()))
-            .child(div().text_sm().child("按數字鍵選擇，Esc 關閉"));
-        Some(div().id("cheats").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().child(panel).into_any_element())
+            .child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child(self.status.clone()))
+            .child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child("按數字鍵選擇，Esc 關閉"));
+        Some(div().id("cheats").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(theme::BACKDROP)).child(panel).into_any_element())
     }
 }
 
