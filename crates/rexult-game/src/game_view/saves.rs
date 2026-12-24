@@ -13,6 +13,8 @@ struct Slot {
     summary: String,
     /// 多久以前存的。
     age: String,
+    /// 旁邊是否有自動備份（`.bak`）。
+    has_bak: bool,
 }
 
 #[derive(Default)]
@@ -47,6 +49,12 @@ fn age(since: SystemTime) -> String {
     }
 }
 
+fn backup_path(path: &Path) -> PathBuf {
+    let mut bak = path.as_os_str().to_os_string();
+    bak.push(".bak");
+    PathBuf::from(bak)
+}
+
 fn describe(path: &Path) -> Option<Slot> {
     let meta = std::fs::metadata(path).ok()?;
     let summary = match std::fs::read(path).ok().and_then(|b| rexult_data::save::SaveData::from_bytes(&b).ok()) {
@@ -56,7 +64,7 @@ fn describe(path: &Path) -> Option<Slot> {
         }
         None => "（無法讀取）".to_string(),
     };
-    Some(Slot { summary, age: meta.modified().map_or_else(|_| String::new(), age) })
+    Some(Slot { summary, age: meta.modified().map_or_else(|_| String::new(), age), has_bak: backup_path(path).exists() })
 }
 
 impl GameView {
@@ -103,10 +111,20 @@ impl GameView {
         self.save_path = quick;
     }
 
+    /// 從第 `n` 欄的 `.bak` 備份讀檔（不會覆蓋目前存檔）。
+    fn load_backup(&mut self, n: usize, cx: &mut Context<Self>) {
+        let bak = backup_path(&slot_path(&self.save_path, n));
+        let quick = std::mem::replace(&mut self.save_path, bak);
+        self.close_saves();
+        self.load_game(cx);
+        self.save_path = quick;
+    }
+
     pub(super) fn saves_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let slots = self.saves.open.as_ref()?;
         let rows = slots.iter().enumerate().map(|(n, slot)| {
             let confirm = self.saves.overwrite == Some(n);
+            let has_bak = slot.as_ref().is_some_and(|s| s.has_bak);
             let text = slot.as_ref().map_or_else(|| "（空的）".to_string(), |s| format!("{}　{}", s.summary, s.age));
             h_flex()
                 .gap_2()
@@ -116,6 +134,7 @@ impl GameView {
                 // 還在主選單時沒有可存的進度。
                 .when(!self.choosing, |d| d.child(theme::parchment_btn(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx)))))
                 .when(slot.is_some(), |d| d.child(theme::parchment_btn(("load", n), "讀").on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, false, cx)))))
+                .when(has_bak, |d| d.child(theme::parchment_btn(("bak", n), "備份").on_click(cx.listener(move |t, _, _, cx| t.load_backup(n, cx)))))
         });
         let panel = v_flex()
             .gap_2()
@@ -159,7 +178,7 @@ impl GameView {
 
 #[cfg(test)]
 mod tests {
-    use super::slot_path;
+    use super::{backup_path, slot_path};
     use std::path::Path;
 
     #[test]
@@ -167,5 +186,6 @@ mod tests {
         let quick = Path::new("/a/bg.sav");
         assert_eq!(slot_path(quick, 0), quick);
         assert_eq!(slot_path(quick, 2), Path::new("/a/bg-3.sav"));
+        assert_eq!(backup_path(quick), Path::new("/a/bg.sav.bak"));
     }
 }
