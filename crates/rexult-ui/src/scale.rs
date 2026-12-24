@@ -200,29 +200,30 @@ fn upscale_impl(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, swap_rb: bool, 
         m => m,
     };
     let lum: Vec<[i32; 3]> = if mode == Mode::Smooth { px.iter().map(|&p| yuv(p)).collect() } else { Vec::new() };
-    with_cover(ku, mode, |cover| {
-        for y in 0..hu {
+    let render_band = |dst: &mut [Rgba], y0: usize, y1: usize, cover: &[Vec<(usize, u32)>; 4]| {
+        for y in y0..y1 {
+            let local_y = y - y0;
             for x in 0..wu {
                 let e = px[y * wu + x];
                 let e_out = maybe_swap(e, swap_rb);
-                let base = y * ku * row + x * ku;
+                let base = local_y * ku * row + x * ku;
                 for j in 0..ku {
-                    out[base + j * row..][..ku].fill(e_out);
+                    dst[base + j * row..][..ku].fill(e_out);
                 }
-                let (x, y) = (x as i32, y as i32);
+                let (xi, yi) = (x as i32, y as i32);
                 // 上下左右都同色的像素不會有斜邊。
-                if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dy)| src.px[src.at(x + dx, y + dy)] == e) {
+                if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dy)| src.px[src.at(xi + dx, yi + dy)] == e) {
                     continue;
                 }
                 for (&(sx, sy), cover) in CORNERS.iter().zip(cover.iter()) {
                     let other = match mode {
-                        Mode::Sharp => sharp_corner(&src, x, y, sx, sy),
-                        _ => smooth_corner(&src, &lum, x, y, sx, sy),
+                        Mode::Sharp => sharp_corner(&src, xi, yi, sx, sy),
+                        _ => smooth_corner(&src, &lum, xi, yi, sx, sy),
                     };
                     let Some(other) = other else { continue };
                     let c = maybe_swap(src.px[other], swap_rb);
                     for &(n, a) in cover {
-                        let d = &mut out[base + (n / ku) * row + n % ku];
+                        let d = &mut dst[base + (n / ku) * row + n % ku];
                         if a >= 256 {
                             *d = c;
                         } else {
@@ -233,6 +234,22 @@ fn upscale_impl(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, swap_rb: bool, 
                     }
                 }
             }
+        }
+    };
+    with_cover(ku, mode, |cover| {
+        let threads = if wu * hu >= 32_768 { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else { 1 };
+        if threads <= 1 {
+            render_band(&mut out, 0, hu, cover);
+        } else {
+            let band_rows = hu.div_ceil(threads);
+            let band_px = band_rows * ku * row;
+            std::thread::scope(|s| {
+                for (b, chunk) in out.chunks_mut(band_px).enumerate() {
+                    let y0 = b * band_rows;
+                    let y1 = (y0 + band_rows).min(hu);
+                    s.spawn(move || render_band(chunk, y0, y1, cover));
+                }
+            });
         }
     });
     out.into_flattened()
