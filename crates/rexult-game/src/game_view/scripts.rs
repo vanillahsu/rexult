@@ -803,9 +803,10 @@ impl GameView {
                 }
                 Event::RemoveArea { shape, frame, from, to } => {
                     if let Ok(l) = &mut self.data {
-                        if l.map.remove_from_area(shape, frame, from, to) > 0 {
+                        let gone = l.map.take_from_area(shape, frame, from, to);
+                        if !gone.is_empty() {
                             self.closed_doors = l.map.closed_door_tiles(&l.infos);
-                            l.col = std::sync::Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
+                            std::sync::Arc::make_mut(&mut l.col).move_objects(&gone, &[], &l.infos);
                             self.dirty = true;
                         }
                     }

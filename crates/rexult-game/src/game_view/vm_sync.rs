@@ -442,12 +442,8 @@ impl GameView {
         let Ok(l) = &mut self.data else { return };
         let mut remove: Vec<(usize, usize)> = Vec::new();
         let mut add: Vec<(usize, FixedObject)> = Vec::new();
-        // 只有「會擋路的一般物件」變了才需要重算碰撞（門另外處理）。
-        let blocks = |shape: u16| {
-            let i = l.infos.get(shape);
-            i.solid && !i.door
-        };
-        let mut solid_changed = false;
+        let mut col_from: Vec<FixedObject> = Vec::new();
+        let mut col_to: Vec<FixedObject> = Vec::new();
         // 換了 shape 或位置的容器，內容物要跟著走。
         let mut moved: Vec<(ContainerKey, ContainerKey)> = Vec::new();
         let chunk_of = |x: u16, y: u16| (y as usize / 16) * 192 + x as usize / 16;
@@ -477,7 +473,6 @@ impl GameView {
                 if *o == sess.base[k] {
                     continue;
                 }
-                solid_changed |= blocks(sess.base[k].shape) || blocks(o.shape);
                 if o.removed {
                     remove.push((ci, i));
                     continue;
@@ -488,13 +483,16 @@ impl GameView {
                     moved.push(((old.tx, old.ty, old.tz, old.shape), (new.tx, new.ty, new.tz, new.shape)));
                 }
                 if chunk_of(x, y) == ci {
+                    if let Some(old) = l.map.objects[ci].get(i).copied() {
+                        col_from.push(old);
+                        col_to.push(new);
+                    }
                     l.map.objects[ci][i] = new;
                 } else {
                     remove.push((ci, i));
                     add.push((chunk_of(x, y), new));
                 }
             } else if o.created && o.placed && !o.removed {
-                solid_changed |= blocks(o.shape);
                 let (x, y) = (o.pos.0.clamp(0, 3071) as u16, o.pos.1.clamp(0, 3071) as u16);
                 add.push((
                     chunk_of(x, y),
@@ -517,7 +515,7 @@ impl GameView {
         remove.sort_unstable_by(|a, b| b.cmp(a));
         remove.dedup();
         for (ci, i) in remove {
-            l.map.objects[ci].remove(i);
+            col_from.push(l.map.objects[ci].remove(i));
         }
         for (ci, o) in add {
             // 東西從清單移到地上：把法術與 quality 帶過去。
@@ -531,12 +529,13 @@ impl GameView {
                     l.map.books.entry((o.tx, o.ty, o.tz, o.shape)).or_insert(c);
                 }
             }
+            col_to.push(o);
             l.map.objects[ci].push(o);
         }
-        // 世界變了：重算會擋路的東西。
+        // 世界變了：重算會擋路的東西（增量更新碰撞表，不必整張重建）。
         self.closed_doors = l.map.closed_door_tiles(&l.infos);
-        if solid_changed {
-            l.col = Arc::new(l.col.rebuild_solid(&l.map, &l.infos));
+        if !col_from.is_empty() || !col_to.is_empty() {
+            Arc::make_mut(&mut l.col).move_objects(&col_from, &col_to, &l.infos);
         }
         // 物件變更套用完才收 script：對象用世界裡的位置認。
         self.queue_scripts(scripts, &objs, &sess.map, sess.chained);

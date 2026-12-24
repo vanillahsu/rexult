@@ -857,6 +857,11 @@ impl WorldMap {
 
     /// 清掉範圍內（含邊界）shape、frame 相符的地上物，NPC 不動。回傳清掉幾件。
     pub fn remove_from_area(&mut self, shape: i64, frame: i64, from: (i64, i64), to: (i64, i64)) -> usize {
+        self.take_from_area(shape, frame, from, to).len()
+    }
+
+    /// 同 [`Self::remove_from_area`]，但回傳被清掉的物件供呼叫端就地更新碰撞表。
+    pub fn take_from_area(&mut self, shape: i64, frame: i64, from: (i64, i64), to: (i64, i64)) -> Vec<FixedObject> {
         let clamp = |v: i64| (v.clamp(0, 3071) / 16) as usize;
         let mut gone = Vec::new();
         for cy in clamp(from.1)..=clamp(to.1) {
@@ -867,17 +872,18 @@ impl WorldMap {
                     let wanted = o.shape as i64 == shape && o.frame as i64 == frame;
                     let remove = o.kind != ObjKind::Npc && inside && wanted;
                     if remove {
-                        gone.push((o.tx, o.ty, o.tz, o.shape));
+                        gone.push(*o);
                     }
                     !remove
                 });
             }
         }
-        for key in &gone {
-            self.contents.remove(key);
-            self.books.remove(key);
+        for o in &gone {
+            let key = (o.tx, o.ty, o.tz, o.shape);
+            self.contents.remove(&key);
+            self.books.remove(&key);
         }
-        gone.len()
+        gone
     }
 
     /// 劇情換掉 NPC 的日程表。原本那份留著，讀檔時還原。
