@@ -462,3 +462,22 @@ fn main() {
         cx.activate(true);
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_dialogue_like;
+    use rexult_data::translation::Entry;
+
+    fn entry(key: &str, roles: &[&str]) -> Entry {
+        Entry { key: key.into(), source: String::new(), target: String::new(), roles: roles.iter().map(|s| (*s).into()).collect() }
+    }
+
+    #[test]
+    fn is_dialogue_like_matches_text_and_speech_roles() {
+        assert!(is_dialogue_like(&entry("text:0123", &[])));
+        assert!(is_dialogue_like(&entry("uc:0400:0", &["say"])));
+        assert!(is_dialogue_like(&entry("uc:0400:1", &["item_say"])));
+        assert!(is_dialogue_like(&entry("uc:0400:2", &["call_0x01"])));
+        assert!(!is_dialogue_like(&entry("uc:0400:3", &["data"])));
+    }
+}

@@ -656,3 +656,32 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_id, tsv_escape, write_png};
+
+    #[test]
+    fn parse_id_accepts_decimal_and_hex() {
+        assert_eq!(parse_id("42").unwrap(), 42);
+        assert_eq!(parse_id(" 0x400 ").unwrap(), 0x400);
+        assert_eq!(parse_id("0X1a").unwrap(), 0x1a);
+        assert!(parse_id("not-a-number").is_err());
+    }
+
+    #[test]
+    fn tsv_escape_escapes_control_chars_and_backslash() {
+        assert_eq!(tsv_escape("a\\b\tc\nd\re"), "a\\\\b\\tc\\nd\\re");
+        assert_eq!(tsv_escape("hello"), "hello");
+    }
+
+    #[test]
+    fn write_png_scales_pixels_without_error() {
+        let path = std::env::temp_dir().join(format!("rexult-cli-test-{}.png", std::process::id()));
+        let rgba = [255, 0, 0, 255];
+        write_png(&path, &rgba, 1, 1, 2).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let _ = std::fs::remove_file(&path);
+    }
+}
