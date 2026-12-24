@@ -302,7 +302,7 @@ impl Render for GameView {
                             }
                             return;
                         }
-                        if t.wizard_eye > 0 {
+                        if t.rt.wizard_eye > 0 {
                             match k {
                                 "left" => t.move_eye(-4, 0, cx),
                                 "right" => t.move_eye(4, 0, cx),
@@ -320,7 +320,7 @@ impl Render for GameView {
                                     t.move_eye(dx * 16, dy * 16, cx);
                                 }
                             }
-                            "home" if t.wizard_eye == 0 => {
+                            "home" if t.rt.wizard_eye == 0 => {
                                 t.camera = None;
                                 t.dirty = true;
                                 cx.notify();

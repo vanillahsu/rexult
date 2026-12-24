@@ -182,7 +182,7 @@ impl GameView {
         let call = Call { function, at: (a.cur.0, a.cur.1, a.tz), shape: a.shape, frame: a.frame, event, npc: Some(0) };
         self.get_up();
         self.combat = false;
-        self.battle = 0;
+        self.rt.battle = 0;
         self.auto = Default::default();
         self.path.clear();
         self.close_all();
@@ -241,7 +241,7 @@ impl GameView {
             }
             self.sync_party(cx);
         }
-        for minutes in std::mem::take(&mut self.slept) {
+        for minutes in std::mem::take(&mut self.rt.slept) {
             self.pass_time(minutes, cx);
         }
         for (who, to) in std::mem::take(&mut self.moves) {

@@ -566,6 +566,29 @@ struct WorldRuntime {
     trod: std::collections::HashMap<usize, (u16, u16)>,
     /// 剛邁出腳步的隊員（停止時站回站姿）。
     strode: Vec<usize>,
+    /// 戰鬥音樂：0 = 無；>0 = 戰鬥中，數字是離開戰鬥還要等幾個 tick。
+    battle: u8,
+    /// `stop_time` 剩下的 tick。
+    time_stop: u32,
+    /// `wizard_eye` 剩下的 tick 數：這段時間方向鍵與右鍵移動的是視線。
+    wizard_eye: u32,
+    /// 閃電與地震還剩幾格。
+    lightning: u32,
+    quake: u32,
+    /// 念力法術指定的函式：下次被呼叫時算雙擊。
+    telekinesis: Option<u16>,
+    /// usecode 這次真的生出來、還沒收下身上物品的怪物。
+    conjured: Vec<usize>,
+    /// 尚未套用的 `advance_time`（分鐘）。
+    slept: Vec<i64>,
+    /// `set_to_attack` 還沒出手的：攻擊者 → (瞄準處, 武器)。
+    pending_attacks: std::collections::HashMap<usize, (rexult_data::vm::Aim, u16)>,
+    /// 怪物瞬移留下的火場：（外形, 位置, 剩下的 tick）。
+    fires: Vec<(u16, (u16, u16), u32)>,
+    /// 傳進 usecode VM 的背包／NPC 物品快照路徑。
+    pushed: Option<Pushed>,
+    /// 浮在物件／NPC 頭上的暫時文字標籤。
+    labels: Vec<Label>,
 }
 
 pub struct GameView {
@@ -692,8 +715,6 @@ pub struct GameView {
     is_si: bool,
     show_help: bool,
     music: crate::audio::Music,
-    /// 戰鬥音樂：0 = 無；>0 = 戰鬥中，數字是離開戰鬥還要等幾個 tick。
-    battle: u8,
     gore: barks::Gore,
     hurt: hurt::Hurt,
     sounds: sounds::Queued,
@@ -716,9 +737,6 @@ pub struct GameView {
     name_override: std::collections::HashMap<usize, String>,
     /// 背包：（shape, frame）。
     inventory: Vec<Item>,
-    pushed: Option<Pushed>,
-    /// usecode 這次真的生出來、還沒收下身上物品的怪物。
-    conjured: Vec<usize>,
     /// 視窗裡的袋子圖示：拖東西到上面就放進去。
     bag_rects: Vec<(Win, ContRef, f32, f32, f32, f32)>,
     /// 各視窗被拖動的位移。
@@ -750,12 +768,8 @@ pub struct GameView {
     ending: Option<ending::Ending>,
     /// 遊戲的 `static/` 目錄。
     static_dir: std::path::PathBuf,
-    /// `stop_time` 剩下的 tick。
-    time_stop: u32,
     /// usecode 移開的鏡頭：（跟著的 NPC, 地點, 設定時聖者的位置）。聖者一走動就回來。
     camera: Option<Camera>,
-    /// `wizard_eye` 剩下的 tick 數：這段時間方向鍵與右鍵移動的是視線。
-    wizard_eye: u32,
     /// 路徑上開過、還沒關的門。
     opened_doors: Vec<doors::OpenedDoor>,
     theft: guards::Theft,
@@ -765,15 +779,10 @@ pub struct GameView {
     last_cry: Option<Instant>,
     /// 按住右鍵走路中（上一步有走成）。
     striding: bool,
-    /// 念力法術指定的函式：下次被呼叫時算雙擊。
-    telekinesis: Option<u16>,
     /// 水晶球影像的快取：（中心, 倍率）→ 圖。
     area_art: Option<((u16, u16, u32), Arc<gpui::RenderImage>)>,
     /// 上一個 tick 的視線中心（聖者或鏡頭看著的人）：清除暫時怪物用。
     cache_center: Option<(u16, u16)>,
-    /// `set_to_attack` 還沒出手的：攻擊者 → (瞄準處, 武器)。
-    pending_attacks: std::collections::HashMap<usize, (rexult_data::vm::Aim, u16)>,
-    labels: Vec<Label>,
     /// 目前天氣（1 雪 2 雨）與剩餘分鐘。
     weather: (u8, u32),
     /// 開著的容器（`(tx, ty, tz, shape)`）。
@@ -797,8 +806,6 @@ pub struct GameView {
     item_calls: Vec<scripts::ItemCall>,
     /// 會特殊能力的怪物的計時（鍵是 NPC 編號）。
     specials: std::collections::HashMap<usize, monsters::Special>,
-    /// 怪物瞬移留下的火場：（外形, 位置, 剩下的 tick）。
-    fires: Vec<(u16, (u16, u16), u32)>,
     /// 正按著的方向鍵：放開前由 [`Self::avatar_tick`] 固定步速走。
     key_walk: Option<(i32, i32)>,
     /// 正在打鬥、暫時不跟隨的隊友。
@@ -814,10 +821,8 @@ pub struct GameView {
     runs: Vec<usize>,
     /// 劇情要求走到定點再執行的 usecode。
     walks: Vec<walks::Walk>,
-    /// 播放中的畫面特效，以及閃電、地震還剩幾格。
+    /// 播放中的畫面特效。
     effects: Vec<rexult_data::effects::Sprite>,
-    lightning: u32,
-    quake: u32,
     /// usecode 要求重新開始。
     restart: bool,
     /// 剛開始遊戲時的狀態（重新開始用）。
@@ -830,8 +835,6 @@ pub struct GameView {
     fade: fade::Fade,
     /// 聖者正在睡覺。
     napping: Option<sleep::Nap>,
-    /// 尚未套用的 `advance_time`（分鐘）。
-    slept: Vec<i64>,
     /// usecode 叫了衛兵。
     guards_wanted: bool,
     /// 戰鬥模式下聖者的自動攻擊。
@@ -1064,7 +1067,6 @@ impl GameView {
             voice_captions: Default::default(),
             is_si: game.kind == rexult_data::game::GameKind::SerpentIsle,
             show_help: true,
-            battle: 0,
             gore: Default::default(),
             hurt: Default::default(),
             sounds: Default::default(),
@@ -1073,8 +1075,6 @@ impl GameView {
             music: crate::audio::Music::new(game.static_dir.parent().unwrap_or(&game.static_dir), game.kind),
             name_override: Default::default(),
             inventory: inv0,
-            pushed: None,
-            conjured: Vec::new(),
             bag_rects: Vec::new(),
             win_off: Default::default(),
             z: Vec::new(),
@@ -1093,20 +1093,15 @@ impl GameView {
             errands: Default::default(),
             light: 0,
             ambient: false,
-            time_stop: 0,
             camera: None,
-            wizard_eye: 0,
             opened_doors: Vec::new(),
             theft: Default::default(),
             hunger: Default::default(),
             saves: Default::default(),
             last_cry: None,
             striding: false,
-            telekinesis: None,
             area_art: None,
             cache_center: None,
-            pending_attacks: Default::default(),
-            labels: Vec::new(),
             weather: (0, 0),
             open: Vec::new(),
             show_inventory: false,
@@ -1120,7 +1115,6 @@ impl GameView {
             calls: Vec::new(),
             item_calls: Vec::new(),
             specials: Default::default(),
-            fires: Vec::new(),
             key_walk: None,
             party_busy: Vec::new(),
             deaths: Vec::new(),
@@ -1130,15 +1124,12 @@ impl GameView {
             runs: Vec::new(),
             walks: Vec::new(),
             effects: Vec::new(),
-            lightning: 0,
-            quake: 0,
             restart: false,
             opening: None,
             dying: None,
             fainted: false,
             fade: Default::default(),
             napping: None,
-            slept: Vec::new(),
             guards_wanted: false,
             auto: Default::default(),
             _sub: sub,
@@ -1294,11 +1285,11 @@ impl GameView {
             return;
         }
         // 浮在物品上的名字照實際時間消失（Exult 的文字效果約 2 秒），開著背包、容器或視窗時也一樣。
-        if !self.labels.is_empty() {
-            for l in &mut self.labels {
+        if !self.rt.labels.is_empty() {
+            for l in &mut self.rt.labels {
                 l.age += 1;
             }
-            self.labels.retain(|l| l.age < LABEL_TICKS);
+            self.rt.labels.retain(|l| l.age < LABEL_TICKS);
             cx.notify();
         }
         if self.talking || self.choosing {
@@ -1321,9 +1312,9 @@ impl GameView {
         self.ticks = self.ticks.wrapping_add(1);
         let minute = u32::from(self.ticks.is_multiple_of(TICKS_PER_MINUTE));
         self.advance_clock(minute, cx);
-        if self.wizard_eye > 0 {
-            self.wizard_eye -= 1;
-            if self.wizard_eye == 0 {
+        if self.rt.wizard_eye > 0 {
+            self.rt.wizard_eye -= 1;
+            if self.rt.wizard_eye == 0 {
                 self.end_wizard_eye(cx);
             }
         }
@@ -1336,8 +1327,8 @@ impl GameView {
             self.dirty = true;
         }
         // 時間停止：時鐘、NPC、戰鬥都不動；主角照走（另一個計時器）。
-        if self.time_stop > 0 {
-            self.time_stop -= 1;
+        if self.rt.time_stop > 0 {
+            self.rt.time_stop -= 1;
             return;
         }
         let slot = (self.clock / 180) as u8;
@@ -2777,14 +2768,14 @@ impl GameView {
                             return;
                         }
                         if ev.click_count >= 2 {
-                            t.labels.clear();
+                            t.rt.labels.clear();
                             t.drag = None;
                             on_left(t, n, cx);
                             // 這一下可能剛開始等目標，別讓視窗把它當成點選。
                             cx.stop_propagation();
                         } else {
                             t.status = name.clone().into();
-                            t.labels.clear();
+                            t.rt.labels.clear();
                             t.add_label(label_at, name.clone());
                             t.drag = Some(Drag { src: DragSrc::Item(owner.clone(), n), shape, frame, start: ev.position, pos: ev.position, active: false, amount: None });
                             cx.notify();
@@ -3438,7 +3429,7 @@ impl GameView {
 
     /// 等目標時點了視窗裡的一件物品（`item` 的路徑最後一格就是它）。
     fn target_item(&mut self, item: ContRef, cx: &mut Context<Self>) {
-        let found = self.pushed.as_ref().and_then(|p| {
+        let found = self.rt.pushed.as_ref().and_then(|p| {
             let at = |paths: &[Vec<usize>]| paths.iter().position(|q| *q == item.path);
             match item.root {
                 Root::Inv => at(&p.inv).map(|i| (Ok(0), i)),
@@ -3493,7 +3484,7 @@ impl GameView {
 
     fn on_click(&mut self, pos: Point<Pixels>, clicks: usize, cx: &mut Context<Self>) {
         // 視線離體時不能走動或操作。
-        if self.avatar_down() || self.wizard_eye > 0 {
+        if self.avatar_down() || self.rt.wizard_eye > 0 {
             return;
         }
         self.mouse_pos = pos;
@@ -3526,10 +3517,10 @@ impl GameView {
         if let Some(n) = npc {
             if clicks < 2 {
                 // 與 Exult 相同：新的一次點擊先清掉畫面上其他的名字，只留這一個。
-                self.labels.clear();
+                self.rt.labels.clear();
                 self.label_npc(n, cx);
             } else {
-                self.labels.clear();
+                self.rt.labels.clear();
             }
         }
         let Ok(l) = &self.data else { return };
@@ -3621,8 +3612,8 @@ impl GameView {
         if text.is_empty() {
             return;
         }
-        self.labels.retain(|l| l.at != at);
-        self.labels.push(Label { text, at, age: 0 });
+        self.rt.labels.retain(|l| l.at != at);
+        self.rt.labels.push(Label { text, at, age: 0 });
     }
 
     /// NPC 的名字：認識了才叫名字，否則是他的種類（守衛、女人…）；聖者一律是「聖者」。
@@ -3651,7 +3642,7 @@ impl GameView {
             (beside(wx, self.view_origin.0) as f32 * k, beside(wy, self.view_origin.1) as f32 * k)
         };
         let mut out = Vec::new();
-        for label in &self.labels {
+        for label in &self.rt.labels {
             let (x, y) = match label.at {
                 LabelAt::Gump(x, y) => (x as f32, y as f32),
                 LabelAt::World(wx, wy) => to_screen(wx, wy),
@@ -3708,12 +3699,12 @@ impl GameView {
         let quantity = if o.kind == ObjKind::Loose && l.infos.get(o.shape).class == 3 { (o.quality & 0x7f) as u16 } else { 1 };
         let name = self.object_name(o.shape, o.frame, Some(o.quality), quantity);
         if clicks < 2 {
-            self.labels.clear();
+            self.rt.labels.clear();
             if let Some((x0, y0, _, _)) = l.renderer.object_bounds(&o) {
                 self.add_label(LabelAt::World(x0, y0), name.clone());
             }
         } else {
-            self.labels.clear();
+            self.rt.labels.clear();
         }
         let Ok(l) = &self.data else { return };
         // 固定又沒有互動的景物：顯示名稱，並走向游標底下的地面。山洞口整個被岩壁蓋住
@@ -4247,7 +4238,7 @@ impl GameView {
         let mut npcs = Vec::new();
         let mut npc_lists = Vec::new();
         // 怪物也算：有的法術清的是牠們身上的東西。剛召喚出來、`equip_spawned` 還沒收的不能蓋掉。
-        for (n, npc) in l.map.npcs.iter().enumerate().skip(1).filter(|(n, _)| !self.conjured.contains(n)) {
+        for (n, npc) in l.map.npcs.iter().enumerate().skip(1).filter(|(n, _)| !self.rt.conjured.contains(n)) {
             let (list, paths) = flatten(&npc.items);
             npcs.push((n, paths));
             npc_lists.push((n, list));
@@ -4279,7 +4270,7 @@ impl GameView {
         }
         let born_female: std::collections::HashSet<usize> = l.map.npcs.iter().enumerate().filter(|(_, n)| n.female).map(|(i, _)| i).collect();
         let book = self.avatar_book().and_then(|i| i.circles).unwrap_or_default();
-        self.pushed = Some(Pushed { inv: inv_paths, npcs, conts: cont_paths, book });
+        self.rt.pushed = Some(Pushed { inv: inv_paths, npcs, conts: cont_paths, book });
         let worn = self.worn_by_all();
         let stones = self.data.as_ref().map_or_else(|_| Vec::new(), |l| l.map.virtue_stones.clone());
         let facts = self.data.as_ref().ok().map(|l| rexult_data::vm::WorldFacts {
@@ -4313,7 +4304,7 @@ impl GameView {
         let mut pool = Vec::new();
         // 被拿掉的世界容器：（`pool` 的第幾個, 它的內容在哪）。
         let mut emptied = Vec::new();
-        let Some(pushed) = self.pushed.take() else { return pool };
+        let Some(pushed) = self.rt.pushed.take() else { return pool };
         // usecode 可能拿走了開著的袋子或它前面的東西：記下是哪種容器，套回後對不上就關掉。
         let shapes: Vec<(u32, u16)> = self.open.iter().filter(|o| !o.r.path.is_empty()).filter_map(|o| self.container_shape(&o.r).map(|s| (o.id, s))).collect();
         let inv = self.talk.read(cx).inventory();
@@ -4573,7 +4564,7 @@ impl GameView {
     /// usecode 給剛生出來的怪物的東西（勇者試煉的狼身上的鑰匙）接在牠自帶的裝備後面，改過的數值也補上。
     fn equip_spawned(&mut self, cx: &mut Context<Self>) {
         let props = self.talk.read(cx).props();
-        for num in std::mem::take(&mut self.conjured) {
+        for num in std::mem::take(&mut self.rt.conjured) {
             let mut given = [Synced { items: Vec::new(), flat: self.talk.read(cx).npc_items(num), paths: Vec::new() }];
             apply_lists(&mut given, &mut Vec::new());
             let Ok(l) = &mut self.data else { return };
@@ -5647,21 +5638,21 @@ impl GameView {
         self.fainted = false;
         self.fade = Default::default();
         self.get_up();
-        self.slept.clear();
+        self.rt.slept.clear();
         self.guards_wanted = false;
         self.theft = Default::default();
         self.moves.clear();
         self.runs.clear();
         self.walks.clear();
         self.effects.clear();
-        (self.lightning, self.quake) = (0, 0);
+        (self.rt.lightning, self.rt.quake) = (0, 0);
         self.restart = false;
         // 讀得到存檔才丟掉正在播的 script；NPC 解除控制。
         self.scripts.clear();
         self.calls.clear();
         self.item_calls.clear();
         self.specials.clear();
-        self.fires.clear();
+        self.rt.fires.clear();
         self.auto = Default::default();
         self.mark_scripted();
         let Ok(l) = &mut self.data else { return };
@@ -5675,18 +5666,18 @@ impl GameView {
             }
         }
         l.map.npcs.truncate(l.base_npcs);
-        self.pending_attacks.clear();
+        self.rt.pending_attacks.clear();
         l.map.cargo = None;
         match &sd.barges {
             Some(barges) => l.map.barges = barges.clone(),
             // 舊存檔沒記船：至少不要停在行進中。
             None => l.map.barges.iter_mut().for_each(|b| b.moving = false),
         }
-        (self.light, self.ambient, self.time_stop, self.camera) = (0, false, 0, None);
+        (self.light, self.ambient, self.rt.time_stop, self.camera) = (0, false, 0, None);
         self.cache_center = None;
-        self.wizard_eye = 0;
+        self.rt.wizard_eye = 0;
         self.opened_doors.clear();
-        self.telekinesis = None;
+        self.rt.telekinesis = None;
         l.map.npcs.iter_mut().for_each(|n| n.opponent = None);
         l.map.restore_shapes();
         for &(num, original, now) in sd.polymorphs.iter().flatten() {
@@ -5892,26 +5883,14 @@ impl GameView {
         self.deaths.clear();
         self.revivals.clear();
         self.specials.clear();
-        self.fires.clear();
-        self.pending_attacks.clear();
         self.walks.clear();
         self.moves.clear();
         self.runs.clear();
-        self.conjured.clear();
-        self.slept.clear();
-        self.time_stop = 0;
-        self.wizard_eye = 0;
-        self.lightning = 0;
-        self.quake = 0;
         self.camera = None;
-        self.telekinesis = None;
         self.dying = None;
-        self.battle = 0;
         self.auto = Default::default();
-        self.pushed = None;
         self.restore_tasks(sd.tasks.as_ref());
         self.drag = None;
-        self.labels.clear();
         if std::mem::take(&mut self.choosing) {
             self.play_area_music();
         }
@@ -6129,7 +6108,7 @@ impl GameView {
         if self.sail(now, cx) {
             return;
         }
-        if self.wizard_eye > 0 {
+        if self.rt.wizard_eye > 0 {
             if let Some(p) = self.right.hold() {
                 // 往游標相對畫面中心的方向移。
                 let (wx, wy) = self.world_px(p);
@@ -6318,7 +6297,7 @@ impl GameView {
     }
 
     fn end_wizard_eye(&mut self, cx: &mut Context<Self>) {
-        (self.wizard_eye, self.camera) = (0, None);
+        (self.rt.wizard_eye, self.camera) = (0, None);
         self.dirty = true;
         cx.notify();
     }
@@ -6474,7 +6453,7 @@ impl GameView {
                 }
             }
         }
-        effects::flash_and_shake(&mut c, self.lightning, self.quake, &mut self.rng);
+        effects::flash_and_shake(&mut c, self.rt.lightning, self.rt.quake, &mut self.rng);
         if (self.gamma - 1.0).abs() > 0.01 {
             let inv = 1.0 / self.gamma;
             let table: Vec<u8> = (0..256).map(|v| ((v as f32 / 255.0).powf(inv) * 255.0).round().clamp(0.0, 255.0) as u8).collect();

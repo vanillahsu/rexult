@@ -101,7 +101,7 @@ impl GameView {
             return;
         }
         spawn_with_gear(l, &mut self.rng, shape, frame, spot, 0, &info);
-        self.conjured.push(num);
+        self.rt.conjured.push(num);
         let r = &l.renderer;
         // 還沒放上世界的先待在場外，`update_last_created` 會移過去。
         if let Some(n) = l.map.npcs.get_mut(num) {
@@ -204,7 +204,7 @@ impl GameView {
         let Ok(l) = &mut self.data else { return };
         let mut appeared = false;
         let mut fading = false;
-        self.fires.retain_mut(|(shape, at, left)| {
+        self.rt.fires.retain_mut(|(shape, at, left)| {
             *left = left.saturating_sub(1);
             if *left == 0 {
                 fading |= l.map.remove_temporary(*shape, *at);
@@ -237,12 +237,12 @@ impl GameView {
         let safe = self.data.as_ref().ok().and_then(|l| l.map.npcs.get(i).map(|n| l.monsters.get(&n.shape).is_some_and(|m| m.immune & 2 != 0))).unwrap_or(false);
         // Exult 的一個計時點是 3–5 秒；這裡的 tick 是 0.25 秒。
         let life = if safe || int == 0 { 40_000 } else { self.rand(int).saturating_add(int).saturating_add(10).saturating_mul(16) };
-        if let Some(existing) = self.fires.iter_mut().find(|(s, p, _)| *s == shape && *p == at) {
+        if let Some(existing) = self.rt.fires.iter_mut().find(|(s, p, _)| *s == shape && *p == at) {
             existing.2 = life;
         } else {
             let Ok(l) = &mut self.data else { return };
             l.map.add_temporary(shape, 0, (at.0, at.1, z));
-            self.fires.push((shape, at, life));
+            self.rt.fires.push((shape, at, life));
         }
         self.dirty = true;
     }

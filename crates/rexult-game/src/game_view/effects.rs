@@ -61,7 +61,7 @@ impl GameView {
 
     pub(super) fn effect_tick(&mut self, cx: &mut Context<Self>) {
         self.watch_edges(cx);
-        if self.effects.is_empty() && self.lightning == 0 && self.quake == 0 && self.hurt.idle() {
+        if self.effects.is_empty() && self.rt.lightning == 0 && self.rt.quake == 0 && self.hurt.idle() {
             return;
         }
         let Ok(l) = &self.data else { return };
@@ -69,8 +69,8 @@ impl GameView {
             follow(s, &l.map);
             s.advance(l.renderer.sprite_frames(s.num))
         });
-        self.lightning = self.lightning.saturating_sub(1);
-        self.quake = self.quake.saturating_sub(1);
+        self.rt.lightning = self.rt.lightning.saturating_sub(1);
+        self.rt.quake = self.rt.quake.saturating_sub(1);
         self.hurt.tick();
         self.dirty = true;
         cx.notify();

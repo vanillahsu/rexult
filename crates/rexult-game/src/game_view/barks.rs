@@ -200,7 +200,7 @@ impl GameView {
     /// `hit`：這一輪隊伍有人挨打。
     pub(super) fn battle_music(&mut self, engaged: bool, hit: bool, cx: &mut Context<Self>) {
         if engaged {
-            let starting = self.battle == 0;
+            let starting = self.rt.battle == 0;
             if starting {
                 (self.gore.length, self.gore.slain) = (0, false);
             }
@@ -215,10 +215,10 @@ impl GameView {
                 };
                 self.combat_song(track, true);
             }
-            self.battle = 24;
-        } else if self.battle > 0 {
-            self.battle -= 1;
-            if self.battle == 0 {
+            self.rt.battle = 24;
+        } else if self.rt.battle > 0 {
+            self.rt.battle -= 1;
+            if self.rt.battle == 0 {
                 self.battle_over(cx);
             }
         } else if self.music.current.is_some_and(|t| [10, 11, 12].iter().any(|&s| i64::try_from(t) == Ok(self.combat_track(s)))) {
@@ -229,7 +229,7 @@ impl GameView {
             // 收尾的曲子（勝利、脫離危險）只放一遍：放完回到主角附近的區域音樂。
             self.play_area_music();
         }
-        if self.battle > 0 {
+        if self.rt.battle > 0 {
             self.gore.length += 1;
         }
     }
@@ -244,7 +244,7 @@ impl GameView {
             15
         };
         self.combat_song(track, false);
-        self.battle = 0;
+        self.rt.battle = 0;
         self.gore.yelled.clear();
         self.gore.fled.clear();
         cx.notify();
@@ -252,7 +252,7 @@ impl GameView {
 
     /// 有敵人死了：場上沒有敵人就馬上收場（Exult `monster_died`）。
     pub(super) fn foe_died(&mut self, cx: &mut Context<Self>) {
-        if self.battle == 0 {
+        if self.rt.battle == 0 {
             return;
         }
         self.gore.slain = true;

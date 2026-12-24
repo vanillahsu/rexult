@@ -618,7 +618,7 @@ impl GameView {
 
     /// `set_to_attack` 之後的那一下。
     fn usecode_attack(&mut self, attacker: usize, cx: &mut Context<Self>) {
-        let Some((aim, weapon)) = self.pending_attacks.remove(&attacker) else { return };
+        let Some((aim, weapon)) = self.rt.pending_attacks.remove(&attacker) else { return };
         let mut seed = self.rand(1000) + 1;
         let Ok(l) = &mut self.data else { return };
         let Some((from, strength)) = l.map.npcs.get(attacker).map(|n| (n.cur, n.props[0])) else { return };
@@ -832,7 +832,7 @@ impl GameView {
                     continue;
                 }
                 Event::SetToAttack { npc, aim, weapon } => {
-                    self.pending_attacks.insert(npc, (aim, weapon));
+                    self.rt.pending_attacks.insert(npc, (aim, weapon));
                     continue;
                 }
                 Event::Bolt { from, to, weapon, missile } => {
@@ -866,7 +866,7 @@ impl GameView {
                 }
                 Event::WizardEye { ticks } => {
                     // 一個 usecode 影格時間約 200ms、Exult 再多給一半；世界一個 tick 250ms。
-                    self.wizard_eye = (ticks.clamp(1, 2000) as u32 * 300 / 250).max(1);
+                    self.rt.wizard_eye = (ticks.clamp(1, 2000) as u32 * 300 / 250).max(1);
                     continue;
                 }
                 Event::CloseGumps => {
@@ -874,7 +874,7 @@ impl GameView {
                     continue;
                 }
                 Event::ClearSay { npc } => {
-                    self.labels.retain(|l| l.at != LabelAt::Npc(npc));
+                    self.rt.labels.retain(|l| l.at != LabelAt::Npc(npc));
                     continue;
                 }
                 Event::Light { minutes } => {
@@ -894,7 +894,7 @@ impl GameView {
                 }
                 Event::StopTime { ms } => {
                     // 世界的 tick 是 250 毫秒。
-                    self.time_stop = (ms.max(0) as u32).div_ceil(250);
+                    self.rt.time_stop = (ms.max(0) as u32).div_ceil(250);
                     continue;
                 }
                 Event::CloseGump { at } => {
@@ -902,7 +902,7 @@ impl GameView {
                     continue;
                 }
                 Event::Telekinesis { function } => {
-                    self.telekinesis = Some(function);
+                    self.rt.telekinesis = Some(function);
                     continue;
                 }
                 Event::BargeMove { pos, moving } => {
@@ -986,12 +986,12 @@ impl GameView {
                     continue;
                 }
                 Event::Lightning => {
-                    self.lightning = LIGHTNING_TICKS;
+                    self.rt.lightning = LIGHTNING_TICKS;
                     continue;
                 }
                 Event::Quake { len } => {
                     // 一次 0.1 秒，這裡一格 0.2 秒。
-                    self.quake = (len.clamp(0, 100) as u32).div_ceil(2);
+                    self.rt.quake = (len.clamp(0, 100) as u32).div_ceil(2);
                     continue;
                 }
                 Event::PathRun { npc, to, run, always } => {
@@ -1048,7 +1048,7 @@ impl GameView {
                     continue;
                 }
                 Event::AdvanceTime { minutes } => {
-                    self.slept.push(minutes);
+                    self.rt.slept.push(minutes);
                     continue;
                 }
                 Event::Restart => {
@@ -1327,8 +1327,8 @@ impl GameView {
             self.add_label(at, text);
         }
         for c in &mut fx.calls {
-            if self.telekinesis == Some(c.function) {
-                (c.event, self.telekinesis) = (1, None);
+            if self.rt.telekinesis == Some(c.function) {
+                (c.event, self.rt.telekinesis) = (1, None);
             }
         }
         self.calls.append(&mut fx.calls);
