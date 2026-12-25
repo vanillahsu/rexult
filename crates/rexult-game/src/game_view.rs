@@ -1068,6 +1068,7 @@ impl GameView {
         };
         let prefs = crate::prefs::Prefs::load();
         v.music.set_volumes(prefs.music_vol, prefs.sfx_vol, prefs.voice_vol);
+        v.music.set_muted(prefs.muted);
         // 主角起點：npc.dat 的第 0 號角色。
         if let Ok(l) = &mut v.data {
             if let Some(a) = l.map.npcs.first_mut() {

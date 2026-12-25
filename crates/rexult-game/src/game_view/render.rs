@@ -262,6 +262,35 @@ impl Render for GameView {
                             t.cheat_key(k, cx);
                             return;
                         }
+                        // 模態面板開啟時攔截按鍵，避免 O 誤觸月亮之球或 Esc 關不掉面板。
+                        if t.saves_open() {
+                            if k == "escape" || k == "o" {
+                                t.close_saves();
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        if t.show_guide {
+                            if k == "escape" || k == "g" {
+                                t.show_guide = false;
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        if t.show_notes {
+                            if k == "escape" || k == "n" {
+                                t.show_notes = false;
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        if t.show_help {
+                            if k == "escape" || k == "h" {
+                                t.show_help = false;
+                                cx.notify();
+                            }
+                            return;
+                        }
                         let m = &ev.keystroke.modifiers;
                         // F4 在 macOS 被系統佔走，所以另外接 Cmd-Ctrl-F（macOS 的全螢幕慣例）。
                         if k == "f4" || (k == "enter" && m.alt) || (k == "f" && m.platform && m.control) {
@@ -373,6 +402,7 @@ impl Render for GameView {
                             "v" if ev.keystroke.modifiers.shift => {
                                 let m = !t.music.muted;
                                 t.music.set_muted(m);
+                                t.save_prefs();
                                 cx.notify();
                             }
                             "k" if ev.keystroke.modifiers.alt => t.start_pick(keys::Pick::Keys, cx),
@@ -492,6 +522,7 @@ impl Render for GameView {
                             .child(theme::parchment_btn("music", if self.music.muted { "音樂：關" } else { "音樂：開" }).on_click(cx.listener(|t, _, _, cx| {
                                 let m = !t.music.muted;
                                 t.music.set_muted(m);
+                                t.save_prefs();
                                 cx.notify();
                             })));
                         let vol_controls = h_flex().gap_4().pt_1().child(vol_row("配樂", 0, mv, cx)).child(vol_row("音效", 1, sv, cx)).child(vol_row("語音", 2, vv, cx));

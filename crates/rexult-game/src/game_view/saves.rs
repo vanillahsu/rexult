@@ -22,6 +22,8 @@ pub(super) struct Saves {
     open: Option<Vec<Option<Slot>>>,
     /// 按過一次「存」、等著確認覆蓋的欄位。
     overwrite: Option<usize>,
+    /// 按過一次「刪」、等著確認刪除的欄位。
+    delete_confirm: Option<usize>,
 }
 
 impl Saves {
@@ -125,10 +127,30 @@ impl GameView {
         self.save_path = quick;
     }
 
+    /// 刪除第 `n` 欄存檔（兩段確認）。
+    fn delete_slot(&mut self, n: usize, cx: &mut Context<Self>) {
+        if self.saves.delete_confirm != Some(n) {
+            self.saves.delete_confirm = Some(n);
+            cx.notify();
+            return;
+        }
+        let path = slot_path(&self.save_path, n);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                self.status = format!("已刪除存檔欄位 {}", n + 1).into();
+                self.saves.delete_confirm = None;
+                self.list_saves();
+            }
+            Err(e) => self.status = format!("刪除失敗：{e}").into(),
+        }
+        cx.notify();
+    }
+
     pub(super) fn saves_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let slots = self.saves.open.as_ref()?;
         let rows = slots.iter().enumerate().map(|(n, slot)| {
             let confirm = self.saves.overwrite == Some(n);
+            let del_confirm = self.saves.delete_confirm == Some(n);
             let has_bak = slot.as_ref().is_some_and(|s| s.has_bak);
             let text = slot.as_ref().map_or_else(|| "（空的）".to_string(), |s| format!("{}　{}", s.summary, s.age));
             h_flex()
@@ -140,6 +162,7 @@ impl GameView {
                 .when(!self.choosing, |d| d.child(theme::parchment_btn(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx)))))
                 .when(slot.is_some(), |d| d.child(theme::parchment_btn(("load", n), "讀").on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, false, cx)))))
                 .when(has_bak, |d| d.child(theme::parchment_btn(("bak", n), "備份").on_click(cx.listener(move |t, _, _, cx| t.load_backup(n, cx)))))
+                .when(slot.is_some(), |d| d.child(theme::parchment_btn(("del", n), if del_confirm { "確定刪除？" } else { "刪" }).on_click(cx.listener(move |t, _, _, cx| t.delete_slot(n, cx)))))
         });
         let panel = v_flex()
             .gap_2()

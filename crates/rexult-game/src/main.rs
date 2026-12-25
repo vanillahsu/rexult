@@ -75,7 +75,12 @@ fn main() {
         let guide = rexult_data::guide::Guide::load(&find_file(&format!("translations/{}.guide.json", game.kind.code()))).unwrap_or_default();
         shell::Texts { patch, names, signs, voices, autonotes, guide }
     });
-    rexult_ui::scale::set_mode(rexult_ui::scale::Mode::Sharp);
+    let init_scale = match prefs::Prefs::load().scale_mode {
+        0 => rexult_ui::scale::Mode::Pixel,
+        2 => rexult_ui::scale::Mode::Smooth,
+        _ => rexult_ui::scale::Mode::Sharp,
+    };
+    rexult_ui::scale::set_mode(init_scale);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", game_view::Quit, None)]);

@@ -103,6 +103,7 @@ impl GameView {
         self.area_art = None;
         self.talk.update(cx, |t, _| t.refresh_images());
         self.status = format!("畫質：{}", mode.name()).into();
+        self.save_prefs();
         self.dirty = true;
         cx.notify();
     }
@@ -118,7 +119,20 @@ impl GameView {
     /// 把顯示偏好寫進 `prefs.txt`。
     pub(super) fn save_prefs(&self) {
         let (music_vol, sfx_vol, voice_vol) = self.music.volumes();
-        crate::prefs::Prefs { gamma: self.gamma, zoom: self.zoom, face_stats: self.face_stats, exult_palette: self.exult_palette, fullscreen: self.fullscreen, music_vol, sfx_vol, voice_vol }.save();
+        let scale_mode = rexult_ui::scale::mode() as u8;
+        crate::prefs::Prefs {
+            gamma: self.gamma,
+            zoom: self.zoom,
+            face_stats: self.face_stats,
+            exult_palette: self.exult_palette,
+            fullscreen: self.fullscreen,
+            music_vol,
+            sfx_vol,
+            voice_vol,
+            scale_mode,
+            muted: self.music.muted,
+        }
+        .save();
     }
 
     /// Cmd 加減：放大縮小畫面（Exult `increase_scaleval`），範圍由視窗大小與 2–8 倍決定。
@@ -148,6 +162,8 @@ impl GameView {
         self.pick = None;
         self.show_spells = false;
         self.show_notes = false;
+        self.show_guide = false;
+        self.show_help = false;
         self.close_saves();
         self.open.clear();
         self.drag = None;
@@ -170,6 +186,8 @@ impl GameView {
             || self.show_cstats
             || self.show_spells
             || self.show_notes
+            || self.show_guide
+            || self.show_help
             || self.split.is_some()
             || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
