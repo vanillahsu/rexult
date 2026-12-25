@@ -53,10 +53,27 @@ impl GameView {
             let hint = if self.autonotes.is_empty() { "還沒有筆記。（譯文資料夾裡沒有 autonotes 檔，所以不會自動記。）" } else { "還沒有筆記。" };
             list = list.child(div().text_sm().child(hint));
         }
-        for n in self.notebook.notes.iter().skip(page * PER_PAGE).take(PER_PAGE) {
+        for (i, n) in self.notebook.notes.iter().enumerate().skip(page * PER_PAGE).take(PER_PAGE) {
+            let at = n.at;
             list = list.child(
                 v_flex()
-                    .child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child(format!("第 {} 天 {:02}:{:02}　位置 {}, {}", n.day, n.hour, n.minute, n.at.0, n.at.1)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_1().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child(format!("第 {} 天 {:02}:{:02}　位置 {}, {}", n.day, n.hour, n.minute, n.at.0, n.at.1)))
+                            .child(theme::parchment_btn(("note-map", i), "查看位置").on_click(cx.listener(move |t, _, _, cx| {
+                                t.show_notes = false;
+                                t.map_view_pin = Some(at);
+                                cx.notify();
+                            })))
+                            .child(theme::parchment_btn(("note-del", i), "刪").on_click(cx.listener(move |t, _, _, cx| {
+                                t.notebook.remove(i);
+                                let pages = t.notebook.notes.len().div_ceil(PER_PAGE).max(1);
+                                t.notes_page = t.notes_page.min(pages - 1);
+                                cx.notify();
+                            }))),
+                    )
                     .child(div().text_sm().child(n.text.clone())),
             );
         }

@@ -164,6 +164,7 @@ impl GameView {
         self.show_notes = false;
         self.show_guide = false;
         self.show_help = false;
+        self.map_view_pin = None;
         self.close_saves();
         self.open.clear();
         self.drag = None;
@@ -188,6 +189,7 @@ impl GameView {
             || self.show_notes
             || self.show_guide
             || self.show_help
+            || self.map_view_pin.is_some()
             || self.split.is_some()
             || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)

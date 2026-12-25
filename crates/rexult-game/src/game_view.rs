@@ -741,6 +741,8 @@ pub struct GameView {
     guide: rexult_data::guide::Guide,
     show_guide: bool,
     show_guide_done: bool,
+    /// 非作弊世界地圖顯示的目標標記座標（從攻略／筆記開啟；`None` = 關閉）。
+    map_view_pin: Option<(u16, u16)>,
     guide_hints: std::collections::HashMap<usize, usize>,
     show_notes: bool,
     notes_page: usize,
@@ -982,6 +984,7 @@ impl GameView {
             guide: Default::default(),
             show_guide: false,
             show_guide_done: false,
+            map_view_pin: None,
             guide_hints: Default::default(),
             show_notes: false,
             notes_page: 0,

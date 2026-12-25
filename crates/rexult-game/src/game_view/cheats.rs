@@ -304,6 +304,61 @@ impl GameView {
         Some(layer.child(chart).children(here).child(hint).into_any_element())
     }
 
+    /// 非作弊的世界地圖覆蓋層：顯示聖者紅點與目標金點，點擊或 Esc 關閉（不會傳送）。
+    pub(super) fn world_map_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pin = self.map_view_pin?;
+        let (map, w, h, ..) = self.gump_art.get_sprite(MAP_SPRITE)?;
+        let (left, top) = (((self.view_w - w) / 2.0).floor(), ((self.view_h - h) / 2.0).floor());
+        let k = self.scale as f32;
+        let chart = div().id("world-map-view").absolute().left(px(left)).top(px(top)).w(px(w)).h(px(h)).child(img(map).w(px(w)).h(px(h)));
+        let here = self.avatar().map(|(ax, ay)| {
+            let (x, y) = map_point(self.is_si, ax as f32, ay as f32);
+            div().absolute().left(px(left + (x.round() - 1.0) * k)).top(px(top + (y.round() - 1.0) * k)).w(px(3.0 * k)).h(px(3.0 * k)).bg(rgb(0xe01818))
+        });
+        let (px_x, px_y) = map_point(self.is_si, pin.0 as f32, pin.1 as f32);
+        let marker =
+            div().absolute().left(px(left + (px_x.round() - 2.0) * k)).top(px(top + (px_y.round() - 2.0) * k)).w(px(5.0 * k)).h(px(5.0 * k)).border_1().border_color(rgb(0x2a1808)).bg(rgb(0xffd23f));
+        let hint = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(top + h + 4.0))
+            .flex()
+            .justify_center()
+            .text_color(rgb(0xf0e0b0))
+            .child(format!("紅點：目前位置　金點：目標 ({}, {})　點擊或 Esc 關閉", pin.0, pin.1));
+        Some(
+            div()
+                .id("world-map-layer")
+                .occlude()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .bg(gpui::rgba(0x000000cc))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|t, _, _, cx| {
+                        t.map_view_pin = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|t, _, _, cx| {
+                        t.map_view_pin = None;
+                        cx.notify();
+                    }),
+                )
+                .child(chart)
+                .children(here)
+                .child(marker)
+                .child(hint)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn cheat_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.cheats.map {
             return self.cheat_map(cx);

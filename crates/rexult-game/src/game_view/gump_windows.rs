@@ -388,6 +388,7 @@ impl GameView {
                                                 t.cast_spell(n, cx);
                                             } else {
                                                 t.spell_bookmark = Some(n as u8);
+                                                t.describe_spell(n);
                                                 cx.notify();
                                             }
                                             cx.stop_propagation();
@@ -450,8 +451,9 @@ impl GameView {
                                     .cursor_pointer()
                                     .child(img(im).w(px(w)).h(px(h)))
                                     .on_click(cx.listener(move |t, _, _, cx| {
-                                        // 點書籤翻到它那一頁。
+                                        // 點書籤翻到它那一頁並顯示法術明細。
                                         t.spell_page = bpage;
+                                        t.describe_spell(usize::from(bm));
                                         cx.notify();
                                     }))
                                     .into_any_element(),

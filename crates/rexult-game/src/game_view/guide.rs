@@ -43,7 +43,7 @@ impl GameView {
                     header = header.child(theme::parchment_btn(("guide-map", idx), "查看位置").on_click(cx.listener(move |t, _, _, cx| {
                         t.status = format!("攻略目標座標：({x}, {y})").into();
                         t.show_guide = false;
-                        t.cheats.map = true;
+                        t.map_view_pin = Some((x, y));
                         cx.notify();
                     })));
                 }

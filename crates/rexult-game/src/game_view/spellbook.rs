@@ -53,6 +53,30 @@ impl GameView {
         cx.notify();
     }
 
+    /// 單擊／設書籤時顯示該法術的名稱、法力消耗與藥材明細。
+    pub(super) fn describe_spell(&mut self, spell: usize) {
+        let kind = if self.is_si { GameKind::SerpentIsle } else { GameKind::BlackGate };
+        let circle = spell / 8 + 1;
+        let cost = spells::mana_cost(kind, spell);
+        let ring = self.worn.iter().any(|w| w.1 == 296).then(|| self.inventory.iter().find(|i| i.shape == 296).map(|i| (i.shape, i.frame))).flatten();
+        let need = if spells::reagent_ring(kind, ring) { Vec::new() } else { spells::reagents(kind, spell) };
+        let name = self.data.as_ref().ok().and_then(|l| l.misc_names.get(spell).filter(|s| !s.is_empty()).cloned()).unwrap_or_else(|| format!("第 {circle} 圈法術 #{}", spell % 8 + 1));
+        let reagents = if need.is_empty() {
+            "無需藥材".to_string()
+        } else {
+            let parts: Vec<String> = need.iter().map(|&f| self.object_name(spells::REAGENT_SHAPE, f, None, 1)).collect();
+            format!("藥材：{}", parts.join("、"))
+        };
+        let missing = spells::missing(&self.inventory, &need);
+        let lack = if missing.is_empty() {
+            String::new()
+        } else {
+            let parts: Vec<String> = missing.iter().map(|&f| self.object_name(spells::REAGENT_SHAPE, f, None, 1)).collect();
+            format!("（缺：{}）", parts.join("、"))
+        };
+        self.status = format!("{name}｜第 {circle} 圈｜MP {cost}｜{reagents}{lack}").into();
+    }
+
     /// 施法（條件與消耗同 Exult）：等級、法力、藥材都夠才放得出來。
     pub(super) fn cast_spell(&mut self, spell: usize, cx: &mut Context<Self>) {
         if self.avatar_down() {

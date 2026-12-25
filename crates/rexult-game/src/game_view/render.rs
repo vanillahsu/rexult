@@ -244,6 +244,13 @@ impl Render for GameView {
                         }
                         // 開場畫面的按鍵不往下傳（不然取名打 f 會切全螢幕）。
                         if t.choosing {
+                            if t.map_view_pin.is_some() {
+                                if k == "escape" || k == "m" {
+                                    t.map_view_pin = None;
+                                    cx.notify();
+                                }
+                                return;
+                            }
                             if t.saves_open() {
                                 if matches!(k, "escape" | "f9") {
                                     t.close_saves();
@@ -263,6 +270,13 @@ impl Render for GameView {
                             return;
                         }
                         // 模態面板開啟時攔截按鍵，避免 O 誤觸月亮之球或 Esc 關不掉面板。
+                        if t.map_view_pin.is_some() {
+                            if k == "escape" || k == "m" {
+                                t.map_view_pin = None;
+                                cx.notify();
+                            }
+                            return;
+                        }
                         if t.saves_open() {
                             if k == "escape" || k == "o" {
                                 t.close_saves();
@@ -576,6 +590,7 @@ impl Render for GameView {
                     .children((self.choosing && self.ending.is_none()).then(|| self.front_ui(window, cx)))
                     .children(self.saves_panel(cx))
                     .children(self.cheat_ui(cx))
+                    .children(self.world_map_ui(cx))
                     .children(self.notes_ui(cx))
                     .children(self.guide_ui(cx))
                     .children(self.face_stats_ui(cx))
