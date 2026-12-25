@@ -20,8 +20,10 @@ rexult — Ultima VII（DOS）資料工具
                  [--tsv <檔案.tsv>]   另外輸出給外部翻譯工具用的 TSV
   rexult show    <遊戲目錄> <函式id>  [--game bg|si]   (id 可用 0x 十六進位)
   rexult check   <翻譯檔.json>        檢查譯文控制碼（@ * ~ %）是否與原文一致
-  rexult patch   <遊戲目錄> <翻譯檔.json> -o <補丁目錄> [--game bg|si]
-                 產生 <補丁目錄>/usecode 與 text.flx（放進 Exult 的 patch 目錄即可載入）
+  rexult patch   <遊戲目錄> <翻譯檔.json> -o <補丁目錄> [--game bg|si] [--dry-run]
+                 產生 <補丁目錄>/usecode 與 text.flx（放進 Exult 的 patch 目錄即可載入）；--dry-run 只驗證不寫檔
+  rexult import-tsv <翻譯檔.json> <檔案.tsv> [-o <輸出.json>]
+                 將外部翻譯工具輸出的 TSV 譯文匯回翻譯檔（預設覆寫原 JSON）
   rexult shape   <遊戲目錄> <檔名> <索引> -o <圖.png> [--frame N] [--pal N] [--scale N]
                  把 FLEX 內第 <索引> 個 shape 的影格輸出成 PNG（檔名如 SHAPES.VGA、FACES.VGA）
   rexult text    <遊戲目錄> '<文字>' -o <圖.png> [--font N] [--cjk-font <字型檔>] [--scale N]
@@ -45,6 +47,7 @@ struct Args {
     tsv: Option<PathBuf>,
     game: Option<GameKind>,
     merge: bool,
+    dry_run: bool,
     frame: usize,
     font: usize,
     pal: usize,
@@ -68,6 +71,7 @@ fn parse_args() -> R<Args> {
         tsv: None,
         game: None,
         merge: false,
+        dry_run: false,
         frame: 0,
         font: 0,
         pal: 0,
@@ -93,6 +97,7 @@ fn parse_args() -> R<Args> {
                 a.game = Some(GameKind::from_code(&v).ok_or("--game 只接受 bg 或 si")?);
             }
             "--merge" => a.merge = true,
+            "--dry-run" => a.dry_run = true,
             "--overview" => a.overview = true,
             "--no-state" => a.no_state = true,
             "--pick" => a.pick = Some(it.next().ok_or("--pick 需要答案清單")?),
@@ -130,6 +135,57 @@ fn parse_id(s: &str) -> R<u32> {
 
 fn tsv_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+fn tsv_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn import_tsv(file: &mut TranslationFile, tsv: &str) -> usize {
+    let map: std::collections::HashMap<String, String> = tsv
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            if i == 0 && line.starts_with("key\t") {
+                return None;
+            }
+            let mut cols = line.splitn(4, '\t');
+            let key = cols.next()?;
+            let _roles = cols.next()?;
+            let _source = cols.next()?;
+            let target = cols.next()?;
+            Some((key.to_string(), tsv_unescape(target)))
+        })
+        .collect();
+    let mut updated = 0usize;
+    for e in &mut file.entries {
+        if let Some(new_target) = map.get(&e.key) {
+            if e.target != *new_target {
+                e.target = new_target.clone();
+                updated += 1;
+            }
+        }
+    }
+    updated
 }
 
 fn write_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32, scale: u32) -> R<()> {
@@ -303,6 +359,22 @@ fn run() -> R<()> {
             let tr = TranslationFile::load(a.pos.get(2).ok_or("缺少翻譯檔")?)?;
             if tr.game != g.kind {
                 return Err(format!("翻譯檔是 {}，遊戲目錄是 {}", tr.game.code(), g.kind.code()).into());
+            }
+            if a.dry_run {
+                let orig = std::fs::read(g.file("USECODE")?)?;
+                let (bytes, rep) = patch::build_usecode_patch(&orig, &tr)?;
+                let problems = patch::verify_usecode_patch(&orig, &bytes, &tr)?;
+                for (id, why) in &rep.failed {
+                    eprintln!("略過函式 {id:#06x}（沿用原版）：{why}");
+                }
+                for p in &problems {
+                    eprintln!("驗證異常：{p}");
+                }
+                eprintln!("[dry-run] usecode：{} 個函式、{} 個字串、失敗 {}、驗證異常 {}", rep.functions_patched, rep.strings_replaced, rep.failed.len(), problems.len());
+                if !rep.failed.is_empty() || !problems.is_empty() {
+                    return Err("dry-run 驗證未通過".into());
+                }
+                return Ok(());
             }
             let out = a.out.clone().ok_or("patch 需要 -o <補丁目錄>")?;
             std::fs::create_dir_all(&out)?;
@@ -732,6 +804,16 @@ fn run() -> R<()> {
                 }
             }
         }
+        "import-tsv" => {
+            let json_path = PathBuf::from(a.pos.get(1).ok_or("import-tsv 需要翻譯檔 JSON 路徑")?);
+            let tsv_path = PathBuf::from(a.pos.get(2).ok_or("import-tsv 需要 TSV 路徑")?);
+            let out_path = a.out.clone().unwrap_or_else(|| json_path.clone());
+            let mut file = TranslationFile::load(&json_path)?;
+            let tsv = std::fs::read_to_string(&tsv_path)?;
+            let updated = import_tsv(&mut file, &tsv);
+            file.save(&out_path)?;
+            eprintln!("已匯入 {updated} 筆譯文 → {}", out_path.display());
+        }
         "inspect-save" => {
             let path = PathBuf::from(a.pos.get(1).ok_or("inspect-save 需要存檔路徑")?);
             let raw = std::fs::read(&path)?;
@@ -766,8 +848,29 @@ mod tests {
 
     #[test]
     fn tsv_escape_escapes_control_chars_and_backslash() {
-        assert_eq!(tsv_escape("a\\b\tc\nd\re"), "a\\\\b\\tc\\nd\\re");
+        let raw = "a\\b\tc\nd\re";
+        let esc = tsv_escape(raw);
+        assert_eq!(esc, "a\\\\b\\tc\\nd\\re");
+        assert_eq!(super::tsv_unescape(&esc), raw);
         assert_eq!(tsv_escape("hello"), "hello");
+    }
+
+    #[test]
+    fn import_tsv_updates_matching_keys() {
+        use rexult_data::game::GameKind;
+        use rexult_data::translation::{Entry, TranslationFile};
+        let mut tr = TranslationFile::new(
+            GameKind::BlackGate,
+            vec![
+                Entry { key: "uc:0400+0".into(), source: "Hello".into(), target: String::new(), roles: vec!["say".into()] },
+                Entry { key: "uc:0400+1".into(), source: "Bye".into(), target: "再見".into(), roles: vec!["say".into()] },
+            ],
+        );
+        let tsv = "key\troles\tsource\ttarget\nuc:0400+0\tsay\tHello\t哈囉\\n世界\nunknown\tsay\tx\ty\n";
+        let updated = super::import_tsv(&mut tr, tsv);
+        assert_eq!(updated, 1);
+        assert_eq!(tr.entries[0].target, "哈囉\n世界");
+        assert_eq!(tr.entries[1].target, "再見");
     }
 
     #[test]
