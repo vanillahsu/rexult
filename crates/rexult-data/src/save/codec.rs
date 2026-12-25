@@ -284,3 +284,97 @@ pub(super) fn read_items(r: &mut R, depth: usize) -> Option<Vec<Item>> {
     }
     Some(v)
 }
+
+const MAX_VALUE_DEPTH: usize = 32;
+
+fn write_value(w: &mut W, v: &crate::vm::Value) {
+    use crate::vm::Value;
+    match v {
+        Value::Undef => w.u8(0),
+        Value::Int(n) => {
+            w.u8(1);
+            w.u64(*n as u64);
+        }
+        Value::Str(s) => {
+            w.u8(2);
+            w.u32(s.len() as u32);
+            w.0.extend(s.as_bytes());
+        }
+        Value::Array(items) => {
+            w.u8(3);
+            w.u32(items.len() as u32);
+            for item in items {
+                write_value(w, item);
+            }
+        }
+        Value::Ptr(p) => {
+            w.u8(4);
+            w.u32(*p as u32);
+        }
+    }
+}
+
+fn read_value(r: &mut R, depth: usize) -> Option<crate::vm::Value> {
+    use crate::vm::Value;
+    if depth > MAX_VALUE_DEPTH {
+        return None;
+    }
+    match r.u8()? {
+        0 => Some(Value::Undef),
+        1 => Some(Value::Int(r.u64()? as i64)),
+        2 => {
+            let len = r.u32()? as usize;
+            let bytes = r.take(len)?;
+            Some(Value::Str(String::from_utf8_lossy(bytes).into_owned()))
+        }
+        3 => {
+            let n = r.u32()? as usize;
+            let rem = r.0.len().saturating_sub(r.1);
+            let mut items = Vec::with_capacity(n.min(rem));
+            for _ in 0..n {
+                items.push(read_value(r, depth + 1)?);
+            }
+            Some(Value::Array(items))
+        }
+        4 => Some(Value::Ptr(r.u32()? as i32)),
+        _ => None,
+    }
+}
+
+pub(super) fn write_statics(w: &mut W, (global, by_fn): &crate::vm::SavedStatics) {
+    w.u32(global.len() as u32);
+    for v in global {
+        write_value(w, v);
+    }
+    w.u32(by_fn.len() as u32);
+    for (id, vals) in by_fn {
+        w.u32(*id);
+        w.u32(vals.len() as u32);
+        for v in vals {
+            write_value(w, v);
+        }
+    }
+}
+
+pub(super) fn read_statics(r: &mut R) -> Option<crate::vm::SavedStatics> {
+    let gn = r.u32()? as usize;
+    let rem = r.0.len().saturating_sub(r.1);
+    let mut global = Vec::with_capacity(gn.min(rem));
+    for _ in 0..gn {
+        global.push(read_value(r, 0)?);
+    }
+    let fn_n = r.u32()? as usize;
+    let rem = r.0.len().saturating_sub(r.1);
+    let mut by_fn = Vec::with_capacity(fn_n.min(rem / 8));
+    for _ in 0..fn_n {
+        let id = r.u32()?;
+        let vn = r.u32()? as usize;
+        let rem = r.0.len().saturating_sub(r.1);
+        let mut vals = Vec::with_capacity(vn.min(rem));
+        for _ in 0..vn {
+            vals.push(read_value(r, 0)?);
+        }
+        by_fn.push((id, vals));
+    }
+    Some((global, by_fn))
+}

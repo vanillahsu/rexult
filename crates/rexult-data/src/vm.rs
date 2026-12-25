@@ -303,6 +303,9 @@ pub struct Vm {
     pub scene: Scene,
 }
 
+/// 匯出／還原 VM 靜態變數用的型別：`(全域靜態變數, [(函式編號, 函式靜態變數)])`。
+pub type SavedStatics = (Vec<Value>, Vec<(u32, Vec<Value>)>);
+
 impl Vm {
     /// 由 `USECODE`（或補丁後的 usecode）位元組建立。
     pub fn new(game: GameKind, usecode: &[u8]) -> Vm {
@@ -465,6 +468,19 @@ impl Vm {
 
     pub fn load_timers(&mut self, timers: &[(i64, i64)]) {
         self.timers = timers.iter().copied().collect();
+    }
+
+    /// 匯出全域與函式級 static 變數（依函式編號排序，確保序列化具確定性）。
+    pub fn export_statics(&self) -> SavedStatics {
+        let mut by_fn: Vec<(u32, Vec<Value>)> = self.fn_statics.iter().map(|(&id, vals)| (id, vals.clone())).collect();
+        by_fn.sort_unstable_by_key(|(id, _)| *id);
+        (self.statics.clone(), by_fn)
+    }
+
+    /// 還原全域與函式級 static 變數（舊存檔無此欄位時維持預設）。
+    pub fn load_statics(&mut self, (global, by_fn): &SavedStatics) {
+        self.statics = global.clone();
+        self.fn_statics = by_fn.iter().cloned().collect();
     }
 
     /// 全域旗標初值（`FLAGINIT`：每個旗標一個位元組）。

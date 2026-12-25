@@ -209,4 +209,14 @@ mod schedule_tests {
         }
         assert_eq!((map.eggs[0].criteria, map.eggs[0].distance, map.eggs[0].data1), (3, 7, 0x0102));
     }
+
+    #[test]
+    fn vm_statics_round_trip() {
+        use crate::vm::Value;
+        let global = vec![Value::Undef, Value::Int(-42), Value::Str("hello".into()), Value::Array(vec![Value::Int(1), Value::Ptr(3)])];
+        let by_fn = vec![(0x401u32, vec![Value::Int(99), Value::Str("世界".into())])];
+        let sd = SaveData { statics: Some((global.clone(), by_fn.clone())), ..Default::default() };
+        let back = SaveData::from_bytes(&sd.to_bytes()).unwrap();
+        assert_eq!(back.statics, Some((global, by_fn)));
+    }
 }

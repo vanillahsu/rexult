@@ -65,6 +65,8 @@ pub struct SaveData {
     pub protected: Option<u16>,
     /// 筆記本；舊存檔沒有。
     pub notebook: Option<Vec<crate::notebook::Note>>,
+    /// Usecode VM 的全域與函式級 `static` 變數；舊存檔沒有。
+    pub statics: Option<crate::vm::SavedStatics>,
 }
 
 /// 世界與劇情的其他狀態。
@@ -177,7 +179,7 @@ pub struct SavedMonster {
 }
 
 mod codec;
-use codec::{read_items, read_pos, read_tasks, read_world, write_items, write_pos, write_tasks, write_world, R, W};
+use codec::{read_items, read_pos, read_statics, read_tasks, read_world, write_items, write_pos, write_statics, write_tasks, write_world, R, W};
 
 impl SaveData {
     /// 從目前世界擷取（世界物件、容器、蛋）。其餘欄位由呼叫端填。
@@ -254,6 +256,7 @@ const TAG_WORLD: u16 = 0x0013;
 const TAG_BOOKMARK: u16 = 0x0014;
 const TAG_NOTEBOOK: u16 = 0x0015;
 const TAG_PROTECTED: u16 = 0x0016;
+const TAG_STATICS: u16 = 0x0017;
 
 fn write_section(out: &mut Vec<u8>, tag: u16, f: impl FnOnce(&mut W)) {
     let mut body = W(Vec::new());
@@ -527,6 +530,11 @@ impl SaveData {
         }
         if let Some(num) = self.protected {
             write_section(&mut out, TAG_PROTECTED, |w| w.u16(num));
+        }
+        if let Some(statics) = &self.statics {
+            if !statics.0.is_empty() || !statics.1.is_empty() {
+                write_section(&mut out, TAG_STATICS, |w| write_statics(w, statics));
+            }
         }
         out
     }
@@ -884,6 +892,7 @@ impl SaveData {
                 })(),
                 TAG_PROTECTED => r.u16().map(|n| s.protected = Some(n)),
                 TAG_BOOKMARK => r.u8().map(|m| s.spell_bookmark = Some(m).filter(|&m| m < 72)),
+                TAG_STATICS => read_statics(&mut r).map(|st| s.statics = Some(st)),
                 // 不認識的區段依長度略過，保留向前相容。
                 _ => Some(()),
             };

@@ -432,6 +432,18 @@ impl TalkView {
         }
     }
 
+    /// 存檔用：匯出 usecode VM 的全域與函式級 `static` 變數。
+    pub fn statics(&self) -> rexult_data::vm::SavedStatics {
+        self.vm.as_ref().map_or_else(|_| (Vec::new(), Vec::new()), |vm| vm.export_statics())
+    }
+
+    /// 讀檔用：還原 usecode VM 的全域與函式級 `static` 變數。
+    pub fn restore_statics(&mut self, statics: &rexult_data::vm::SavedStatics) {
+        if let Ok(vm) = &mut self.vm {
+            vm.load_statics(statics);
+        }
+    }
+
     /// 取走 usecode 的音樂要求。
     pub fn take_music(&mut self) -> Option<(i64, bool)> {
         self.vm.as_mut().ok().and_then(|vm| vm.music.take())

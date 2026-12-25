@@ -72,6 +72,7 @@ impl GameView {
             spell_bookmark: self.spell_bookmark,
             protected: l.map.npcs.iter().find(|n| n.protected && !n.unused).map(|n| n.num as u16),
             notebook: Some(self.notebook.notes.clone()),
+            statics: Some(self.talk.read(cx).statics()),
             attack_modes: Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, self.talk.read(cx).attack_mode(n.num))).filter(|m| m.1 != 0).collect()),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
@@ -388,6 +389,9 @@ impl GameView {
                 t.set_marks(marks);
             }
             t.restore_story(&world.timers, &world.ids);
+            if let Some(statics) = &sd.statics {
+                t.restore_statics(statics);
+            }
             // 定身中不能存檔，帶著這個旗標的只有舊版存的檔（當時沒照做）：清掉才走得動。
             t.clear_npc_flag(0, DONT_MOVE);
         });
