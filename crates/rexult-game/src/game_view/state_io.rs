@@ -356,6 +356,7 @@ impl GameView {
             }
         }
         self.path.clear();
+        self.pending_eggs.clear();
         self.session = None;
         self.talking = false;
         self.split = None;
@@ -389,9 +390,8 @@ impl GameView {
                 t.set_marks(marks);
             }
             t.restore_story(&world.timers, &world.ids);
-            if let Some(statics) = &sd.statics {
-                t.restore_statics(statics);
-            }
+            let empty_statics = rexult_data::vm::SavedStatics::default();
+            t.restore_statics(sd.statics.as_ref().unwrap_or(&empty_statics));
             // 定身中不能存檔，帶著這個旗標的只有舊版存的檔（當時沒照做）：清掉才走得動。
             t.clear_npc_flag(0, DONT_MOVE);
         });
