@@ -124,6 +124,7 @@ mod egg_tests {
     #[test]
     fn eggs_under_things_fire_when_something_is_put_there() {
         let mut lamp = egg(100, 5, 6, 0, 0x500);
+        lamp.once = false;
         lamp.auto_reset = true;
         let mut map = WorldMap { eggs: vec![egg(100, 5, 6, 0, 0x501), lamp], ..Default::default() };
         // 走過去不算；放東西上去才算，一次性的只算一次。
