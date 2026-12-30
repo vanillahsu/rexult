@@ -130,16 +130,9 @@ impl GameView {
                 // 會爆炸的投擲物不會落地（Exult 投射物爆掉）。
                 if !l.explosives.contains_key(&shape) {
                     let (x, y, z) = (t.cur.0, t.cur.1, t.tz);
-                    l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(rexult_data::map::FixedObject {
-                        kind: rexult_data::map::ObjKind::Loose,
-                        tx: x,
-                        ty: y,
-                        tz: z,
-                        shape,
-                        frame,
-                        quality: 0,
-                        temporary: false,
-                    });
+                    let landed = rexult_data::map::FixedObject { kind: rexult_data::map::ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: 0, temporary: false };
+                    l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(landed);
+                    std::sync::Arc::make_mut(&mut l.col).move_objects(&[], &[landed], &l.infos);
                 }
             }
             if let Some(k) = spend {

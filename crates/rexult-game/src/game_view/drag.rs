@@ -599,6 +599,7 @@ impl GameView {
             DragSrc::World(ci, i) => {
                 let Ok(l) = &mut self.data else { return };
                 let gone = l.map.objects[*ci].remove(*i);
+                std::sync::Arc::make_mut(&mut l.col).move_objects(&[gone], &[], &l.infos);
                 touched.push((gone.tx, gone.ty, gone.tz));
                 l.map.books.remove(&(gone.tx, gone.ty, gone.tz, gone.shape));
                 l.map.owned.remove(&(gone.tx, gone.ty, gone.tz, gone.shape));
@@ -675,7 +676,16 @@ impl GameView {
                             o.quality = total.min(127) as u8;
                             o.frame = stacks::stack_frame(si, o.shape, o.frame, total, ammo);
                         }
-                        None => place_on_ground(&mut l.map, &l.infos, item, tx, ty, tz),
+                        None => {
+                            let ci = (ty as usize / 16) * 192 + tx as usize / 16;
+                            let before = l.map.objects[ci].len();
+                            place_on_ground(&mut l.map, &l.infos, item, tx, ty, tz);
+                            if let Some(added) = l.map.objects[ci].get(before..) {
+                                if !added.is_empty() {
+                                    std::sync::Arc::make_mut(&mut l.col).move_objects(&[], added, &l.infos);
+                                }
+                            }
+                        }
                     }
                     touched.push((tx, ty, tz));
                     self.dirty = true;

@@ -57,14 +57,23 @@ impl GameView {
                     .find(|&(x, y)| !l.map.objects[(y as usize / 16) * 192 + x as usize / 16].iter().any(|o| (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape)))
                     .unwrap_or((x, y));
                 let frame = if l.renderer.has_frame(shape, frame | facing) { frame | facing } else { frame };
-                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(FixedObject { kind: ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: number, temporary: false });
+                let corpse = FixedObject { kind: ObjKind::Loose, tx: x, ty: y, tz: z, shape, frame, quality: number, temporary: false };
+                l.map.objects[(y as usize / 16) * 192 + x as usize / 16].push(corpse);
+                std::sync::Arc::make_mut(&mut l.col).move_objects(&[], &[corpse], &l.infos);
                 if !items.is_empty() {
                     l.map.contents.entry((x, y, z, shape)).or_default().extend(items);
                 }
             }
             None => {
+                let ci = (y as usize / 16) * 192 + x as usize / 16;
+                let before = l.map.objects[ci].len();
                 for it in items {
                     place_on_ground(&mut l.map, &l.infos, it, x, y, z);
+                }
+                if let Some(added) = l.map.objects[ci].get(before..) {
+                    if !added.is_empty() {
+                        std::sync::Arc::make_mut(&mut l.col).move_objects(&[], added, &l.infos);
+                    }
                 }
             }
         }
