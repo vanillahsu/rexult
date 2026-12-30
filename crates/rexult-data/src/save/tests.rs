@@ -211,6 +211,44 @@ mod schedule_tests {
     }
 
     #[test]
+    fn apply_world_restores_modified_eggs_from_baseline() {
+        let orig = crate::egg::Egg {
+            tx: 10,
+            ty: 20,
+            tz: 0,
+            shape: 275,
+            frame: 0,
+            kind: 5,
+            criteria: 1,
+            distance: 3,
+            prob: 100,
+            nocturnal: false,
+            once: true,
+            hatched: false,
+            auto_reset: false,
+            data1: 0x0400,
+            data2: 0,
+            data3: 0,
+            area: (7, 17, 13, 23),
+            removed: false,
+            changed: false,
+        };
+        let mut map = WorldMap { eggs: vec![orig.clone()], base_eggs: vec![orig.clone()], ..Default::default() };
+        // Simulate a script mutating and removing the egg after an earlier save.
+        map.eggs[0].criteria = 7;
+        map.eggs[0].distance = 12;
+        map.eggs[0].data1 = 0x0999;
+        map.eggs[0].once = false;
+        map.eggs[0].removed = true;
+        map.eggs[0].changed = true;
+        map.eggs[0].hatched = true;
+        let old_save = SaveData { world: Some(WorldState::default()), eggs_hatched: vec![false], ..Default::default() };
+        old_save.apply_world(&mut map);
+        let e = &map.eggs[0];
+        assert_eq!((e.criteria, e.distance, e.data1, e.once, e.removed, e.changed, e.hatched), (1, 3, 0x0400, true, false, false, false));
+    }
+
+    #[test]
     fn vm_statics_round_trip() {
         use crate::vm::Value;
         let global = vec![Value::Undef, Value::Int(-42), Value::Str("hello".into()), Value::Array(vec![Value::Int(1), Value::Ptr(3)])];

@@ -712,6 +712,7 @@ impl WorldMap {
             }
         }
 
+        self.base_eggs.clone_from(&eggs);
         self.eggs = eggs;
         self.owned = grounds.into_iter().collect();
         self.path_marks = marks;

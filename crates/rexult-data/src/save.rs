@@ -217,6 +217,9 @@ impl SaveData {
         if let Some(world) = &self.world {
             map.owned = world.owned.iter().copied().collect();
         }
+        if !map.base_eggs.is_empty() {
+            map.eggs.clone_from(&map.base_eggs);
+        }
         for (e, &h) in map.eggs.iter_mut().zip(&self.eggs_hatched) {
             // 陷阱讀檔後要能再啟動（和從地圖讀入時一樣）。
             e.hatched = h && e.kind != 6;

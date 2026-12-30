@@ -341,6 +341,8 @@ pub struct WorldMap {
     pub path_marks: Vec<crate::patrol::PathMark>,
     /// 蛋（看不見的觸發物件）。
     pub eggs: Vec<crate::egg::Egg>,
+    /// 載入時的原始蛋清單（讀檔還原差異前的基準）。
+    pub base_eggs: Vec<crate::egg::Egg>,
     /// 容器的內容物，鍵為容器的 `(tx, ty, tz, shape)`。
     pub contents: std::collections::HashMap<ContainerKey, Vec<crate::state::Item>>,
     /// 開局時 virtue stone 記著的目的地（依影格）。
@@ -480,6 +482,7 @@ impl WorldMap {
             rescheduled: Default::default(),
             path_marks: Vec::new(),
             eggs: Vec::new(),
+            base_eggs: Vec::new(),
             contents: Default::default(),
             virtue_stones: Vec::new(),
             barges: Vec::new(),
