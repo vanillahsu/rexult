@@ -822,7 +822,7 @@ mod tests {
         );
 
         let save = |name: &str, c: &Canvas| {
-            let path = format!("/Users/vanilla/.gemini/antigravity/brain/1adb43d5-7683-44bb-aa17-f62343414c4e/{name}");
+            let path = std::env::temp_dir().join(name);
             let scaled = rexult_ui::scale::upscale(&c.rgba, c.width, c.height, 2, rexult_ui::scale::Mode::Sharp);
             let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&path).unwrap()), c.width * 2, c.height * 2);
             enc.set_color(png::ColorType::Rgba);
