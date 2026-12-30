@@ -67,6 +67,22 @@ mod egg_tests {
     }
 
     #[test]
+    fn once_auto_reset_egg_does_not_rearm() {
+        let mut g = egg(100, 3, 0, 0x0028, 0);
+        g.once = true;
+        g.auto_reset = true;
+        let mut map = WorldMap { eggs: vec![g], ..Default::default() };
+        assert_eq!(map.check_eggs((100, 100, 0), (99, 100), 12, || 0).len(), 1);
+        assert!(map.eggs[0].hatched);
+        assert!(map.eggs[0].gone());
+        // 離開範圍後不可重新武裝。
+        map.check_eggs((120, 120, 0), (100, 100), 12, || 0);
+        assert!(map.eggs[0].hatched);
+        // 再走回來也不可再次孵化。
+        assert_eq!(map.check_eggs((100, 100, 0), (120, 120), 12, || 0).len(), 0);
+    }
+
+    #[test]
     fn sound_eggs_report_their_effect() {
         // 條件 0：靠近就觸發。
         let mut map = WorldMap { eggs: vec![egg(100, 3, 0, 0x0028, 0)], ..Default::default() };

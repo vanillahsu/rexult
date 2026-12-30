@@ -125,7 +125,7 @@ impl WorldMap {
             let g = &self.eggs[i];
             // 離開範圍的蛋，若會自動重設就重新武裝。
             let inside = g.contains(to.0, to.1);
-            if g.hatched && g.auto_reset && !inside {
+            if g.hatched && g.auto_reset && !g.once && !inside {
                 self.eggs[i].hatched = false;
                 continue;
             }
@@ -149,7 +149,7 @@ impl WorldMap {
         for i in 0..self.eggs.len() {
             let Some(g) = self.eggs.get(i) else { continue };
             let under = g.criteria == CRITERIA_SOMETHING_ON && (z - g.tz as i32) / 4 == 0 && g.contains(x, y);
-            let spent = g.removed || g.hatched && !g.auto_reset;
+            let spent = g.gone() || g.hatched && !g.auto_reset;
             let asleep = g.nocturnal && (5..21).contains(&hour);
             if under && !spent && !asleep && (g.prob >= 100 || roll() <= g.prob) {
                 self.hatch(i, &mut events, &mut roll);

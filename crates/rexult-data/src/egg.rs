@@ -129,7 +129,7 @@ impl Egg {
 
     /// 主角踏上 `(tx, ty, tz)`（從 `from` 走來）時是否啟動。`hour` 為遊戲小時。
     pub fn is_active(&self, (tx, ty, tz): (i32, i32, i32), from: (i32, i32), hour: i64) -> bool {
-        if self.removed || self.hatched && !self.auto_reset {
+        if self.gone() || self.hatched && !self.auto_reset {
             return false;
         }
         if self.nocturnal && hour < 21 && hour > 4 {
