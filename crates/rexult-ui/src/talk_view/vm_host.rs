@@ -411,6 +411,13 @@ impl TalkView {
         }
     }
 
+    pub fn set_minute(&mut self, minute: i64) {
+        self.minute = minute;
+        if let Ok(vm) = &mut self.vm {
+            vm.minute = minute;
+        }
+    }
+
     /// 存檔用：劇情計時器。
     pub fn timers(&self) -> Vec<(i64, i64)> {
         self.vm.as_ref().map_or_else(|_| Vec::new(), |vm| vm.export_timers())

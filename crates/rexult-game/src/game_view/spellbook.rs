@@ -232,7 +232,11 @@ impl GameView {
         if let Some(reach) = self.reach_check() {
             self.talk.update(cx, |t, _| t.set_reach(reach));
         }
-        self.talk.update(cx, |t, _| t.start_object((egg_idx, fun as u32, event), base, &npc_pos, hour, conts));
+        let minute = i64::from(self.clock % 60);
+        self.talk.update(cx, |t, _| {
+            t.set_minute(minute);
+            t.start_object((egg_idx, fun as u32, event), base, &npc_pos, hour, conts);
+        });
         if self.talk.read(cx).active() {
             self.talking = true;
             if self.talk.read(cx).targeting() {

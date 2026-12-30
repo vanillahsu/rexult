@@ -493,7 +493,11 @@ impl GameView {
         if let Some(reach) = self.reach_check() {
             self.talk.update(cx, |t, _| t.set_reach(reach));
         }
-        self.talk.update(cx, |t, _| t.start_object((item_idx, shape as u32, 1), base, &npc_pos, hour, conts));
+        let minute = i64::from(self.clock % 60);
+        self.talk.update(cx, |t, _| {
+            t.set_minute(minute);
+            t.start_object((item_idx, shape as u32, 1), base, &npc_pos, hour, conts);
+        });
         if self.talk.read(cx).active() {
             self.talking = true; // 物件說了話（告示、書…）：顯示對話框，結束時再套用變更
             if self.talk.read(cx).targeting() {
@@ -598,6 +602,7 @@ impl GameView {
         self.push_props(cx);
         self.talk.update(cx, |t, _| {
             t.set_held(item_idx, owner, at_in_list);
+            t.set_minute(i64::from(self.clock % 60));
             t.start_object((item_idx, function.unwrap_or(shape).into(), event), base, &npc_pos, hour, conts);
         });
         if self.talk.read(cx).active() {

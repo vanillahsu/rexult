@@ -1626,15 +1626,21 @@ impl GameView {
     fn advance_clock(&mut self, minutes: u32, cx: &mut Context<Self>) {
         let now = self.clock + minutes;
         self.clock = now % 1440;
+        let minute = i64::from(self.clock % 60);
         if now >= 1440 {
             self.day = self.day.saturating_add(now / 1440);
             self.tell_day(cx);
+        } else {
+            self.talk.update(cx, |t, _| t.set_minute(minute));
         }
     }
 
     fn tell_day(&mut self, cx: &mut Context<Self>) {
-        let day = i64::from(self.day);
-        self.talk.update(cx, |t, _| t.set_day(day));
+        let (day, minute) = (i64::from(self.day), i64::from(self.clock % 60));
+        self.talk.update(cx, |t, _| {
+            t.set_day(day);
+            t.set_minute(minute);
+        });
     }
 
     /// 昏迷的人慢慢恢復（Exult `Npc_sleep_timer`：每 30 秒 1/6 機率回 1 點；不是隊伍又離得遠的直接補滿）。
@@ -1799,7 +1805,9 @@ impl GameView {
         if let Some(reach) = self.reach_check() {
             self.talk.update(cx, |t, _| t.set_reach(reach));
         }
+        let minute = i64::from(self.clock % 60);
         self.talk.update(cx, |t, _| {
+            t.set_minute(minute);
             t.set_surroundings(base, npc_pos, conts);
             t.start_in_game(num, hour, approached);
         });

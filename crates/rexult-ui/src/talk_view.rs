@@ -119,6 +119,7 @@ pub struct TalkView {
     patch: Option<Vec<u8>>,
     use_patch: bool,
     hour: i64,
+    minute: i64,
     day: i64,
     /// 遊戲內嵌模式：隱藏 NPC 清單與設定，只留對話。
     compact: bool,
@@ -183,6 +184,7 @@ impl TalkView {
             patch: None,
             use_patch: false,
             hour: 9,
+            minute: 0,
             day: 0,
             compact: false,
             vm_stale: true,
@@ -335,6 +337,7 @@ impl TalkView {
         if reuse {
             if let Ok(vm) = &mut self.vm {
                 vm.hour = self.hour;
+                vm.minute = self.minute;
                 vm.day = self.day;
             }
         } else {
@@ -347,6 +350,7 @@ impl TalkView {
                 Ok(mut vm) => {
                     vm.set_seed(clock_seed());
                     vm.hour = self.hour;
+                    vm.minute = self.minute;
                     vm.day = self.day;
                     vm.female = self.female;
                     if let Some((flags, npcs, keyring, facts, saved_pos, marks, timers)) = old {
