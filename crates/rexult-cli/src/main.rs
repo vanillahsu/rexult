@@ -384,12 +384,11 @@ fn run() -> R<()> {
                     let dropped_path = PathBuf::from(dropped_path);
                     let mut dropped_file = TranslationFile::new(old.game, dropped_entries);
                     if dropped_path.exists() {
-                        if let Ok(prev) = TranslationFile::load(&dropped_path) {
-                            let existing_keys: std::collections::HashSet<String> = dropped_file.entries.iter().map(|e| e.key.clone()).collect();
-                            for pe in prev.entries {
-                                if !existing_keys.contains(&pe.key) {
-                                    dropped_file.entries.push(pe);
-                                }
+                        let prev = TranslationFile::load(&dropped_path).map_err(|e| format!("既有的 {} 無法解析（{e}）；為避免遺失先前捨棄的譯文已中止合併", dropped_path.display()))?;
+                        let existing_keys: std::collections::HashSet<String> = dropped_file.entries.iter().map(|e| e.key.clone()).collect();
+                        for pe in prev.entries {
+                            if !existing_keys.contains(&pe.key) {
+                                dropped_file.entries.push(pe);
                             }
                         }
                     }
