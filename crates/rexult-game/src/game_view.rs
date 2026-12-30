@@ -305,6 +305,7 @@ mod gumps;
 mod hd2d;
 #[cfg(test)]
 mod headless;
+mod help_panel;
 mod notes;
 use gumps::{actor_slot_pos, container_gump, pd_spot, CursorArt, GumpArt};
 mod hunger;
@@ -744,6 +745,8 @@ pub struct GameView {
     show_guide_done: bool,
     /// HD-2D 氛圍模式（0=關, 1=柔和, 2=濃郁）。
     hd2d: u8,
+    /// HD-2D 移軸景深（預設開）。
+    hd2d_dof: bool,
     /// HD-2D 可重用暫存緩衝區（零每幀配置）。
     hd2d_scratch: hd2d::Hd2dScratch,
     /// 非作弊世界地圖顯示的目標標記座標（從攻略／筆記開啟；`None` = 關閉）。
@@ -990,6 +993,7 @@ impl GameView {
             show_guide: false,
             show_guide_done: false,
             hd2d: prefs.hd2d,
+            hd2d_dof: prefs.hd2d_dof,
             hd2d_scratch: Default::default(),
             map_view_pin: None,
             guide_hints: Default::default(),

@@ -23,7 +23,23 @@ impl GameView {
         let mut list = v_flex().id("guide-list").gap_2().w(px(500.0)).max_h(px(460.0)).overflow_y_scroll();
         let mut heading_extra = String::new();
         if self.guide.is_empty() {
-            list = list.child(div().text_sm().child("尚未載入攻略。（可將 <bg|si>.guide.json 放入譯文資料夾。）"));
+            let file_name = if self.is_si { "si.guide.json" } else { "bg.guide.json" };
+            let saved = crate::paths::saved_translations_dir();
+            let target_dir = saved.clone().unwrap_or_else(|| crate::paths::data_dir().join("translations"));
+            let target_path = target_dir.join(file_name);
+            let mut empty = v_flex()
+                .gap_2()
+                .p_3()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(0xb8a67e))
+                .child(div().text_sm().font_weight(FontWeight::BOLD).child("尚未載入攻略"))
+                .child(div().text_xs().child(format!("請將 {file_name} 放入以下譯文資料夾後重新開啟遊戲：")))
+                .child(div().px_2().py_1().rounded_xs().bg(rgb(0xd8c48d)).border_1().border_color(rgb(theme::PARCHMENT_BORDER)).text_xs().text_color(ink).child(target_path.display().to_string()));
+            if saved.is_none() {
+                empty = empty.child(div().text_xs().text_color(rgb(theme::PARCHMENT_MUTED)).child("也可在啟動器中選擇包含 <bg|si>.guide.json 的譯文資料夾。"));
+            }
+            list = list.child(empty);
         } else {
             let mut active_rows = Vec::new();
             let mut done_rows = Vec::new();

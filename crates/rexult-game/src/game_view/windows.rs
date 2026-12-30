@@ -132,6 +132,7 @@ impl GameView {
             scale_mode,
             muted: self.music.muted,
             hd2d: self.hd2d,
+            hd2d_dof: self.hd2d_dof,
         }
         .save();
     }
