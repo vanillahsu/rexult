@@ -176,11 +176,10 @@ fn guard_export_overwrite(out: &std::path::Path, merge: bool, force: bool, kind:
         return Ok(Some(old));
     }
     if !force {
-        if let Ok(old) = TranslationFile::load(out) {
-            let done = old.progress().0;
-            if done > 0 {
-                return Err(format!("輸出檔 {} 已有 {done} 筆譯文；請加上 --merge 保留既有譯文，或 --force 明確覆寫", out.display()).into());
-            }
+        let old = TranslationFile::load(out).map_err(|e| format!("輸出檔 {} 無法解析（{e}）；為避免遺失資料已拒絕覆寫，請先修復或加上 --force", out.display()))?;
+        let done = old.progress().0;
+        if done > 0 {
+            return Err(format!("輸出檔 {} 已有 {done} 筆譯文；請加上 --merge 保留既有譯文，或 --force 明確覆寫", out.display()).into());
         }
     }
     Ok(None)
@@ -374,7 +373,10 @@ fn run() -> R<()> {
             let mut file = TranslationFile::new(g.kind, translation::extract(&g)?);
             if let Some(old) = existing {
                 let (kept, dropped) = file.merge_from(&old);
-                eprintln!("合併：沿用 {kept} 筆譯文；{} 筆因原文變動而捨棄", dropped.len());
+                let mut bak = out.as_os_str().to_os_string();
+                bak.push(".bak");
+                std::fs::copy(&out, PathBuf::from(bak))?;
+                eprintln!("合併：沿用 {kept} 筆譯文；{} 筆因原文變動或缺失而捨棄（已備份至 .bak）", dropped.len());
             }
             file.save(&out)?;
             let (done, total) = file.progress();
@@ -992,6 +994,10 @@ mod tests {
         assert!(super::guard_export_overwrite(&path, false, false, GameKind::BlackGate).is_err());
         assert!(super::guard_export_overwrite(&path, true, false, GameKind::SerpentIsle).is_err());
         assert!(super::guard_export_overwrite(&path, true, false, GameKind::BlackGate).unwrap().is_some());
+        assert!(super::guard_export_overwrite(&path, false, true, GameKind::BlackGate).unwrap().is_none());
+        // 既有檔案 JSON 損毀時，未加 --force 必須拒絕覆寫。
+        std::fs::write(&path, b"{ \"broken\": , }").unwrap();
+        assert!(super::guard_export_overwrite(&path, false, false, GameKind::BlackGate).is_err());
         assert!(super::guard_export_overwrite(&path, false, true, GameKind::BlackGate).unwrap().is_none());
         let _ = std::fs::remove_file(&path);
     }
