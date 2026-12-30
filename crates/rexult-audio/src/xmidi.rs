@@ -86,7 +86,7 @@ impl Xmidi {
                     p += 2;
                     let Some(dur) = vlq(body, &mut p) else { break };
                     evs.push((time, 1, Msg::On { ch, note, vel }));
-                    evs.push((time.saturating_add(dur), 0, Msg::Off { ch, note }));
+                    evs.push((time.saturating_add(dur.max(1)), 0, Msg::Off { ch, note }));
                 }
                 0x80 | 0xa0 => p += 2,
                 0xb0 => {
@@ -264,5 +264,28 @@ impl Xmidi {
         };
         evs.sort_by_key(|e| (e.0, e.1));
         Some(Xmidi { events: evs.into_iter().map(|(t, _, msg)| Event { tick: to_tick(t), msg }).collect(), timbres: Vec::new() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_duration_note_orders_off_after_on() {
+        // Minimal XMIDI FORM/EVNT containing a single note-on (ch=0, note=60, vel=100, dur=0) + end-of-track.
+        let evnt_body: [u8; 7] = [0x90, 60, 100, 0, 0xff, 0x2f, 0];
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"FORM");
+        raw.extend_from_slice(&(12u32 + evnt_body.len() as u32).to_be_bytes());
+        raw.extend_from_slice(b"XMID");
+        raw.extend_from_slice(b"EVNT");
+        raw.extend_from_slice(&(evnt_body.len() as u32).to_be_bytes());
+        raw.extend_from_slice(&evnt_body);
+        let xm = Xmidi::parse(&raw).unwrap();
+        assert_eq!(xm.events.len(), 2);
+        assert!(matches!(xm.events[0].msg, Msg::On { ch: 0, note: 60, vel: 100 }));
+        assert!(matches!(xm.events[1].msg, Msg::Off { ch: 0, note: 60 }));
+        assert!(xm.events[1].tick > xm.events[0].tick);
     }
 }
