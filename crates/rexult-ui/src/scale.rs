@@ -142,13 +142,22 @@ fn with_cover<R>(ku: usize, mode: Mode, f: impl FnOnce(&[Vec<(usize, u32)>; 4]) 
 
 /// 把 `w`×`h` 的 RGBA 放大 `k` 倍，結果一定是 `w*k`×`h*k`。
 pub fn upscale(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode) -> Vec<u8> {
-    upscale_impl(rgba, w, h, k, mode, false, false)
+    let mut out = Vec::new();
+    upscale_impl_into(rgba, w, h, k, mode, false, false, &mut out);
+    out
 }
 
 /// 同 [`upscale`]，但直接輸出 gpui 需要的 BGRA（省去放大後再掃描一次交換 R/B）。
 /// `opaque` 為真時略過 `Mode::Smooth` 的全圖透明度檢查。
 pub(crate) fn upscale_bgra(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, opaque: bool) -> Vec<u8> {
-    upscale_impl(rgba, w, h, k, mode, true, opaque)
+    let mut out = Vec::new();
+    upscale_bgra_into(rgba, w, h, k, mode, opaque, &mut out);
+    out
+}
+
+/// 同 [`upscale_bgra`]，但把結果寫入呼叫端提供的 `out` 緩衝區以重複使用記憶體、避免每幀配置。
+pub fn upscale_bgra_into(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, opaque: bool, out: &mut Vec<u8>) {
+    upscale_impl_into(rgba, w, h, k, mode, true, opaque, out);
 }
 
 #[inline]
@@ -160,39 +169,45 @@ fn maybe_swap(p: Rgba, swap_rb: bool) -> Rgba {
     }
 }
 
-fn upscale_impl(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, swap_rb: bool, opaque: bool) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+fn upscale_impl_into(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, swap_rb: bool, opaque: bool, out: &mut Vec<u8>) {
     let (wu, hu, ku) = (w as usize, h as usize, k as usize);
     let (px, _) = rgba.as_chunks::<4>();
+    let total_px = wu * hu * ku * ku;
+    let total_bytes = total_px * 4;
+    out.clear();
     if px.len() < wu * hu || k == 0 || w == 0 || h == 0 {
-        return vec![0; wu * hu * ku * ku * 4];
+        out.resize(total_bytes, 0);
+        return;
     }
+    out.resize(total_bytes, 0);
+    let (out_px, _) = out.as_chunks_mut::<4>();
     let row = wu * ku;
-    let mut out = vec![[0u8; 4]; wu * hu * ku * ku];
     if mode == Mode::Pixel {
         if ku == 1 {
             if swap_rb {
-                for (dst, &src) in out.iter_mut().zip(px.iter().take(wu * hu)) {
+                for (dst, &src) in out_px.iter_mut().zip(px.iter().take(wu * hu)) {
                     *dst = [src[2], src[1], src[0], src[3]];
                 }
             } else {
-                out.copy_from_slice(&px[..wu * hu]);
+                out_px.copy_from_slice(&px[..wu * hu]);
             }
         } else {
             for y in 0..hu {
                 let src_row = &px[y * wu..(y + 1) * wu];
                 let first = y * ku * row;
-                let dst_first = &mut out[first..first + row];
+                let dst_first = &mut out_px[first..first + row];
                 for (x, &p) in src_row.iter().enumerate() {
                     let e = maybe_swap(p, swap_rb);
                     dst_first[x * ku..(x + 1) * ku].fill(e);
                 }
                 for j in 1..ku {
                     let dst_start = first + j * row;
-                    out.copy_within(first..first + row, dst_start);
+                    out_px.copy_within(first..first + row, dst_start);
                 }
             }
         }
-        return out.into_flattened();
+        return;
     }
     let src = Source { px, w: w as i32, h: h as i32 };
     let mode = match mode {
@@ -239,12 +254,12 @@ fn upscale_impl(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, swap_rb: bool, 
     with_cover(ku, mode, |cover| {
         let threads = if wu * hu >= 32_768 { std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) } else { 1 };
         if threads <= 1 {
-            render_band(&mut out, 0, hu, cover);
+            render_band(out_px, 0, hu, cover);
         } else {
             let band_rows = hu.div_ceil(threads);
             let band_px = band_rows * ku * row;
             std::thread::scope(|s| {
-                for (b, chunk) in out.chunks_mut(band_px).enumerate() {
+                for (b, chunk) in out_px.chunks_mut(band_px).enumerate() {
                     let y0 = b * band_rows;
                     let y1 = (y0 + band_rows).min(hu);
                     s.spawn(move || render_band(chunk, y0, y1, cover));
@@ -252,7 +267,6 @@ fn upscale_impl(rgba: &[u8], w: u32, h: u32, k: u32, mode: Mode, swap_rb: bool, 
             });
         }
     });
-    out.into_flattened()
 }
 
 #[cfg(test)]
@@ -334,5 +348,34 @@ mod tests {
                 assert_eq!(super::upscale_bgra(&src, 4, 3, k, mode, false), expected, "{mode:?} k={k}");
             }
         }
+    }
+
+    #[test]
+    fn upscale_bgra_into_matches_and_reuses_capacity() {
+        let r = [200, 10, 40, 255];
+        let g = [10, 210, 30, 255];
+        let b = [20, 30, 240, 255];
+        let src: Vec<u8> = [r, g, b, r, r, g, b, g, b, r, g, b].into_iter().flatten().collect();
+        let mut buf = Vec::with_capacity(4 * 3 * 3 * 3 * 4);
+        let initial_cap = buf.capacity();
+        let initial_ptr = buf.as_ptr();
+        for mode in [Mode::Pixel, Mode::Sharp, Mode::Smooth] {
+            for k in [1, 2, 3] {
+                for opaque in [true, false] {
+                    super::upscale_bgra_into(&src, 4, 3, k, mode, opaque, &mut buf);
+                    assert_eq!(buf, super::upscale_bgra(&src, 4, 3, k, mode, opaque), "{mode:?} k={k} opaque={opaque}");
+                    assert_eq!(buf.capacity(), initial_cap, "capacity changed for {mode:?} k={k} opaque={opaque}");
+                    assert_eq!(buf.as_ptr(), initial_ptr, "buffer reallocated for {mode:?} k={k} opaque={opaque}");
+                }
+            }
+        }
+        // 邊界情況（尺寸為 0 或資料不足）也應保留容量。
+        super::upscale_bgra_into(&src, 0, 3, 2, Mode::Pixel, true, &mut buf);
+        assert!(buf.is_empty());
+        assert_eq!(buf.capacity(), initial_cap);
+        super::upscale_bgra_into(&src[..4], 4, 3, 2, Mode::Pixel, true, &mut buf);
+        assert_eq!(buf.len(), 4 * 3 * 2 * 2 * 4);
+        assert!(buf.iter().all(|&v| v == 0));
+        assert_eq!(buf.capacity(), initial_cap);
     }
 }
