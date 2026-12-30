@@ -148,6 +148,8 @@ pub(super) struct Ending {
     voice: Option<(usize, Instant)>,
     /// 作弊鍵看的：看完不算通關。
     cheat: bool,
+    /// 是否為勝利結局（敗北結局關閉時不顯示通關訊息）。
+    won: bool,
 }
 
 impl GameView {
@@ -158,6 +160,9 @@ impl GameView {
             (true, false) => (WON, "ENDGAME.DAT", "ENDSCORE.XMI"),
         };
         self.begin_show(cues, data, score, cx);
+        if let Some(e) = &mut self.ending {
+            e.won = won;
+        }
         if won {
             // 主選單從此多一個「看結局」。
             self.set_front_flag("endgame");
@@ -245,6 +250,7 @@ impl GameView {
             show: "endgame",
             voice: None,
             cheat: false,
+            won: false,
         });
         cx.notify();
     }
@@ -259,13 +265,20 @@ impl GameView {
         } else if e.at + 1 < e.cues.len() {
             (e.at, e.since, e.started) = (e.cues.len() - 1, Instant::now(), false);
         } else {
-            let (resume, cheat) = (e.resume, e.cheat);
+            let (resume, cheat, won) = (e.resume, e.cheat, e.won);
             self.ending = None;
             self.music.stop();
             if let Some(t) = resume {
                 self.music.play(t as i64, true);
             }
-            self.status = if cheat { "結局看完了" } else { "遊戲通關；要從頭再玩請重新開啟程式" }.into();
+            self.status = if cheat {
+                "結局看完了"
+            } else if won {
+                "遊戲通關；要從頭再玩請重新開啟程式"
+            } else {
+                "已回到遊戲世界"
+            }
+            .into();
         }
         cx.notify();
     }
