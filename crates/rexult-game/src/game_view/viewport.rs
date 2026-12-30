@@ -192,6 +192,30 @@ impl GameView {
                 px[2] = table[px[2] as usize];
             }
         }
+        if self.hd2d && !flashing {
+            let mut party_lights = Vec::new();
+            for w in self.worn.iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT) {
+                if let Some(i) = self.inventory.iter().find(|i| i.shape == w.1) {
+                    let b = rexult_data::light::brightness(kind, i.shape, i.frame);
+                    if b > 0 {
+                        party_lights.push((avatar.0, avatar.1, az.clamp(0, 255) as u8, b));
+                    }
+                }
+            }
+            for n in l.map.npcs.iter().skip(1).filter(|n| n.follow && !n.unused) {
+                for w in self.npc_worn(&n.items).into_iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT) {
+                    if let Some(i) = n.items.get(w.1) {
+                        let b = rexult_data::light::brightness(kind, i.shape, i.frame);
+                        if b > 0 {
+                            party_lights.push((n.cur.0, n.cur.1, n.tz, b));
+                        }
+                    }
+                }
+            }
+            let lights = hd2d::collect_lights(&l.map, kind, self.view_origin, (c.width, c.height), view.lift_cutoff, dungeon, &party_lights);
+            let shadows = hd2d::collect_shadows(&l.map, self.view_origin, (c.width, c.height), view.lift_cutoff);
+            hd2d::apply(&mut c, &lights, &shadows, night, l.renderer.phase);
+        }
         if std::mem::take(&mut self.screenshot) {
             self.status = save_screenshot(&c, "exult").into();
         }

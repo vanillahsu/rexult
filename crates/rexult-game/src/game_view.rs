@@ -302,6 +302,7 @@ mod guards;
 mod guide;
 mod gump_windows;
 mod gumps;
+mod hd2d;
 #[cfg(test)]
 mod headless;
 mod notes;
@@ -741,6 +742,8 @@ pub struct GameView {
     guide: rexult_data::guide::Guide,
     show_guide: bool,
     show_guide_done: bool,
+    /// HD-2D 氛圍模式（動態點光源、接觸陰影、Bloom、螢火蟲、暗角）。
+    hd2d: bool,
     /// 非作弊世界地圖顯示的目標標記座標（從攻略／筆記開啟；`None` = 關閉）。
     map_view_pin: Option<(u16, u16)>,
     guide_hints: std::collections::HashMap<usize, usize>,
@@ -984,6 +987,7 @@ impl GameView {
             guide: Default::default(),
             show_guide: false,
             show_guide_done: false,
+            hd2d: prefs.hd2d,
             map_view_pin: None,
             guide_hints: Default::default(),
             show_notes: false,

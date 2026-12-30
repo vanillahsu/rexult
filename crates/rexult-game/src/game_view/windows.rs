@@ -131,6 +131,7 @@ impl GameView {
             voice_vol,
             scale_mode,
             muted: self.music.muted,
+            hd2d: self.hd2d,
         }
         .save();
     }

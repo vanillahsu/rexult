@@ -396,6 +396,13 @@ impl Render for GameView {
                             // Exult：Alt 加減亮度。
                             "+" | "=" | "-" | "_" if ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.control => t.change_gamma(matches!(k, "+" | "="), cx),
                             // 日夜與天氣用 Exult 的調色盤（預設關）。
+                            "d" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => {
+                                t.hd2d = !t.hd2d;
+                                t.status = if t.hd2d { "HD-2D 氛圍模式：開" } else { "HD-2D 氛圍模式：關" }.into();
+                                t.save_prefs();
+                                t.dirty = true;
+                                cx.notify();
+                            }
                             "l" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => {
                                 t.exult_palette = !t.exult_palette;
                                 t.status = if t.exult_palette { "日夜調色盤：Exult" } else { "日夜調色盤：簡化色調" }.into();
@@ -524,6 +531,13 @@ impl Render for GameView {
                             .items_center()
                             .child(theme::parchment_btn("save", "快速存檔 (F5)").on_click(cx.listener(|t, _, _, cx| t.save_game(cx))))
                             .child(theme::parchment_btn("load", "快速讀檔 (F9)").on_click(cx.listener(|t, _, _, cx| t.load_game(cx))))
+                            .child(theme::parchment_btn("hd2d-toggle", if self.hd2d { "HD-2D：開" } else { "HD-2D：關" }).on_click(cx.listener(|t, _, _, cx| {
+                                t.hd2d = !t.hd2d;
+                                t.status = if t.hd2d { "HD-2D 氛圍模式：開" } else { "HD-2D 氛圍模式：關" }.into();
+                                t.save_prefs();
+                                t.dirty = true;
+                                cx.notify();
+                            })))
                             .child(theme::parchment_btn("music-prev", "◀").on_click(cx.listener(|t, _, _, cx| {
                                 t.music.step(-1);
                                 cx.notify();
