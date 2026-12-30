@@ -103,8 +103,10 @@ impl Render for GameView {
                         })))
                         .child(theme::wood_btn("saves", "存檔", self.saves.is_open()).on_click(cx.listener(|t, _, _, cx| t.toggle_saves(cx))))
                         .child(theme::wood_btn("help", "設定", self.show_help).on_click(cx.listener(|t, _, _, cx| {
-                            t.show_help = !t.show_help;
-                            cx.notify();
+                            if !t.talking {
+                                t.show_help = !t.show_help;
+                                cx.notify();
+                            }
                         }))),
                 )
             })
@@ -278,7 +280,7 @@ impl Render for GameView {
                             return;
                         }
                         if t.saves_open() {
-                            if k == "escape" || k == "o" {
+                            if k == "escape" || k == "o" || k == "s" {
                                 t.close_saves();
                                 cx.notify();
                             }
@@ -298,7 +300,7 @@ impl Render for GameView {
                             }
                             return;
                         }
-                        if t.show_help {
+                        if t.show_help && !t.talking {
                             if k == "escape" || k == "h" {
                                 t.show_help = false;
                                 cx.notify();
@@ -413,7 +415,6 @@ impl Render for GameView {
                             // Exult：Ctrl-G 換性別。
                             "g" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.set_gender(!t.female, cx),
                             "m" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.cheat("8", cx),
-                            "d" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.alt => t.write_minimap(cx),
                             "m" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt => t.cheat("6", cx),
                             "t" if ev.keystroke.modifiers.control => t.cheat("7", cx),
                             "f3" if ev.keystroke.modifiers.shift => t.write_minimap(cx),
