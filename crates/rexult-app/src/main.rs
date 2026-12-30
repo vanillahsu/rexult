@@ -50,6 +50,8 @@ struct Viewer {
     only_untranslated: bool,
     only_dialogue: bool,
     dirty: bool,
+    backed_up: bool,
+    confirm_quit: bool,
     status: SharedString,
     scroll: UniformListScrollHandle,
     gfx: Entity<gfx::GfxView>,
@@ -107,6 +109,8 @@ impl Viewer {
             only_untranslated: false,
             only_dialogue: true,
             dirty: false,
+            backed_up: false,
+            confirm_quit: false,
             status: "就緒".into(),
             scroll: UniformListScrollHandle::new(),
             gfx,
@@ -124,6 +128,18 @@ impl Viewer {
         if let Some(&first) = v.visible.first() {
             v.select(first, window, cx);
         }
+        let e = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            e.update(cx, |this, cx| {
+                if !this.dirty {
+                    return true;
+                }
+                this.confirm_quit = true;
+                cx.notify();
+                false
+            })
+            .unwrap_or(true)
+        });
         v
     }
 
@@ -177,6 +193,16 @@ impl Viewer {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.backed_up && self.path.exists() {
+            let mut bak = self.path.as_os_str().to_os_string();
+            bak.push(".bak");
+            if let Err(e) = std::fs::copy(&self.path, PathBuf::from(bak)) {
+                self.status = format!("備份失敗：{e}").into();
+                cx.notify();
+                return;
+            }
+            self.backed_up = true;
+        }
         self.status = match self.file.save(&self.path) {
             Ok(()) => {
                 self.dirty = false;
@@ -327,6 +353,7 @@ impl Render for Viewer {
         let count = self.visible.len();
 
         v_flex()
+            .relative()
             .size_full()
             .font_family(UI_FONT)
             .bg(bg)
@@ -407,6 +434,37 @@ impl Render for Viewer {
                     .child(self.render_detail(cx))
                     .into_any_element()
             })
+            .when(self.confirm_quit, |d| {
+                d.child(
+                    div().occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui_kit::rgba(0x00000088)).child(
+                        v_flex()
+                            .p_5()
+                            .gap_3()
+                            .rounded_md()
+                            .bg(cx.theme().background)
+                            .border_1()
+                            .border_color(border)
+                            .child(div().font_weight(FontWeight::BOLD).child("尚有未儲存的變更"))
+                            .child(div().text_sm().text_color(muted_fg).child("確定要放棄變更並關閉視窗嗎？"))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .justify_end()
+                                    .child(Button::new("cancel-quit").label("取消").on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_quit = false;
+                                        cx.notify();
+                                    })))
+                                    .child(Button::new("save-and-quit").label("儲存並離開").primary().on_click(cx.listener(|this, _, _, cx| {
+                                        this.save(cx);
+                                        if !this.dirty {
+                                            cx.quit();
+                                        }
+                                    })))
+                                    .child(Button::new("discard-quit").label("放棄並離開").on_click(cx.listener(|_, _, _, cx| cx.quit()))),
+                            ),
+                    ),
+                )
+            })
     }
 }
 
@@ -427,8 +485,11 @@ fn load(game_dir: PathBuf, tr_path: Option<PathBuf>) -> Result<(GameDir, PathBuf
     let path = tr_path.unwrap_or_else(|| PathBuf::from(format!("translations/{}.zh-TW.json", game.kind.code())));
     if path.exists() {
         let old = TranslationFile::load(&path)?;
+        if old.game != fresh.game {
+            return Err(format!("翻譯檔遊戲（{}）與指定遊戲目錄（{}）不符，已拒絕載入", old.game.code(), fresh.game.code()).into());
+        }
         let (kept, dropped) = fresh.merge_from(&old);
-        eprintln!("載入既有譯文 {kept} 筆；{} 筆因原文變動捨棄", dropped.len());
+        eprintln!("載入既有譯文 {kept} 筆；{} 筆因原文變動或缺失而捨棄", dropped.len());
     }
     Ok((game, path, fresh))
 }

@@ -57,11 +57,13 @@ impl TranslationFile {
     }
 
     /// 把先前的譯文併入剛從遊戲資料抽出的新條目：key 相同且原文未變者沿用譯文。
-    /// 回傳 (沿用數, 原文已變而丟棄的譯文 key)。
+    /// 回傳 (沿用數, 原文已變或新擷取中已不存在而丟棄的譯文 key)。
     pub fn merge_from(&mut self, old: &TranslationFile) -> (usize, Vec<String>) {
         let old_by_key: HashMap<&str, &Entry> = old.entries.iter().map(|e| (e.key.as_str(), e)).collect();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(self.entries.len());
         let (mut kept, mut dropped) = (0, Vec::new());
         for e in &mut self.entries {
+            seen.insert(e.key.as_str());
             if let Some(o) = old_by_key.get(e.key.as_str()) {
                 if o.source == e.source {
                     if o.is_translated() {
@@ -71,6 +73,11 @@ impl TranslationFile {
                 } else if o.is_translated() {
                     dropped.push(e.key.clone());
                 }
+            }
+        }
+        for o in &old.entries {
+            if o.is_translated() && !seen.contains(o.key.as_str()) {
+                dropped.push(o.key.clone());
             }
         }
         (kept, dropped)
@@ -176,10 +183,10 @@ mod tests {
 
     #[test]
     fn merge_keeps_only_unchanged_sources() {
-        let old = TranslationFile::new(GameKind::BlackGate, vec![e("a", "x", "甲"), e("b", "y", "乙"), e("c", "z", "")]);
+        let old = TranslationFile::new(GameKind::BlackGate, vec![e("a", "x", "甲"), e("b", "y", "乙"), e("c", "z", ""), e("gone", "g", "舊")]);
         let mut fresh = TranslationFile::new(GameKind::BlackGate, vec![e("a", "x", ""), e("b", "y2", ""), e("d", "w", "")]);
         let (kept, dropped) = fresh.merge_from(&old);
-        assert_eq!((kept, dropped), (1, vec!["b".to_string()]));
+        assert_eq!((kept, dropped), (1, vec!["b".to_string(), "gone".to_string()]));
         assert_eq!(fresh.entries[0].target, "甲");
         assert_eq!(fresh.entries[1].target, "");
     }
