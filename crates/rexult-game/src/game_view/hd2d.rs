@@ -10,7 +10,10 @@
 use rexult_data::font::Canvas;
 use rexult_data::game::GameKind;
 use rexult_data::light::brightness;
-use rexult_data::map::{chunks_near, delta, ObjKind, WorldMap, SPAN};
+use rexult_data::map::{chunks_near, delta, ObjKind, ShapeInfos, WorldMap};
+
+/// 遮蔽網格在視窗四周保留的邊界格數（避免畫面邊緣的光源或牆壁被裁切）。
+const OCC_PAD: isize = 4;
 
 /// HD-2D 氛圍強度預設（對應 `prefs.hd2d`：`0=關, 1=柔和, 2=濃郁`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub(super) struct Hd2dEnv {
     pub dungeon: bool,
     /// 動畫相位。
     pub phase: u32,
+    /// 是否已套用 Exult 原版調色盤（`true` 時溫和調降額外冷暖色溫偏移，避免重複疊加）。
+    pub using_pal: bool,
 }
 
 /// 螢幕座標上的動態光源。
@@ -76,10 +81,18 @@ pub(super) struct ActorShadow {
     pub y: f32,
 }
 
-/// 依遊戲物件與隊伍隨身物品收集畫面內的動態光源。
-pub(super) fn collect_lights(map: &WorldMap, kind: GameKind, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8, dungeon: bool, held_party_lights: &[(u16, u16, u8, u8)]) -> Vec<LightPoint> {
-    let mut out = Vec::new();
-    let (ox, oy) = (view_origin.0 * 8, view_origin.1 * 8);
+/// 依遊戲物件與隊伍隨身物品收集畫面內的動態光源，並同步建立輕量 2D 遮蔽網格。
+pub(super) fn collect_lights_into(map: &WorldMap, infos: &ShapeInfos, kind: GameKind, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8, scratch: &mut Hd2dScratch) {
+    let out = &mut scratch.lights;
+    out.clear();
+    let gw = (w as usize).div_ceil(8) + (OCC_PAD as usize) * 2;
+    let gh = (h as usize).div_ceil(8) + (OCC_PAD as usize) * 2;
+    scratch.occ_w = gw;
+    scratch.occ_h = gh;
+    scratch.occ_grid.clear();
+    scratch.occ_grid.resize(gw * gh, 0);
+    let occ_grid = &mut scratch.occ_grid;
+
     let (wf, hf) = (w as f32, h as f32);
     let to_screen = |tx: u16, ty: u16, tz: u8| -> (f32, f32) {
         let lft = 4 * i32::from(tz);
@@ -90,6 +103,9 @@ pub(super) fn collect_lights(map: &WorldMap, kind: GameKind, view_origin: (i32, 
         (sx as f32, sy as f32)
     };
     let push_light = |out: &mut Vec<LightPoint>, x: f32, y: f32, b: u8, color: [f32; 3], seed: u32| {
+        if out.len() >= 48 {
+            return;
+        }
         let radius = 26.0 + f32::from(b) * 14.0;
         if x < -radius || y < -radius || x > wf + radius || y > hf + radius {
             return;
@@ -97,22 +113,47 @@ pub(super) fn collect_lights(map: &WorldMap, kind: GameKind, view_origin: (i32, 
         let intensity = (0.35 + f32::from(b) * 0.14).min(1.25);
         out.push(LightPoint { x, y, radius, intensity, color, seed });
     };
-    let _ = (ox, oy, SPAN);
     // 主角與隊友手上拿的火把／燈。
-    for &(tx, ty, tz, b) in held_party_lights {
+    for &(tx, ty, tz, b) in &scratch.party_lights {
         if b > 0 {
             let (sx, sy) = to_screen(tx, ty, tz);
-            push_light(&mut out, sx, sy, b, [1.0, 0.72, 0.36], u32::from(tx) ^ (u32::from(ty) << 8));
+            push_light(out, sx, sy, b, [1.0, 0.72, 0.36], u32::from(tx) ^ (u32::from(ty) << 8));
         }
     }
-    // 視窗附近地面／牆上的發光物件。
+    // 視窗附近地面／牆上的發光物件與遮蔽物（單次掃描 chunk）。
     let center_tx = view_origin.0 + (w / 16) as i32;
     let center_ty = view_origin.1 + (h / 16) as i32;
     let range = (w.max(h) / 16 + 10) as i32;
+    let (gwi, ghi) = (gw as isize, gh as isize);
     for ci in chunks_near(center_tx, center_ty, range) {
         let Some(list) = map.objects.get(ci) else { continue };
         for o in list {
             if o.kind == ObjKind::Npc || o.tz >= lift_cutoff {
+                continue;
+            }
+            // 標記不透光的實心牆壁／高大物件至 2D 遮蔽網格。
+            let info = infos.get(o.shape);
+            let blocks = (info.occludes || (info.solid && info.height >= 2)) && !info.translucent && info.class != rexult_data::barge::CLASS && !info.door;
+            if blocks {
+                let (xs, ys, _) = infos.dims(o.shape, o.frame);
+                let lft_tiles = i32::from(o.tz) / 2;
+                let base_gx = (delta(view_origin.0, i32::from(o.tx)) - lft_tiles) as isize + OCC_PAD;
+                let base_gy = (delta(view_origin.1, i32::from(o.ty)) - lft_tiles) as isize + OCC_PAD;
+                for dy in 0..ys.max(1) as isize {
+                    let gy = base_gy - dy;
+                    if gy < 0 || gy >= ghi {
+                        continue;
+                    }
+                    let row = gy as usize * gw;
+                    for dx in 0..xs.max(1) as isize {
+                        let gx = base_gx - dx;
+                        if gx >= 0 && gx < gwi {
+                            occ_grid[row + gx as usize] = 1;
+                        }
+                    }
+                }
+            }
+            if out.len() >= 48 {
                 continue;
             }
             let b = brightness(kind, o.shape, o.frame);
@@ -124,21 +165,16 @@ pub(super) fn collect_lights(map: &WorldMap, kind: GameKind, view_origin: (i32, 
                 198 | 526 | 825 | 796 | 998 => [0.55, 0.80, 1.0],
                 _ => [1.0, 0.68, 0.32],
             };
-            let _ = dungeon;
             let (sx, sy) = to_screen(o.tx, o.ty, o.tz);
             let seed = (u32::from(o.tx).wrapping_mul(73856093)) ^ (u32::from(o.ty).wrapping_mul(19349663)) ^ u32::from(o.shape);
-            push_light(&mut out, sx, sy, b, color, seed);
-            if out.len() >= 48 {
-                return out;
-            }
+            push_light(out, sx, sy, b, color, seed);
         }
     }
-    out
 }
 
-/// 收集畫面內可見的 NPC 腳底座標（用來畫接觸陰影）。
-pub(super) fn collect_shadows(map: &WorldMap, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8) -> Vec<ActorShadow> {
-    let mut out = Vec::new();
+/// 收集畫面內可見的 NPC 腳底座標（重用輸出緩衝區）。
+pub(super) fn collect_shadows_into(map: &WorldMap, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8, out: &mut Vec<ActorShadow>) {
+    out.clear();
     let (wf, hf) = (w as f32, h as f32);
     for n in &map.npcs {
         if n.unused || n.shape == 0 || n.tz >= lift_cutoff || (n.num != 0 && !n.follow && n.flags & 1 != 0) {
@@ -154,7 +190,6 @@ pub(super) fn collect_shadows(map: &WorldMap, view_origin: (i32, i32), (w, h): (
             out.push(ActorShadow { x: sx, y: sy });
         }
     }
-    out
 }
 
 /// 依遊戲時間（分鐘）計算方向性投影偏移與長度 `(dx, dy, len_scale)`。
@@ -185,9 +220,17 @@ fn golden_hour(clock: i32, dungeon: bool) -> f32 {
     dawn.max(dusk)
 }
 
-/// 可重用的 HD-2D 暫存緩衝區（避免每幀配置 Heap 記憶體）。
+/// 可重用的 HD-2D 暫存緩衝區（穩態每幀零 Heap 配置）。
 #[derive(Default)]
 pub(super) struct Hd2dScratch {
+    pub(super) party_lights: Vec<(u16, u16, u8, u8)>,
+    pub(super) worn_slots: Vec<u8>,
+    pub(super) lights: Vec<LightPoint>,
+    pub(super) shadows: Vec<ActorShadow>,
+    occ_grid: Vec<u8>,
+    occ_w: usize,
+    occ_h: usize,
+    vis_grid: Vec<f32>,
     light_buf: Vec<f32>,
     bloom: Vec<[f32; 3]>,
     tmp: Vec<[f32; 3]>,
@@ -195,20 +238,61 @@ pub(super) struct Hd2dScratch {
     bot_band: Vec<u8>,
 }
 
-/// 套用 HD-2D 氛圍後處理（測試便利包裝；正式渲染請用 [`apply_with`] 重用緩衝區）。
+/// 套用 HD-2D 氛圍後處理（直接使用 `scratch` 內收集的光源、陰影與遮蔽網格，穩態零配置）。
+pub(super) fn apply_scratch(c: &mut Canvas, env: Hd2dEnv, scratch: &mut Hd2dScratch) {
+    let Hd2dScratch { lights, shadows, occ_grid, occ_w, occ_h, vis_grid, light_buf, bloom, tmp, top_band, bot_band, .. } = scratch;
+    apply_inner(c, lights, shadows, occ_grid, *occ_w, *occ_h, env, vis_grid, light_buf, bloom, tmp, top_band, bot_band);
+}
+
+/// 套用 HD-2D 氛圍後處理（測試便利包裝；正式渲染請用 [`apply_scratch`] 重用所有緩衝區）。
 #[cfg(test)]
 pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShadow], env: Hd2dEnv) {
     let mut scratch = Hd2dScratch::default();
     apply_with(c, lights, shadows, env, &mut scratch);
 }
 
-/// 套用 HD-2D 氛圍後處理（接觸陰影與方向性投影 → 動態點光源 → 半解析度 Bloom → 晨昏/藍夜色溫 → 微縮景深移軸 → 粒子 → 暗角）。
+/// 套用 HD-2D 氛圍後處理（外部傳入光源與陰影，重用 `scratch` 的中間緩衝區與遮蔽網格）。
+#[cfg(test)]
 pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShadow], env: Hd2dEnv, scratch: &mut Hd2dScratch) {
+    apply_inner(
+        c,
+        lights,
+        shadows,
+        &scratch.occ_grid,
+        scratch.occ_w,
+        scratch.occ_h,
+        env,
+        &mut scratch.vis_grid,
+        &mut scratch.light_buf,
+        &mut scratch.bloom,
+        &mut scratch.tmp,
+        &mut scratch.top_band,
+        &mut scratch.bot_band,
+    );
+}
+
+/// 套用 HD-2D 氛圍後處理（接觸陰影與方向性投影 → 2D 軟遮蔽動態點光源 → 半解析度 Bloom → 晨昏/藍夜色溫 → 微縮景深移軸 → 粒子 → 暗角）。
+#[allow(clippy::too_many_arguments)]
+fn apply_inner(
+    c: &mut Canvas,
+    lights: &[LightPoint],
+    shadows: &[ActorShadow],
+    occ_grid: &[u8],
+    occ_w: usize,
+    occ_h: usize,
+    env: Hd2dEnv,
+    vis_grid: &mut Vec<f32>,
+    light_buf: &mut Vec<f32>,
+    bloom: &mut Vec<[f32; 3]>,
+    tmp: &mut Vec<[f32; 3]>,
+    top_band: &mut Vec<u8>,
+    bot_band: &mut Vec<u8>,
+) {
     let (w, h) = (c.width as usize, c.height as usize);
     if w < 4 || h < 4 || c.rgba.len() < w * h * 4 {
         return;
     }
-    let Hd2dEnv { mode, night, clock, dungeon, phase } = env;
+    let Hd2dEnv { mode, night, clock, dungeon, phase, using_pal } = env;
     let is_full = mode == Hd2dMode::Full;
     let k = if is_full { 1.0f32 } else { 0.65f32 };
 
@@ -262,14 +346,15 @@ pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[Actor
         }
     }
 
-    // 2. 動態彩色點光源（夜晚與室內效果更明顯，白天仍保留微弱暖光）。
+    // 2. 動態彩色點光源（夜晚與室內效果更明顯，白天仍保留微弱暖光；搭配輕量 2D 網格軟遮蔽）。
     let light_scale = (0.28 + night * 0.95) * k;
     let time = phase as f32 * 0.17;
     if !lights.is_empty() {
         let len = w * h * 3;
-        scratch.light_buf.clear();
-        scratch.light_buf.resize(len, 0.0);
-        let light_buf = &mut scratch.light_buf;
+        light_buf.clear();
+        light_buf.resize(len, 0.0);
+        let has_occ = occ_w > 0 && occ_h > 0 && occ_grid.len() >= occ_w * occ_h;
+        let (owi, ohi) = (occ_w as isize, occ_h as isize);
         for l in lights {
             let flicker = 1.0 + 0.08 * (time + (l.seed % 97) as f32 * 0.37).sin() + 0.04 * (time * 2.3 + (l.seed % 53) as f32).cos();
             let r = l.radius * (0.96 + 0.04 * flicker);
@@ -279,22 +364,99 @@ pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[Actor
             let x1 = (l.x + r).ceil().min((w - 1) as f32) as usize;
             let y0 = (l.y - r).floor().max(0.0) as usize;
             let y1 = (l.y + r).ceil().min((h - 1) as f32) as usize;
-            for y in y0..=y1 {
-                let dy = y as f32 - l.y;
-                let dy2 = dy * dy;
-                for x in x0..=x1 {
-                    let dx = x as f32 - l.x;
-                    let d2 = dx * dx + dy2;
-                    if d2 >= r2 {
-                        continue;
+            if has_occ {
+                // 以 tile 解析度計算此光源的可見度網格，繪製時再做雙線性內插形成柔和半影。
+                let gx0 = (((x0 as f32 - 4.0) * 0.125).floor() as isize + OCC_PAD).clamp(0, owi - 1);
+                let gx1 = (((x1 as f32 - 4.0) * 0.125).ceil() as isize + OCC_PAD).clamp(gx0, owi - 1);
+                let gy0 = (((y0 as f32 - 4.0) * 0.125).floor() as isize + OCC_PAD).clamp(0, ohi - 1);
+                let gy1 = (((y1 as f32 - 4.0) * 0.125).ceil() as isize + OCC_PAD).clamp(gy0, ohi - 1);
+                let lgx = ((l.x - 4.0) * 0.125).round() as isize + OCC_PAD;
+                let lgy = ((l.y - 4.0) * 0.125).round() as isize + OCC_PAD;
+                let vw = (gx1 - gx0 + 1) as usize;
+                let vh = (gy1 - gy0 + 1) as usize;
+                vis_grid.clear();
+                vis_grid.resize(vw * vh, 1.0);
+                for gy in gy0..=gy1 {
+                    let vrow = (gy - gy0) as usize * vw;
+                    let ady = gy - lgy;
+                    for gx in gx0..=gx1 {
+                        let adx = gx - lgx;
+                        let steps = adx.abs().max(ady.abs());
+                        if steps < 2 {
+                            continue;
+                        }
+                        let mut vis = 1.0f32;
+                        let inv = 1.0 / steps as f32;
+                        for s in 1..steps {
+                            let t = s as f32 * inv;
+                            let sx = (lgx as f32 + adx as f32 * t).round() as isize;
+                            let sy = (lgy as f32 + ady as f32 * t).round() as isize;
+                            if sx >= 0 && sy >= 0 && sx < owi && sy < ohi && occ_grid[sy as usize * occ_w + sx as usize] != 0 {
+                                vis *= 0.45;
+                                if vis <= 0.22 {
+                                    vis = 0.22;
+                                    break;
+                                }
+                            }
+                        }
+                        vis_grid[vrow + (gx - gx0) as usize] = vis;
                     }
-                    // 平滑二次衰減（比線性更自然、核心更暖）。
-                    let fall = 1.0 - d2 / r2;
-                    let att = fall * fall * strength;
-                    let idx = (y * w + x) * 3;
-                    light_buf[idx] += l.color[0] * att;
-                    light_buf[idx + 1] += l.color[1] * att;
-                    light_buf[idx + 2] += l.color[2] * att;
+                }
+                let max_vx = vw.saturating_sub(1);
+                let max_vy = vh.saturating_sub(1);
+                for y in y0..=y1 {
+                    let dy = y as f32 - l.y;
+                    let dy2 = dy * dy;
+                    let fy = ((y as f32 - 4.0) * 0.125 + OCC_PAD as f32 - gy0 as f32).clamp(0.0, max_vy as f32);
+                    let iy = fy as usize;
+                    let iy1 = (iy + 1).min(max_vy);
+                    let ty = fy - iy as f32;
+                    let vrow0 = iy * vw;
+                    let vrow1 = iy1 * vw;
+                    for x in x0..=x1 {
+                        let dx = x as f32 - l.x;
+                        let d2 = dx * dx + dy2;
+                        if d2 >= r2 {
+                            continue;
+                        }
+                        let fx = ((x as f32 - 4.0) * 0.125 + OCC_PAD as f32 - gx0 as f32).clamp(0.0, max_vx as f32);
+                        let ix = fx as usize;
+                        let ix1 = (ix + 1).min(max_vx);
+                        let tx = fx - ix as f32;
+                        let v00 = vis_grid[vrow0 + ix];
+                        let v10 = vis_grid[vrow0 + ix1];
+                        let v01 = vis_grid[vrow1 + ix];
+                        let v11 = vis_grid[vrow1 + ix1];
+                        let top = v00 + (v10 - v00) * tx;
+                        let bot = v01 + (v11 - v01) * tx;
+                        let vis = top + (bot - top) * ty;
+                        // 平滑二次衰減（比線性更自然、核心更暖）。
+                        let fall = 1.0 - d2 / r2;
+                        let att = fall * fall * strength * vis;
+                        let idx = (y * w + x) * 3;
+                        light_buf[idx] += l.color[0] * att;
+                        light_buf[idx + 1] += l.color[1] * att;
+                        light_buf[idx + 2] += l.color[2] * att;
+                    }
+                }
+            } else {
+                for y in y0..=y1 {
+                    let dy = y as f32 - l.y;
+                    let dy2 = dy * dy;
+                    for x in x0..=x1 {
+                        let dx = x as f32 - l.x;
+                        let d2 = dx * dx + dy2;
+                        if d2 >= r2 {
+                            continue;
+                        }
+                        // 平滑二次衰減（比線性更自然、核心更暖）。
+                        let fall = 1.0 - d2 / r2;
+                        let att = fall * fall * strength;
+                        let idx = (y * w + x) * 3;
+                        light_buf[idx] += l.color[0] * att;
+                        light_buf[idx + 1] += l.color[1] * att;
+                        light_buf[idx + 2] += l.color[2] * att;
+                    }
                 }
             }
         }
@@ -315,12 +477,10 @@ pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[Actor
     // 3. 半解析度可分離方框模糊 Bloom（O(w*h) 滑動視窗）。
     let (bw, bh) = ((w / 2).max(1), (h / 2).max(1));
     let blen = bw * bh;
-    scratch.bloom.clear();
-    scratch.bloom.resize(blen, [0.0; 3]);
-    scratch.tmp.clear();
-    scratch.tmp.resize(blen, [0.0; 3]);
-    let bloom = &mut scratch.bloom;
-    let tmp = &mut scratch.tmp;
+    bloom.clear();
+    bloom.resize(blen, [0.0; 3]);
+    tmp.clear();
+    tmp.resize(blen, [0.0; 3]);
     for by in 0..bh {
         let sy = (by * 2).min(h - 1);
         for bx in 0..bw {
@@ -382,9 +542,11 @@ pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[Actor
     }
 
     // 4. 合成 Bloom + 晨昏金光 / 藍夜冷暖對比 + 電影感暗角（Vignette）。
+    // 使用 Exult 原版調色盤時溫和縮放色溫偏移，避免與原版藍夜／晨昏調色盤重複疊加。
+    let grade_k = if using_pal { 0.35f32 } else { 1.0f32 };
     let bloom_k = (0.34 + night * 0.28) * k;
-    let cool_k = (night * 0.16).min(0.16) * k;
-    let gold = golden_hour(clock, dungeon) * 0.16 * k;
+    let cool_k = (night * 0.16).min(0.16) * k * grade_k;
+    let gold = golden_hour(clock, dungeon) * 0.16 * k * grade_k;
     let (inv_w, inv_h) = (2.0 / w as f32, 2.0 / h as f32);
     for y in 0..h {
         let ny = y as f32 * inv_h - 1.0;
@@ -414,10 +576,10 @@ pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[Actor
         let bot_start = (h as f32 * (1.0 - band)).floor().max(0.0) as usize;
         let bot_copy_start = bot_start.saturating_sub(1);
 
-        scratch.top_band.clear();
-        scratch.top_band.extend_from_slice(&c.rgba[..top_rows * row_bytes]);
-        scratch.bot_band.clear();
-        scratch.bot_band.extend_from_slice(&c.rgba[bot_copy_start * row_bytes..]);
+        top_band.clear();
+        top_band.extend_from_slice(&c.rgba[..top_rows * row_bytes]);
+        bot_band.clear();
+        bot_band.extend_from_slice(&c.rgba[bot_copy_start * row_bytes..]);
 
         let blur_band = |dst: &mut [u8], src: &[u8], y_start: usize, y_end: usize, src_origin: usize| {
             for y in y_start..y_end {
@@ -454,8 +616,8 @@ pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[Actor
             }
         };
         let top_end = ((h as f32 * band).ceil() as usize).min(h);
-        blur_band(&mut c.rgba, &scratch.top_band, 0, top_end, 0);
-        blur_band(&mut c.rgba, &scratch.bot_band, bot_start, h, bot_copy_start);
+        blur_band(&mut c.rgba, top_band, 0, top_end, 0);
+        blur_band(&mut c.rgba, bot_band, bot_start, h, bot_copy_start);
     }
 
     // 6. 夜間螢火蟲與地城餘燼微粒。
@@ -496,11 +658,65 @@ mod tests {
         let mut c = Canvas { width: 64, height: 64, rgba: vec![40; 64 * 64 * 4] };
         let lights = [LightPoint { x: 32.0, y: 32.0, radius: 24.0, intensity: 1.0, color: [1.0, 0.68, 0.32], seed: 1 }];
         let shadows = [ActorShadow { x: 20.0, y: 20.0 }];
-        apply(&mut c, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night: 0.8, clock: 22 * 60, dungeon: false, phase: 10 });
+        apply(&mut c, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night: 0.8, clock: 22 * 60, dungeon: false, phase: 10, using_pal: false });
         let center_r = c.rgba[(32 * 64 + 32) * 4];
         let corner_r = c.rgba[0];
         assert!(center_r > 80, "center should be warmly lit: {center_r}");
         assert!(corner_r < 40, "corner should be darkened by vignette: {corner_r}");
+    }
+
+    #[test]
+    fn using_pal_softens_cool_and_golden_grading() {
+        let base = vec![120u8; 32 * 32 * 4];
+        let mut no_pal = Canvas { width: 32, height: 32, rgba: base.clone() };
+        let mut with_pal = Canvas { width: 32, height: 32, rgba: base };
+        // Dusk golden hour (18:30).
+        apply(&mut no_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 18 * 60 + 30, dungeon: false, phase: 0, using_pal: false });
+        apply(&mut with_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 18 * 60 + 30, dungeon: false, phase: 0, using_pal: true });
+        let mid = (16 * 32 + 16) * 4;
+        let diff_no_pal = no_pal.rgba[mid].abs_diff(no_pal.rgba[mid + 2]);
+        let diff_with_pal = with_pal.rgba[mid].abs_diff(with_pal.rgba[mid + 2]);
+        assert!(diff_with_pal < diff_no_pal, "using_pal should soften golden R-B shift: pal={diff_with_pal} no_pal={diff_no_pal}");
+
+        let base_night = vec![120u8; 32 * 32 * 4];
+        let mut night_no_pal = Canvas { width: 32, height: 32, rgba: base_night.clone() };
+        let mut night_with_pal = Canvas { width: 32, height: 32, rgba: base_night };
+        apply(&mut night_no_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 2 * 60, dungeon: false, phase: 0, using_pal: false });
+        apply(&mut night_with_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 2 * 60, dungeon: false, phase: 0, using_pal: true });
+        let cool_no_pal = night_no_pal.rgba[mid + 2].saturating_sub(night_no_pal.rgba[mid]);
+        let cool_with_pal = night_with_pal.rgba[mid + 2].saturating_sub(night_with_pal.rgba[mid]);
+        assert!(cool_with_pal < cool_no_pal, "using_pal should soften night B-R shift: pal={cool_with_pal} no_pal={cool_no_pal}");
+    }
+
+    #[test]
+    fn occlusion_grid_softens_light_behind_wall() {
+        let (w, h) = (96u32, 64u32);
+        let env = Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 22 * 60, dungeon: false, phase: 0, using_pal: false };
+        let light = LightPoint { x: 28.0, y: 36.0, radius: 70.0, intensity: 1.0, color: [1.0, 0.72, 0.36], seed: 7 };
+
+        let mut open = Canvas { width: w, height: h, rgba: vec![40; (w * h * 4) as usize] };
+        let mut s_open = Hd2dScratch::default();
+        s_open.lights.push(light);
+        apply_scratch(&mut open, env, &mut s_open);
+
+        let mut walled = Canvas { width: w, height: h, rgba: vec![40; (w * h * 4) as usize] };
+        let mut s_wall = Hd2dScratch::default();
+        s_wall.lights.push(light);
+        s_wall.occ_w = (w as usize).div_ceil(8) + (OCC_PAD as usize) * 2;
+        s_wall.occ_h = (h as usize).div_ceil(8) + (OCC_PAD as usize) * 2;
+        s_wall.occ_grid.resize(s_wall.occ_w * s_wall.occ_h, 0);
+        // Place a vertical wall at screen tile x=5 (pixels ~40..48), strictly between light (x=28) and probe (x=68).
+        let wall_gx = 5 + OCC_PAD as usize;
+        for gy in 0..s_wall.occ_h {
+            s_wall.occ_grid[gy * s_wall.occ_w + wall_gx] = 1;
+        }
+        apply_scratch(&mut walled, env, &mut s_wall);
+
+        let probe = (36 * w as usize + 68) * 4;
+        assert!(walled.rgba[probe] < open.rgba[probe], "light behind wall should be attenuated: walled={} open={}", walled.rgba[probe], open.rgba[probe]);
+        // Light source side remains bright.
+        let near = (36 * w as usize + 28) * 4;
+        assert_eq!(walled.rgba[near], open.rgba[near], "light center should not self-occlude");
     }
 
     #[test]
@@ -516,13 +732,13 @@ mod tests {
             }
         }
         let mut c = Canvas { width: w as u32, height: h as u32, rgba: rgba.clone() };
-        apply(&mut c, &[], &[], Hd2dEnv { mode: Hd2dMode::Full, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0 });
+        apply(&mut c, &[], &[], Hd2dEnv { mode: Hd2dMode::Full, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0, using_pal: false });
         let mid_contrast = c.rgba[(16 * w + 16) * 4].abs_diff(c.rgba[(16 * w + 17) * 4]);
         let top_contrast = c.rgba[16 * 4].abs_diff(c.rgba[17 * 4]);
         assert!(mid_contrast > top_contrast + 20, "center contrast {mid_contrast} should stay sharper than top edge {top_contrast}");
 
         let mut soft = Canvas { width: w as u32, height: h as u32, rgba };
-        apply(&mut soft, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0 });
+        apply(&mut soft, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0, using_pal: false });
         let soft_top = soft.rgba[16 * 4].abs_diff(soft.rgba[17 * 4]);
         assert!(soft_top > top_contrast + 20, "soft mode should skip tilt-shift blur: soft={soft_top} full={top_contrast}");
     }
@@ -542,7 +758,7 @@ mod tests {
     fn render_preview_pngs() {
         use rexult_data::flex::Flex;
         use rexult_data::game::GameDir;
-        use rexult_data::map::{ShapeInfos, ALL_LAYERS};
+        use rexult_data::map::ALL_LAYERS;
         use rexult_data::palette::Palette;
         use rexult_data::render::{MapRenderer, View};
         let Ok(g) = GameDir::detect("/Library/Application Support/Exult/blackgate", None) else { return };
@@ -554,7 +770,7 @@ mod tests {
         map.add_initial_state(&g, &infos).unwrap();
         map.place_npcs(Some(0));
         map.sync_npc_objects();
-        let renderer = MapRenderer::new(&shapes, infos, pal);
+        let renderer = MapRenderer::new(&shapes, infos.clone(), pal);
         // Britain town square at night (22:00) with streetlamps/torches.
         let (vw, vh) = (56, 36);
         let origin = (1035 - vw / 2, 1140 - vh / 2);
@@ -569,15 +785,34 @@ mod tests {
             px[2] = (px[2] as f32 * kb) as u8;
         }
         let mut hd = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
-        let lights = collect_lights(&map, GameKind::BlackGate, origin, (hd.width, hd.height), 255, false, &[(1035, 1140, 0, 5)]);
-        let shadows = collect_shadows(&map, origin, (hd.width, hd.height), 255);
         let mut scratch = Hd2dScratch::default();
+        scratch.party_lights.push((1035, 1140, 0, 5));
+        let env = Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20, using_pal: false };
         // Warm up buffers to measure steady-state zero-alloc frame time.
         let mut warm = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
-        apply_with(&mut warm, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20 }, &mut scratch);
-        let t = std::time::Instant::now();
-        apply_with(&mut hd, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20 }, &mut scratch);
-        eprintln!("HD-2D apply ({}x{}, {} lights, {} shadows): {:.2} ms", hd.width, hd.height, lights.len(), shadows.len(), t.elapsed().as_secs_f64() * 1000.0);
+        collect_lights_into(&map, &infos, GameKind::BlackGate, origin, (hd.width, hd.height), 255, &mut scratch);
+        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, &mut scratch.shadows);
+        apply_scratch(&mut warm, env, &mut scratch);
+
+        let t_collect = std::time::Instant::now();
+        collect_lights_into(&map, &infos, GameKind::BlackGate, origin, (hd.width, hd.height), 255, &mut scratch);
+        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, &mut scratch.shadows);
+        let collect_ms = t_collect.elapsed().as_secs_f64() * 1000.0;
+        let t_apply = std::time::Instant::now();
+        apply_scratch(&mut hd, env, &mut scratch);
+        let apply_ms = t_apply.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "HD-2D ({}x{}, {} lights, {} shadows, {}x{} occ): collect={:.3} ms, apply={:.3} ms, total={:.3} ms",
+            hd.width,
+            hd.height,
+            scratch.lights.len(),
+            scratch.shadows.len(),
+            scratch.occ_w,
+            scratch.occ_h,
+            collect_ms,
+            apply_ms,
+            collect_ms + apply_ms
+        );
 
         let save = |name: &str, c: &Canvas| {
             let path = format!("/Users/vanilla/.gemini/antigravity/brain/1adb43d5-7683-44bb-aa17-f62343414c4e/{name}");

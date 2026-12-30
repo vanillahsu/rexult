@@ -166,19 +166,64 @@ impl GameView {
             }
         }
         // 天氣：雨（斜線）或雪（白點）；室內只看得到魔法閃光。
+        let hd2d_mode = if flashing { None } else { hd2d::Hd2dMode::from_pref(self.hd2d) };
         if apply_weather {
-            let seed = (self.clock as u64).wrapping_mul(2654435761);
-            let (w, h) = (c.width as u64, c.height as u64);
-            for k in 0..(w * h / 90) {
-                let r = seed.wrapping_add(k.wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0xBF58476D1CE4E5B9);
-                let (x, y) = ((r >> 8) % w, (r >> 32) % h);
-                let pts: &[(i64, i64)] = if self.weather.0 == 2 { &[(0, 0), (1, 1), (2, 2)] } else { &[(0, 0)] };
-                for &(dx, dy) in pts {
-                    let (qx, qy) = (x as i64 + dx, y as i64 + dy);
-                    if qx < w as i64 && qy < h as i64 {
-                        let i = ((qy as u64 * w + qx as u64) * 4) as usize;
-                        let v = if self.weather.0 == 2 { [150, 170, 220] } else { [240, 240, 250] };
-                        c.rgba[i..i + 3].copy_from_slice(&v);
+            let phase = l.renderer.phase;
+            let (cw, ch) = (c.width as i64, c.height as i64);
+            if hd2d_mode.is_some() {
+                let is_rain = self.weather.0 == 2;
+                let seed = (self.clock as u64).wrapping_mul(2654435761);
+                let step = if is_rain { 120u64 } else { 150u64 };
+                let count = (c.width as u64 * c.height as u64) / step;
+                let blend = |rgba: &mut [u8], x: i64, y: i64, rgb: [f32; 3], a: f32| {
+                    if x >= 0 && y >= 0 && x < cw && y < ch {
+                        let i = ((y * cw + x) * 4) as usize;
+                        let inv = 1.0 - a;
+                        rgba[i] = (rgba[i] as f32 * inv + rgb[0] * a).clamp(0.0, 255.0) as u8;
+                        rgba[i + 1] = (rgba[i + 1] as f32 * inv + rgb[1] * a).clamp(0.0, 255.0) as u8;
+                        rgba[i + 2] = (rgba[i + 2] as f32 * inv + rgb[2] * a).clamp(0.0, 255.0) as u8;
+                    }
+                };
+                for k in 0..count {
+                    let r = seed.wrapping_add(k.wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0xBF58476D1CE4E5B9);
+                    let bx = ((r >> 8) % cw as u64) as i64;
+                    let by = ((r >> 32) % ch as u64) as i64;
+                    if is_rain {
+                        let x = (bx + (phase as i64 * 2)).rem_euclid(cw);
+                        let y = (by + (phase as i64 * 5)).rem_euclid(ch);
+                        let col = [175.0f32, 198.0, 238.0];
+                        for &(dx, dy, a) in &[(0, 0, 0.12f32), (1, 1, 0.22), (1, 2, 0.30), (2, 3, 0.36), (2, 4, 0.24), (3, 5, 0.12)] {
+                            blend(&mut c.rgba, x + dx, y + dy, col, a);
+                        }
+                    } else {
+                        let drift = ((phase as f32 * 0.25 + k as f32 * 1.3).sin() * 2.5).round() as i64;
+                        let x = (bx + drift).rem_euclid(cw);
+                        let y = (by + phase as i64).rem_euclid(ch);
+                        let col = [238.0f32, 242.0, 252.0];
+                        let large = r & 3 == 0;
+                        let core_a = if large { 0.52 } else { 0.38 };
+                        blend(&mut c.rgba, x, y, col, core_a);
+                        if large {
+                            for &(dx, dy) in &[(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                                blend(&mut c.rgba, x + dx, y + dy, col, 0.16);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let seed = (self.clock as u64).wrapping_mul(2654435761);
+                let (w, h) = (c.width as u64, c.height as u64);
+                for k in 0..(w * h / 90) {
+                    let r = seed.wrapping_add(k.wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0xBF58476D1CE4E5B9);
+                    let (x, y) = ((r >> 8) % w, (r >> 32) % h);
+                    let pts: &[(i64, i64)] = if self.weather.0 == 2 { &[(0, 0), (1, 1), (2, 2)] } else { &[(0, 0)] };
+                    for &(dx, dy) in pts {
+                        let (qx, qy) = (x as i64 + dx, y as i64 + dy);
+                        if qx < cw && qy < ch {
+                            let i = ((qy as u64 * w + qx as u64) * 4) as usize;
+                            let v = if self.weather.0 == 2 { [150, 170, 220] } else { [240, 240, 250] };
+                            c.rgba[i..i + 3].copy_from_slice(&v);
+                        }
                     }
                 }
             }
@@ -192,31 +237,35 @@ impl GameView {
                 px[2] = table[px[2] as usize];
             }
         }
-        if !flashing {
-            if let Some(mode) = hd2d::Hd2dMode::from_pref(self.hd2d) {
-                let mut party_lights = Vec::new();
-                for w in self.worn.iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT) {
-                    if let Some(i) = self.inventory.iter().find(|i| i.shape == w.1) {
-                        let b = rexult_data::light::brightness(kind, i.shape, i.frame);
-                        if b > 0 {
-                            party_lights.push((avatar.0, avatar.1, az.clamp(0, 255) as u8, b));
-                        }
+        if let Some(mode) = hd2d_mode {
+            let scratch = &mut self.hd2d_scratch;
+            scratch.party_lights.clear();
+            for w in self.worn.iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT) {
+                if let Some(i) = self.inventory.iter().find(|i| i.shape == w.1) {
+                    let b = rexult_data::light::brightness(kind, i.shape, i.frame);
+                    if b > 0 {
+                        scratch.party_lights.push((avatar.0, avatar.1, az.clamp(0, 255) as u8, b));
                     }
                 }
-                for n in l.map.npcs.iter().skip(1).filter(|n| n.follow && !n.unused) {
-                    for w in self.npc_worn(&n.items).into_iter().filter(|w| w.0 != rexult_data::monsters::slot::BELT) {
-                        if let Some(i) = n.items.get(w.1) {
-                            let b = rexult_data::light::brightness(kind, i.shape, i.frame);
+            }
+            for n in l.map.npcs.iter().skip(1).filter(|n| n.follow && !n.unused) {
+                scratch.worn_slots.clear();
+                for it in &n.items {
+                    let sl = l.ready.get(&it.shape).copied().unwrap_or(rexult_data::monsters::slot::NONE);
+                    if sl != rexult_data::monsters::slot::NONE && !it.stowed && !scratch.worn_slots.iter().any(|&u| rexult_data::monsters::slot::clashes(sl, u)) {
+                        scratch.worn_slots.push(sl);
+                        if sl != rexult_data::monsters::slot::BELT {
+                            let b = rexult_data::light::brightness(kind, it.shape, it.frame);
                             if b > 0 {
-                                party_lights.push((n.cur.0, n.cur.1, n.tz, b));
+                                scratch.party_lights.push((n.cur.0, n.cur.1, n.tz, b));
                             }
                         }
                     }
                 }
-                let lights = hd2d::collect_lights(&l.map, kind, self.view_origin, (c.width, c.height), view.lift_cutoff, dungeon, &party_lights);
-                let shadows = hd2d::collect_shadows(&l.map, self.view_origin, (c.width, c.height), view.lift_cutoff);
-                hd2d::apply_with(&mut c, &lights, &shadows, hd2d::Hd2dEnv { mode, night, clock: self.clock as i32, dungeon, phase: l.renderer.phase }, &mut self.hd2d_scratch);
             }
+            hd2d::collect_lights_into(&l.map, &l.infos, kind, self.view_origin, (c.width, c.height), view.lift_cutoff, scratch);
+            hd2d::collect_shadows_into(&l.map, self.view_origin, (c.width, c.height), view.lift_cutoff, &mut scratch.shadows);
+            hd2d::apply_scratch(&mut c, hd2d::Hd2dEnv { mode, night, clock: self.clock as i32, dungeon, phase: l.renderer.phase, using_pal }, scratch);
         }
         if std::mem::take(&mut self.screenshot) {
             self.status = save_screenshot(&c, "exult").into();
