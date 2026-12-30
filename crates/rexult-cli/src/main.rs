@@ -376,7 +376,28 @@ fn run() -> R<()> {
                 let mut bak = out.as_os_str().to_os_string();
                 bak.push(".bak");
                 std::fs::copy(&out, PathBuf::from(bak))?;
-                eprintln!("合併：沿用 {kept} 筆譯文；{} 筆因原文變動或缺失而捨棄（已備份至 .bak）", dropped.len());
+                if !dropped.is_empty() {
+                    let drop_set: std::collections::HashSet<&str> = dropped.iter().map(String::as_str).collect();
+                    let dropped_entries: Vec<_> = old.entries.iter().filter(|e| drop_set.contains(e.key.as_str())).cloned().collect();
+                    let mut dropped_path = out.as_os_str().to_os_string();
+                    dropped_path.push(".dropped.json");
+                    let dropped_path = PathBuf::from(dropped_path);
+                    let mut dropped_file = TranslationFile::new(old.game, dropped_entries);
+                    if dropped_path.exists() {
+                        if let Ok(prev) = TranslationFile::load(&dropped_path) {
+                            let existing_keys: std::collections::HashSet<String> = dropped_file.entries.iter().map(|e| e.key.clone()).collect();
+                            for pe in prev.entries {
+                                if !existing_keys.contains(&pe.key) {
+                                    dropped_file.entries.push(pe);
+                                }
+                            }
+                        }
+                    }
+                    dropped_file.save(&dropped_path)?;
+                    eprintln!("合併：沿用 {kept} 筆譯文；{} 筆因原文變動或缺失而捨棄（已另存 {}）", dropped.len(), dropped_path.display());
+                } else {
+                    eprintln!("合併：沿用 {kept} 筆譯文；0 筆捨棄（已備份至 .bak）");
+                }
             }
             file.save(&out)?;
             let (done, total) = file.progress();
