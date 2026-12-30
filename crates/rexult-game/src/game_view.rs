@@ -1063,7 +1063,7 @@ impl GameView {
             idle: 0,
             rng: rexult_ui::talk_view::clock_seed(),
             session: None,
-            save_path: crate::paths::save_path(if game.kind == rexult_data::game::GameKind::SerpentIsle { "si" } else { "bg" }),
+            save_path: default_save_path(if game.kind == rexult_data::game::GameKind::SerpentIsle { "si" } else { "bg" }),
             pending_eggs: Vec::new(),
             scripts: Vec::new(),
             calls: Vec::new(),
@@ -1882,6 +1882,15 @@ mod night_tests {
     }
 }
 
+/// 正式執行時使用使用者存檔目錄；測試（`cfg!(test)`）改用暫存目錄，避免重播測試誤傷真實存檔與備份。
+fn default_save_path(code: &str) -> std::path::PathBuf {
+    if cfg!(test) {
+        std::env::temp_dir().join(format!("rexult-test-saves-{}", std::process::id())).join(format!("{code}.sav"))
+    } else {
+        crate::paths::save_path(code)
+    }
+}
+
 /// 方向鍵 → 移動方向。
 fn arrow(key: &str) -> Option<(i32, i32)> {
     match key {
@@ -1909,5 +1918,13 @@ mod viewport_tests {
         }
         // 預設視窗：三倍、剛好原版的 40×25 格。
         assert_eq!(viewport(1214.0, 684.0, 0), (3, 960.0, 600.0));
+    }
+
+    #[test]
+    fn default_save_path_is_isolated_in_tests() {
+        let p = super::default_save_path("bg");
+        assert!(p.starts_with(std::env::temp_dir()), "test save path must live in temp_dir: {}", p.display());
+        assert!(!p.starts_with(crate::paths::data_dir()), "test save path must not touch user data_dir: {}", p.display());
+        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("bg.sav"));
     }
 }
