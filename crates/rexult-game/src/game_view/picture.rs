@@ -17,6 +17,7 @@ impl GameView {
             MouseButton::Left,
             cx.listener(|t, _, _, cx| {
                 cx.stop_propagation();
+                t.area_art = None;
                 t.talk.update(cx, |v, cx| v.dismiss_sign(cx));
             }),
         );
