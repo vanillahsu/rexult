@@ -50,6 +50,12 @@ impl CursorArt {
     }
 }
 
+impl Drop for CursorArt {
+    fn drop(&mut self) {
+        self.hide_system(false);
+    }
+}
+
 /// 原版 gump 與物品圖的載入與快取（每個影格轉成 2 倍放大的 `RenderImage`）。
 pub(super) struct GumpArt {
     gumps: Option<Flex>,

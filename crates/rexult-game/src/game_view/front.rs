@@ -352,6 +352,7 @@ impl GameView {
             Choice::Quotes => self.open_scroll(false, cx),
             Choice::Endgame => self.replay_ending(cx),
             Choice::Return => {
+                self.cursor_art.hide_system(false);
                 self.music.stop();
                 cx.emit(LeaveGame);
             }
