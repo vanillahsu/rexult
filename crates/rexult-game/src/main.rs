@@ -24,7 +24,7 @@ fn find_file(name: &str) -> PathBuf {
     if let Some(p) = chosen {
         return p;
     }
-    let mut cands = vec![PathBuf::from(name)];
+    let mut cands = vec![paths::data_dir().join(name), PathBuf::from(name)];
     if let Ok(exe) = std::env::current_exe() {
         cands.extend(exe.ancestors().skip(1).take(4).map(|d| d.join(name)));
     }
