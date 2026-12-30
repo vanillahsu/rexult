@@ -486,7 +486,7 @@ impl Render for GameView {
                             "I／1–8：聖者與隊友的物品　B：法術書　Z：狀態　R：隊伍頭像　L：戰鬥數值（蛇島）　N：筆記本",
                             "F：吃東西　G：算盤　W：懷錶　X：六分儀　M：地圖　P：開鎖器　O：月亮之球（黑門）　J：下顎骨（蛇島）",
                             "S：存檔欄位　Tab：隱藏／顯示頂部工具列　Ctrl-S／Ctrl-R（或 F5／F9）：快速存讀檔　Cmd-Ctrl-F／Alt-Enter：全螢幕　V：畫質　Shift-V：音樂與語音開關",
-                            "Ctrl-H（或 F2）：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　Ctrl-Alt-M（或 F3）：傳送地圖　Ctrl-Alt-D（或 Shift-F3）：小地圖 PNG",
+                            "Ctrl-H（或 F2）：作弊選單　Alt-G／Alt-H／Alt-I：無敵、任意搬物、夜視　Ctrl-Alt-M（或 F3）：傳送地圖　Ctrl-Alt-D：HD-2D 模式　Shift-F3：小地圖 PNG",
                         ];
                         let (mv, sv, vv) = self.music.volumes();
                         let track_label = match (self.music.current, self.music.status.is_empty()) {

@@ -744,6 +744,8 @@ pub struct GameView {
     show_guide_done: bool,
     /// HD-2D 氛圍模式（0=關, 1=柔和, 2=濃郁）。
     hd2d: u8,
+    /// HD-2D 可重用暫存緩衝區（零每幀配置）。
+    hd2d_scratch: hd2d::Hd2dScratch,
     /// 非作弊世界地圖顯示的目標標記座標（從攻略／筆記開啟；`None` = 關閉）。
     map_view_pin: Option<(u16, u16)>,
     guide_hints: std::collections::HashMap<usize, usize>,
@@ -988,6 +990,7 @@ impl GameView {
             show_guide: false,
             show_guide_done: false,
             hd2d: prefs.hd2d,
+            hd2d_scratch: Default::default(),
             map_view_pin: None,
             guide_hints: Default::default(),
             show_notes: false,

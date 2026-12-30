@@ -185,8 +185,25 @@ fn golden_hour(clock: i32, dungeon: bool) -> f32 {
     dawn.max(dusk)
 }
 
-/// 套用 HD-2D 氛圍後處理（接觸陰影與方向性投影 → 動態點光源 → 半解析度 Bloom → 晨昏/藍夜色溫 → 微縮景深移軸 → 粒子 → 暗角）。
+/// 可重用的 HD-2D 暫存緩衝區（避免每幀配置 Heap 記憶體）。
+#[derive(Default)]
+pub(super) struct Hd2dScratch {
+    light_buf: Vec<f32>,
+    bloom: Vec<[f32; 3]>,
+    tmp: Vec<[f32; 3]>,
+    top_band: Vec<u8>,
+    bot_band: Vec<u8>,
+}
+
+/// 套用 HD-2D 氛圍後處理（測試便利包裝；正式渲染請用 [`apply_with`] 重用緩衝區）。
+#[cfg(test)]
 pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShadow], env: Hd2dEnv) {
+    let mut scratch = Hd2dScratch::default();
+    apply_with(c, lights, shadows, env, &mut scratch);
+}
+
+/// 套用 HD-2D 氛圍後處理（接觸陰影與方向性投影 → 動態點光源 → 半解析度 Bloom → 晨昏/藍夜色溫 → 微縮景深移軸 → 粒子 → 暗角）。
+pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShadow], env: Hd2dEnv, scratch: &mut Hd2dScratch) {
     let (w, h) = (c.width as usize, c.height as usize);
     if w < 4 || h < 4 || c.rgba.len() < w * h * 4 {
         return;
@@ -249,7 +266,10 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
     let light_scale = (0.28 + night * 0.95) * k;
     let time = phase as f32 * 0.17;
     if !lights.is_empty() {
-        let mut light_buf = vec![0.0f32; w * h * 3];
+        let len = w * h * 3;
+        scratch.light_buf.clear();
+        scratch.light_buf.resize(len, 0.0);
+        let light_buf = &mut scratch.light_buf;
         for l in lights {
             let flicker = 1.0 + 0.08 * (time + (l.seed % 97) as f32 * 0.37).sin() + 0.04 * (time * 2.3 + (l.seed % 53) as f32).cos();
             let r = l.radius * (0.96 + 0.04 * flicker);
@@ -292,9 +312,15 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
         }
     }
 
-    // 3. 半解析度可分離方框模糊 Bloom（亮部泛光）。
+    // 3. 半解析度可分離方框模糊 Bloom（O(w*h) 滑動視窗）。
     let (bw, bh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut bloom = vec![[0.0f32; 3]; bw * bh];
+    let blen = bw * bh;
+    scratch.bloom.clear();
+    scratch.bloom.resize(blen, [0.0; 3]);
+    scratch.tmp.clear();
+    scratch.tmp.resize(blen, [0.0; 3]);
+    let bloom = &mut scratch.bloom;
+    let tmp = &mut scratch.tmp;
     for by in 0..bh {
         let sy = (by * 2).min(h - 1);
         for bx in 0..bw {
@@ -308,34 +334,49 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
             }
         }
     }
-    let mut tmp = vec![[0.0f32; 3]; bw * bh];
-    let rad = 3i32;
-    let norm = 1.0 / (rad * 2 + 1) as f32;
-    // 水平模糊。
+    const RAD: isize = 3;
+    let norm = 1.0 / (RAD * 2 + 1) as f32;
+    let (bwi, bhi) = (bw as isize, bh as isize);
+    // 水平滑動視窗模糊。
     for by in 0..bh {
-        for bx in 0..bw {
-            let mut acc = [0.0f32; 3];
-            for dx in -rad..=rad {
-                let qx = (bx as i32 + dx).clamp(0, bw as i32 - 1) as usize;
-                let s = bloom[by * bw + qx];
-                acc[0] += s[0];
-                acc[1] += s[1];
-                acc[2] += s[2];
-            }
-            tmp[by * bw + bx] = [acc[0] * norm, acc[1] * norm, acc[2] * norm];
+        let row = by * bw;
+        let mut acc = [0.0f32; 3];
+        for dx in -RAD..=RAD {
+            let s = bloom[row + dx.clamp(0, bwi - 1) as usize];
+            acc[0] += s[0];
+            acc[1] += s[1];
+            acc[2] += s[2];
+        }
+        tmp[row] = [acc[0] * norm, acc[1] * norm, acc[2] * norm];
+        for bx in 1..bw {
+            let out_x = (bx as isize - 1 - RAD).clamp(0, bwi - 1) as usize;
+            let in_x = (bx as isize + RAD).clamp(0, bwi - 1) as usize;
+            let so = bloom[row + out_x];
+            let si = bloom[row + in_x];
+            acc[0] += si[0] - so[0];
+            acc[1] += si[1] - so[1];
+            acc[2] += si[2] - so[2];
+            tmp[row + bx] = [acc[0] * norm, acc[1] * norm, acc[2] * norm];
         }
     }
-    // 垂直模糊。
-    for by in 0..bh {
-        for bx in 0..bw {
-            let mut acc = [0.0f32; 3];
-            for dy in -rad..=rad {
-                let qy = (by as i32 + dy).clamp(0, bh as i32 - 1) as usize;
-                let s = tmp[qy * bw + bx];
-                acc[0] += s[0];
-                acc[1] += s[1];
-                acc[2] += s[2];
-            }
+    // 垂直滑動視窗模糊。
+    for bx in 0..bw {
+        let mut acc = [0.0f32; 3];
+        for dy in -RAD..=RAD {
+            let s = tmp[dy.clamp(0, bhi - 1) as usize * bw + bx];
+            acc[0] += s[0];
+            acc[1] += s[1];
+            acc[2] += s[2];
+        }
+        bloom[bx] = [acc[0] * norm, acc[1] * norm, acc[2] * norm];
+        for by in 1..bh {
+            let out_y = (by as isize - 1 - RAD).clamp(0, bhi - 1) as usize;
+            let in_y = (by as isize + RAD).clamp(0, bhi - 1) as usize;
+            let so = tmp[out_y * bw + bx];
+            let si = tmp[in_y * bw + bx];
+            acc[0] += si[0] - so[0];
+            acc[1] += si[1] - so[1];
+            acc[2] += si[2] - so[2];
             bloom[by * bw + bx] = [acc[0] * norm, acc[1] * norm, acc[2] * norm];
         }
     }
@@ -365,41 +406,56 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
         }
     }
 
-    // 5. 微縮景深移軸模糊（Tilt-Shift DoF）：僅濃郁模式啟用，中央 56% 保持銳利。
+    // 5. 微縮景深移軸模糊（Tilt-Shift DoF）：僅濃郁模式啟用，中央 56% 保持銳利，且只複製上下邊帶。
     if is_full && h >= 16 {
         let band = 0.22f32;
         let row_bytes = w * 4;
-        let src = c.rgba.clone();
-        for y in 0..h {
-            let yf = y as f32 / (h - 1) as f32;
-            let edge = if yf < band {
-                (band - yf) / band
-            } else if yf > 1.0 - band {
-                (yf - (1.0 - band)) / band
-            } else {
-                0.0
-            };
-            if edge <= 0.01 {
-                continue;
-            }
-            let mix = (edge * edge * 0.62).min(0.62);
-            let inv_mix = 1.0 - mix;
-            let y_up = y.saturating_sub(1);
-            let y_dn = (y + 1).min(h - 1);
-            let row = y * row_bytes;
-            let row_u = y_up * row_bytes;
-            let row_d = y_dn * row_bytes;
-            for x in 0..w {
-                let xl = x.saturating_sub(1) * 4;
-                let xc = x * 4;
-                let xr = (x + 1).min(w - 1) * 4;
-                for ch in 0..3 {
-                    let center = src[row + xc + ch] as f32;
-                    let blur = (src[row_u + xc + ch] as f32 + src[row_d + xc + ch] as f32 + src[row + xl + ch] as f32 + src[row + xr + ch] as f32) * 0.25;
-                    c.rgba[row + xc + ch] = (center * inv_mix + blur * mix).clamp(0.0, 255.0) as u8;
+        let top_rows = ((h as f32 * band).ceil() as usize + 2).min(h);
+        let bot_start = (h as f32 * (1.0 - band)).floor().max(0.0) as usize;
+        let bot_copy_start = bot_start.saturating_sub(1);
+
+        scratch.top_band.clear();
+        scratch.top_band.extend_from_slice(&c.rgba[..top_rows * row_bytes]);
+        scratch.bot_band.clear();
+        scratch.bot_band.extend_from_slice(&c.rgba[bot_copy_start * row_bytes..]);
+
+        let blur_band = |dst: &mut [u8], src: &[u8], y_start: usize, y_end: usize, src_origin: usize| {
+            for y in y_start..y_end {
+                let yf = y as f32 / (h - 1) as f32;
+                let edge = if yf < band {
+                    (band - yf) / band
+                } else if yf > 1.0 - band {
+                    (yf - (1.0 - band)) / band
+                } else {
+                    0.0
+                };
+                if edge <= 0.01 {
+                    continue;
+                }
+                let mix = (edge * edge * 0.62).min(0.62);
+                let inv_mix = 1.0 - mix;
+                let sy = y - src_origin;
+                let y_up = y.saturating_sub(1) - src_origin;
+                let y_dn = (y + 1).min(h - 1) - src_origin;
+                let d_row = y * row_bytes;
+                let row_c = sy * row_bytes;
+                let row_u = y_up * row_bytes;
+                let row_d = y_dn * row_bytes;
+                for x in 0..w {
+                    let xl = x.saturating_sub(1) * 4;
+                    let xc = x * 4;
+                    let xr = (x + 1).min(w - 1) * 4;
+                    for ch in 0..3 {
+                        let center = src[row_c + xc + ch] as f32;
+                        let blur = (src[row_u + xc + ch] as f32 + src[row_d + xc + ch] as f32 + src[row_c + xl + ch] as f32 + src[row_c + xr + ch] as f32) * 0.25;
+                        dst[d_row + xc + ch] = (center * inv_mix + blur * mix).clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
-        }
+        };
+        let top_end = ((h as f32 * band).ceil() as usize).min(h);
+        blur_band(&mut c.rgba, &scratch.top_band, 0, top_end, 0);
+        blur_band(&mut c.rgba, &scratch.bot_band, bot_start, h, bot_copy_start);
     }
 
     // 6. 夜間螢火蟲與地城餘燼微粒。
@@ -515,8 +571,12 @@ mod tests {
         let mut hd = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
         let lights = collect_lights(&map, GameKind::BlackGate, origin, (hd.width, hd.height), 255, false, &[(1035, 1140, 0, 5)]);
         let shadows = collect_shadows(&map, origin, (hd.width, hd.height), 255);
+        let mut scratch = Hd2dScratch::default();
+        // Warm up buffers to measure steady-state zero-alloc frame time.
+        let mut warm = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
+        apply_with(&mut warm, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20 }, &mut scratch);
         let t = std::time::Instant::now();
-        apply(&mut hd, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20 });
+        apply_with(&mut hd, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20 }, &mut scratch);
         eprintln!("HD-2D apply ({}x{}, {} lights, {} shadows): {:.2} ms", hd.width, hd.height, lights.len(), shadows.len(), t.elapsed().as_secs_f64() * 1000.0);
 
         let save = |name: &str, c: &Canvas| {
