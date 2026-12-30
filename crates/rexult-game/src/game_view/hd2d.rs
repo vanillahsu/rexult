@@ -12,9 +12,38 @@ use rexult_data::game::GameKind;
 use rexult_data::light::brightness;
 use rexult_data::map::{chunks_near, delta, ObjKind, WorldMap, SPAN};
 
+/// HD-2D 氛圍強度預設（對應 `prefs.hd2d`：`0=關, 1=柔和, 2=濃郁`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hd2dMode {
+    /// 柔和模式：保留完全銳利像素（無移軸模糊），輕量光暈、暗角與動態光源。
+    Soft,
+    /// 濃郁模式：完整 HD-2D 氛圍（含移軸景深、較強 Bloom、冷暖色溫對比與螢火蟲）。
+    Full,
+}
+
+impl Hd2dMode {
+    pub(super) fn from_pref(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Soft),
+            2 => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub(super) fn label(v: u8) -> &'static str {
+        match v {
+            1 => "柔和",
+            2 => "濃郁",
+            _ => "關",
+        }
+    }
+}
+
 /// HD-2D 環境參數。
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Hd2dEnv {
+    /// 強度模式。
+    pub mode: Hd2dMode,
     /// 夜色強度（0.0 白天 – 1.0 深夜／地城）。
     pub night: f32,
     /// 遊戲時間（分鐘，0..1440）。
@@ -162,7 +191,9 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
     if w < 4 || h < 4 || c.rgba.len() < w * h * 4 {
         return;
     }
-    let Hd2dEnv { night, clock, dungeon, phase } = env;
+    let Hd2dEnv { mode, night, clock, dungeon, phase } = env;
+    let is_full = mode == Hd2dMode::Full;
+    let k = if is_full { 1.0f32 } else { 0.65f32 };
 
     // 1. 接觸陰影 + 依時段變化的方向性投影。
     let (sdx, sdy, slen) = shadow_offset(clock, dungeon);
@@ -215,7 +246,7 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
     }
 
     // 2. 動態彩色點光源（夜晚與室內效果更明顯，白天仍保留微弱暖光）。
-    let light_scale = 0.28 + night * 0.95;
+    let light_scale = (0.28 + night * 0.95) * k;
     let time = phase as f32 * 0.17;
     if !lights.is_empty() {
         let mut light_buf = vec![0.0f32; w * h * 3];
@@ -310,9 +341,9 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
     }
 
     // 4. 合成 Bloom + 晨昏金光 / 藍夜冷暖對比 + 電影感暗角（Vignette）。
-    let bloom_k = 0.34 + night * 0.28;
-    let cool_k = (night * 0.16).min(0.16);
-    let gold = golden_hour(clock, dungeon) * 0.16;
+    let bloom_k = (0.34 + night * 0.28) * k;
+    let cool_k = (night * 0.16).min(0.16) * k;
+    let gold = golden_hour(clock, dungeon) * 0.16 * k;
     let (inv_w, inv_h) = (2.0 / w as f32, 2.0 / h as f32);
     for y in 0..h {
         let ny = y as f32 * inv_h - 1.0;
@@ -323,7 +354,7 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
             let bl = bloom[by * bw + bx];
             // 柔和暗角（邊緣壓暗，讓中心焦點更立體）。
             let r2 = nx * nx * 0.78 + ny * ny * 0.96;
-            let vig = (1.0 - r2 * (0.20 + night * 0.18)).clamp(0.50, 1.0);
+            let vig = (1.0 - r2 * (0.20 + night * 0.18) * k).clamp(0.50, 1.0);
             let i = (y * w + x) * 4;
             let r = (c.rgba[i] as f32 * (1.0 - cool_k * 0.55 + gold * 0.85) + bl[0] * bloom_k) * vig;
             let g = (c.rgba[i + 1] as f32 * (1.0 - cool_k * 0.25 + gold * 0.32) + bl[1] * bloom_k) * vig;
@@ -334,8 +365,8 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
         }
     }
 
-    // 5. 微縮景深移軸模糊（Tilt-Shift DoF）：中央 56% 保持銳利，僅上下邊緣柔化。
-    if h >= 16 {
+    // 5. 微縮景深移軸模糊（Tilt-Shift DoF）：僅濃郁模式啟用，中央 56% 保持銳利。
+    if is_full && h >= 16 {
         let band = 0.22f32;
         let row_bytes = w * 4;
         let src = c.rgba.clone();
@@ -375,7 +406,7 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
     if night > 0.2 || dungeon {
         let count = ((w * h) / 6500).clamp(8, 28);
         let t = phase as f32 * if dungeon { 0.08 } else { 0.12 };
-        let level = if dungeon { night.max(0.45) * 0.72 } else { night };
+        let level = (if dungeon { night.max(0.45) * 0.72 } else { night }) * k;
         let tint: [f32; 3] = if dungeon { [255.0, 150.0, 75.0] } else { [255.0, 225.0, 115.0] };
         for k in 0..count {
             let seed = (k as u32).wrapping_mul(0x9E3779B9);
@@ -409,7 +440,7 @@ mod tests {
         let mut c = Canvas { width: 64, height: 64, rgba: vec![40; 64 * 64 * 4] };
         let lights = [LightPoint { x: 32.0, y: 32.0, radius: 24.0, intensity: 1.0, color: [1.0, 0.68, 0.32], seed: 1 }];
         let shadows = [ActorShadow { x: 20.0, y: 20.0 }];
-        apply(&mut c, &lights, &shadows, Hd2dEnv { night: 0.8, clock: 22 * 60, dungeon: false, phase: 10 });
+        apply(&mut c, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night: 0.8, clock: 22 * 60, dungeon: false, phase: 10 });
         let center_r = c.rgba[(32 * 64 + 32) * 4];
         let corner_r = c.rgba[0];
         assert!(center_r > 80, "center should be warmly lit: {center_r}");
@@ -428,11 +459,16 @@ mod tests {
                 rgba[i..i + 3].copy_from_slice(&[v, v, v]);
             }
         }
-        let mut c = Canvas { width: w as u32, height: h as u32, rgba };
-        apply(&mut c, &[], &[], Hd2dEnv { night: 0.0, clock: 12 * 60, dungeon: false, phase: 0 });
+        let mut c = Canvas { width: w as u32, height: h as u32, rgba: rgba.clone() };
+        apply(&mut c, &[], &[], Hd2dEnv { mode: Hd2dMode::Full, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0 });
         let mid_contrast = c.rgba[(16 * w + 16) * 4].abs_diff(c.rgba[(16 * w + 17) * 4]);
         let top_contrast = c.rgba[16 * 4].abs_diff(c.rgba[17 * 4]);
         assert!(mid_contrast > top_contrast + 20, "center contrast {mid_contrast} should stay sharper than top edge {top_contrast}");
+
+        let mut soft = Canvas { width: w as u32, height: h as u32, rgba };
+        apply(&mut soft, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0 });
+        let soft_top = soft.rgba[16 * 4].abs_diff(soft.rgba[17 * 4]);
+        assert!(soft_top > top_contrast + 20, "soft mode should skip tilt-shift blur: soft={soft_top} full={top_contrast}");
     }
 
     #[test]
@@ -480,7 +516,7 @@ mod tests {
         let lights = collect_lights(&map, GameKind::BlackGate, origin, (hd.width, hd.height), 255, false, &[(1035, 1140, 0, 5)]);
         let shadows = collect_shadows(&map, origin, (hd.width, hd.height), 255);
         let t = std::time::Instant::now();
-        apply(&mut hd, &lights, &shadows, Hd2dEnv { night, clock: 22 * 60, dungeon: false, phase: 20 });
+        apply(&mut hd, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20 });
         eprintln!("HD-2D apply ({}x{}, {} lights, {} shadows): {:.2} ms", hd.width, hd.height, lights.len(), shadows.len(), t.elapsed().as_secs_f64() * 1000.0);
 
         let save = |name: &str, c: &Canvas| {

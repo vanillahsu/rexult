@@ -22,13 +22,13 @@ pub struct Prefs {
     pub scale_mode: u8,
     /// 靜音狀態。
     pub muted: bool,
-    /// HD-2D 氛圍模式。
-    pub hd2d: bool,
+    /// HD-2D 氛圍模式（0=關, 1=柔和, 2=濃郁）。
+    pub hd2d: u8,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { gamma: 1.0, zoom: 0, face_stats: 0, exult_palette: false, fullscreen: false, music_vol: 1.0, sfx_vol: 1.0, voice_vol: 1.0, scale_mode: 1, muted: false, hd2d: false }
+        Prefs { gamma: 1.0, zoom: 0, face_stats: 0, exult_palette: false, fullscreen: false, music_vol: 1.0, sfx_vol: 1.0, voice_vol: 1.0, scale_mode: 1, muted: false, hd2d: 0 }
     }
 }
 
@@ -55,7 +55,7 @@ impl Prefs {
                 "voice_vol" => p.voice_vol = unit(v),
                 "scale_mode" => p.scale_mode = v.parse::<u8>().map_or(1, |m| m.min(2)),
                 "muted" => p.muted = v == "1",
-                "hd2d" => p.hd2d = v == "1",
+                "hd2d" => p.hd2d = v.parse::<u8>().map_or(0, |m| m.min(2)),
                 _ => {}
             }
         }
@@ -75,7 +75,7 @@ impl Prefs {
             self.voice_vol,
             self.scale_mode,
             u8::from(self.muted),
-            u8::from(self.hd2d),
+            self.hd2d,
         )
     }
 
@@ -105,12 +105,12 @@ mod tests {
 
     #[test]
     fn prefs_round_trip_and_junk_falls_back() {
-        let p = Prefs { gamma: 1.3, zoom: -2, face_stats: 3, exult_palette: true, fullscreen: true, music_vol: 0.7, sfx_vol: 0.5, voice_vol: 0.9, scale_mode: 2, muted: true, hd2d: true };
+        let p = Prefs { gamma: 1.3, zoom: -2, face_stats: 3, exult_palette: true, fullscreen: true, music_vol: 0.7, sfx_vol: 0.5, voice_vol: 0.9, scale_mode: 2, muted: true, hd2d: 2 };
         assert_eq!(Prefs::parse(&p.render()), p);
-        let q = Prefs::parse("gamma 99\nzoom x\nface_stats 200\nfoo\nexult_palette 0\nmusic_vol 5\nsfx_vol -1\nvoice_vol nan\nscale_mode 9\nmuted 0\nhd2d 1\n");
+        let q = Prefs::parse("gamma 99\nzoom x\nface_stats 200\nfoo\nexult_palette 0\nmusic_vol 5\nsfx_vol -1\nvoice_vol nan\nscale_mode 9\nmuted 0\nhd2d 9\n");
         assert_eq!(
             q,
-            Prefs { gamma: 2.5, zoom: 0, face_stats: FACE_MODES - 1, exult_palette: false, fullscreen: false, music_vol: 1.0, sfx_vol: 0.0, voice_vol: 1.0, scale_mode: 2, muted: false, hd2d: true }
+            Prefs { gamma: 2.5, zoom: 0, face_stats: FACE_MODES - 1, exult_palette: false, fullscreen: false, music_vol: 1.0, sfx_vol: 0.0, voice_vol: 1.0, scale_mode: 2, muted: false, hd2d: 2 }
         );
     }
 }
