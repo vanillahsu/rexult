@@ -9,9 +9,13 @@ const ORB_FRAME: u16 = 10;
 impl GameView {
     pub(super) fn picture_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !self.talking {
+            self.area_art = None;
             return None;
         }
-        let picture = self.talk.read(cx).picture()?;
+        let Some(picture) = self.talk.read(cx).picture() else {
+            self.area_art = None;
+            return None;
+        };
         let k = self.scale as f32;
         let layer = div().id("picture").occlude().absolute().top_0().left_0().right_0().bottom_0().on_mouse_down(
             MouseButton::Left,
