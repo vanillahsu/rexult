@@ -498,6 +498,31 @@ impl TalkView {
         std::mem::take(&mut self.scripts)
     }
 
+    /// 讀檔時清掉殘留的對話狀態與待取輸出／事件，避免舊對話結果套到讀回的世界。
+    pub fn reset_interaction(&mut self) {
+        self.state = State::Idle;
+        self.held = None;
+        self.sign = None;
+        self.reading = None;
+        self.picture = None;
+        self.speech = None;
+        self.cued_speech = None;
+        self.endgame = None;
+        self.scripts.clear();
+        self.fade = None;
+        self.surroundings = None;
+        self.faces_on = Default::default();
+        self.face = None;
+        self.face_frame = None;
+        self.face_step = None;
+        self.log.clear();
+        self.page_start = 0;
+        self.last_text.clear();
+        if let Ok(vm) = &mut self.vm {
+            vm.clear_pending_events();
+        }
+    }
+
     /// 立刻跑完作用在快照物件上的 script（背包裡的物品：快照一結束就沒有東西可以播給它了）。
     pub fn finish_script(&mut self, item: usize, ops: Vec<rexult_data::script::Cell>) {
         if let Ok(vm) = &mut self.vm {

@@ -1370,6 +1370,12 @@ impl Vm {
         }
     }
 
+    /// 清掉尚未取走的世界事件與待套用天氣。
+    pub fn clear_pending_events(&mut self) {
+        self.events.clear();
+        self.set_weather = None;
+    }
+
     fn dead(&self, n: usize) -> bool {
         self.npcs.get(n).is_some_and(|i| i.flags >> FLAG_DEAD & 1 != 0)
     }

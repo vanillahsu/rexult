@@ -360,6 +360,8 @@ impl GameView {
         }
         self.path.clear();
         self.session = None;
+        self.talking = false;
+        self.split = None;
         self.rt = WorldRuntime::default();
         self.walks.clear();
         self.moves.clear();
@@ -378,6 +380,7 @@ impl GameView {
         };
         let entombed = self.data.as_ref().map(|l| l.map.entombed_owners()).unwrap_or_default();
         self.talk.update(cx, |t, _| {
+            t.reset_interaction();
             t.forget_monsters(base);
             t.import_state(&sd.gflags, &sd.npc_flags);
             // 屍體還躺在石棺裡的人，舊存檔裡沒標死亡：補上。
