@@ -30,7 +30,7 @@
 - 蛇島的支線與機關（坎特拉與僧侶島、Batlin 的城堡、關尼族蛇符石、Vasculio 的牢房、銀種子迷宮與 Karnax、迷宮的壓力板與陷阱蛋、鐵蒺藜等）都對照 Exult 查過並大多實機走通，完整的逐項筆記與哪些只讀了函式、沒走，見 [docs/serpent-isle-notes.md](docs/serpent-isle-notes.md)。
 
 ```bash
-cargo run -p rexult-cli -- export "/Library/Application Support/Exult/blackgate" -o translations/bg.zh-TW.json
+cargo run -p rexult-cli -- export "/Library/Application Support/Exult/blackgate" -o translations/bg.zh-TW.json --merge
 cargo run --release -p rexult-translate -- "/Library/Application Support/Exult/blackgate" translations/bg.zh-TW.json   # 翻譯工具
 cargo run --release -p rexult-game -- "/Library/Application Support/Exult/blackgate"                                  # 遊戲（自動套用 translations/bg.zh-TW.json）
 ```

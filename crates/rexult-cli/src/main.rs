@@ -16,7 +16,7 @@ rexult — Ultima VII（DOS）資料工具
 
 用法：
   rexult info    <遊戲目錄> [--game bg|si]
-  rexult export  <遊戲目錄> -o <翻譯檔.json> [--game bg|si] [--merge]
+  rexult export  <遊戲目錄> -o <翻譯檔.json> [--game bg|si] [--merge|--force]
                  [--tsv <檔案.tsv>]   另外輸出給外部翻譯工具用的 TSV
   rexult show    <遊戲目錄> <函式id>  [--game bg|si]   (id 可用 0x 十六進位)
   rexult check   <翻譯檔.json>        檢查譯文控制碼（@ * ~ %）是否與原文一致
@@ -47,6 +47,7 @@ struct Args {
     tsv: Option<PathBuf>,
     game: Option<GameKind>,
     merge: bool,
+    force: bool,
     dry_run: bool,
     frame: usize,
     font: usize,
@@ -71,6 +72,7 @@ fn parse_args() -> R<Args> {
         tsv: None,
         game: None,
         merge: false,
+        force: false,
         dry_run: false,
         frame: 0,
         font: 0,
@@ -97,6 +99,7 @@ fn parse_args() -> R<Args> {
                 a.game = Some(GameKind::from_code(&v).ok_or("--game 只接受 bg 或 si")?);
             }
             "--merge" => a.merge = true,
+            "--force" => a.force = true,
             "--dry-run" => a.dry_run = true,
             "--overview" => a.overview = true,
             "--no-state" => a.no_state = true,
@@ -158,6 +161,29 @@ fn tsv_unescape(s: &str) -> String {
         }
     }
     out
+}
+
+/// 檢查 `export` 是否會誤蓋既有譯文或混用錯誤遊戲的翻譯檔。
+fn guard_export_overwrite(out: &std::path::Path, merge: bool, force: bool, kind: GameKind) -> R<Option<TranslationFile>> {
+    if !out.exists() {
+        return Ok(None);
+    }
+    if merge {
+        let old = TranslationFile::load(out)?;
+        if old.game != kind {
+            return Err(format!("翻譯檔遊戲（{}）與指定遊戲目錄（{}）不符，已拒絕合併", old.game.code(), kind.code()).into());
+        }
+        return Ok(Some(old));
+    }
+    if !force {
+        if let Ok(old) = TranslationFile::load(out) {
+            let done = old.progress().0;
+            if done > 0 {
+                return Err(format!("輸出檔 {} 已有 {done} 筆譯文；請加上 --merge 保留既有譯文，或 --force 明確覆寫", out.display()).into());
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn import_tsv(file: &mut TranslationFile, tsv: &str) -> usize {
@@ -326,9 +352,9 @@ fn run() -> R<()> {
         "export" => {
             let g = dir()?;
             let out = a.out.clone().ok_or("export 需要 -o <檔案.json>")?;
+            let existing = guard_export_overwrite(&out, a.merge, a.force, g.kind)?;
             let mut file = TranslationFile::new(g.kind, translation::extract(&g)?);
-            if a.merge && out.exists() {
-                let old = TranslationFile::load(&out)?;
+            if let Some(old) = existing {
                 let (kept, dropped) = file.merge_from(&old);
                 eprintln!("合併：沿用 {kept} 筆譯文；{} 筆因原文變動而捨棄", dropped.len());
             }
@@ -921,5 +947,19 @@ mod tests {
         assert!(report.contains("[WARN: OUT OF BOUNDS]"));
         assert!(report.contains("out_of_bounds_npcs (1):"));
         assert!(report.contains("[WARN: DUPLICATE TEMP]"));
+    }
+
+    #[test]
+    fn guard_export_overwrite_protects_existing_translations() {
+        use rexult_data::game::GameKind;
+        use rexult_data::translation::{Entry, TranslationFile};
+        let path = std::env::temp_dir().join(format!("rexult-export-guard-{}.json", std::process::id()));
+        let tr = TranslationFile::new(GameKind::BlackGate, vec![Entry { key: "k".into(), source: "src".into(), target: "譯文".into(), roles: vec![] }]);
+        tr.save(&path).unwrap();
+        assert!(super::guard_export_overwrite(&path, false, false, GameKind::BlackGate).is_err());
+        assert!(super::guard_export_overwrite(&path, true, false, GameKind::SerpentIsle).is_err());
+        assert!(super::guard_export_overwrite(&path, true, false, GameKind::BlackGate).unwrap().is_some());
+        assert!(super::guard_export_overwrite(&path, false, true, GameKind::BlackGate).unwrap().is_none());
+        let _ = std::fs::remove_file(&path);
     }
 }
