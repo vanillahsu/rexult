@@ -186,32 +186,47 @@ fn guard_export_overwrite(out: &std::path::Path, merge: bool, force: bool, kind:
     Ok(None)
 }
 
-fn import_tsv(file: &mut TranslationFile, tsv: &str) -> usize {
-    let map: std::collections::HashMap<String, String> = tsv
-        .lines()
-        .enumerate()
-        .filter_map(|(i, line)| {
-            if i == 0 && line.starts_with("key\t") {
-                return None;
-            }
-            let mut cols = line.splitn(4, '\t');
-            let key = cols.next()?;
-            let _roles = cols.next()?;
-            let _source = cols.next()?;
-            let target = cols.next()?;
-            Some((key.to_string(), tsv_unescape(target)))
-        })
-        .collect();
-    let mut updated = 0usize;
+struct ImportStats {
+    updated: usize,
+    skipped_empty: usize,
+    skipped_source: usize,
+    skipped_bad_cols: usize,
+}
+
+fn import_tsv(file: &mut TranslationFile, tsv: &str) -> ImportStats {
+    let mut stats = ImportStats { updated: 0, skipped_empty: 0, skipped_source: 0, skipped_bad_cols: 0 };
+    let mut map: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    for (i, line) in tsv.lines().enumerate() {
+        if i == 0 && line.starts_with("key\t") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() != 4 {
+            stats.skipped_bad_cols += 1;
+            continue;
+        }
+        let key = cols[0];
+        let source = tsv_unescape(cols[2]);
+        let target = tsv_unescape(cols[3]);
+        if target.is_empty() {
+            stats.skipped_empty += 1;
+            continue;
+        }
+        map.insert(key.to_string(), (source, target));
+    }
     for e in &mut file.entries {
-        if let Some(new_target) = map.get(&e.key) {
+        if let Some((source, new_target)) = map.get(&e.key) {
+            if *source != e.source {
+                stats.skipped_source += 1;
+                continue;
+            }
             if e.target != *new_target {
                 e.target = new_target.clone();
-                updated += 1;
+                stats.updated += 1;
             }
         }
     }
-    updated
+    stats
 }
 
 fn write_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32, scale: u32) -> R<()> {
@@ -333,6 +348,9 @@ fn run() -> R<()> {
             return Err("缺少子命令".into());
         }
     };
+    if a.dry_run && !matches!(cmd, "patch" | "import-tsv") {
+        return Err(format!("子命令 {cmd} 不支援 --dry-run").into());
+    }
     let dir = || -> R<GameDir> { Ok(GameDir::detect(a.pos.get(1).ok_or("缺少遊戲目錄")?, a.game)?) };
     match cmd {
         "info" => {
@@ -836,9 +854,18 @@ fn run() -> R<()> {
             let out_path = a.out.clone().unwrap_or_else(|| json_path.clone());
             let mut file = TranslationFile::load(&json_path)?;
             let tsv = std::fs::read_to_string(&tsv_path)?;
-            let updated = import_tsv(&mut file, &tsv);
-            file.save(&out_path)?;
-            eprintln!("已匯入 {updated} 筆譯文 → {}", out_path.display());
+            let stats = import_tsv(&mut file, &tsv);
+            if a.dry_run {
+                eprintln!("[dry-run] 預計匯入 {} 筆；略過：空譯文 {}、原文不符 {}、欄數異常 {}", stats.updated, stats.skipped_empty, stats.skipped_source, stats.skipped_bad_cols);
+            } else {
+                if out_path.exists() {
+                    let mut bak = out_path.as_os_str().to_os_string();
+                    bak.push(".bak");
+                    std::fs::copy(&out_path, PathBuf::from(bak))?;
+                }
+                file.save(&out_path)?;
+                eprintln!("已匯入 {} 筆譯文 → {}（略過：空譯文 {}、原文不符 {}、欄數異常 {}）", stats.updated, out_path.display(), stats.skipped_empty, stats.skipped_source, stats.skipped_bad_cols);
+            }
         }
         "inspect-save" => {
             let path = PathBuf::from(a.pos.get(1).ok_or("inspect-save 需要存檔路徑")?);
@@ -893,9 +920,15 @@ mod tests {
             ],
         );
         let tsv = "key\troles\tsource\ttarget\nuc:0400+0\tsay\tHello\t哈囉\\n世界\nunknown\tsay\tx\ty\n";
-        let updated = super::import_tsv(&mut tr, tsv);
-        assert_eq!(updated, 1);
+        let stats = super::import_tsv(&mut tr, tsv);
+        assert_eq!((stats.updated, stats.skipped_empty, stats.skipped_source, stats.skipped_bad_cols), (1, 0, 0, 0));
         assert_eq!(tr.entries[0].target, "哈囉\n世界");
+        assert_eq!(tr.entries[1].target, "再見");
+
+        // 空譯文、原文不符、以及欄數異常（多出 tab）都不可覆蓋既有譯文。
+        let bad_tsv = "key\troles\tsource\ttarget\nuc:0400+1\tsay\tBye\t\nuc:0400+1\tsay\tChanged\t新譯文\nuc:0400+1\tsay\tBye\t好\textra\n";
+        let bad_stats = super::import_tsv(&mut tr, bad_tsv);
+        assert_eq!((bad_stats.updated, bad_stats.skipped_empty, bad_stats.skipped_source, bad_stats.skipped_bad_cols), (0, 1, 1, 1));
         assert_eq!(tr.entries[1].target, "再見");
     }
 
