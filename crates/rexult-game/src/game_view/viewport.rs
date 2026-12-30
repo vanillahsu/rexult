@@ -214,7 +214,7 @@ impl GameView {
             }
             let lights = hd2d::collect_lights(&l.map, kind, self.view_origin, (c.width, c.height), view.lift_cutoff, dungeon, &party_lights);
             let shadows = hd2d::collect_shadows(&l.map, self.view_origin, (c.width, c.height), view.lift_cutoff);
-            hd2d::apply(&mut c, &lights, &shadows, night, l.renderer.phase);
+            hd2d::apply(&mut c, &lights, &shadows, hd2d::Hd2dEnv { night, clock: self.clock as i32, dungeon, phase: l.renderer.phase });
         }
         if std::mem::take(&mut self.screenshot) {
             self.status = save_screenshot(&c, "exult").into();

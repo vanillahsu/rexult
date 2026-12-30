@@ -1,14 +1,29 @@
-//! HD-2D 氛圍模式原型（可切換）：在原作斜 45° 像素畫面上疊加：
-//! 1. 角色腳底柔和接觸陰影（Contact Shadow）
+//! HD-2D 氛圍模式（可切換）：在原作斜 45° 像素畫面上疊加：
+//! 1. 依時段變化的角色腳底接觸陰影與方向性投影（Contact & Directional Shadow）
 //! 2. 真正的彩色動態點光源（火把、燈籠、壁爐、營火隨時間微幅閃爍）
 //! 3. 半解析度可分離方框模糊泛光（Emissive Bloom）
-//! 4. 夜晚／地城螢火蟲與餘燼粒子
-//! 5. 電影感柔和暗角（Vignette）與輕微色溫對比
+//! 4. 破曉／黃昏金光色調與夜晚冷藍對比
+//! 5. 微縮景深移軸模糊（Tilt-Shift DoF，中央清晰、上下邊緣輕柔失焦）
+//! 6. 夜間螢火蟲與地城餘燼微粒
+//! 7. 電影感柔和暗角（Vignette）
 
 use rexult_data::font::Canvas;
 use rexult_data::game::GameKind;
 use rexult_data::light::brightness;
 use rexult_data::map::{chunks_near, delta, ObjKind, WorldMap, SPAN};
+
+/// HD-2D 環境參數。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Hd2dEnv {
+    /// 夜色強度（0.0 白天 – 1.0 深夜／地城）。
+    pub night: f32,
+    /// 遊戲時間（分鐘，0..1440）。
+    pub clock: i32,
+    /// 是否位於地城（地城不套用日出日落金光，粒子改為餘燼／微塵）。
+    pub dungeon: bool,
+    /// 動畫相位。
+    pub phase: u32,
+}
 
 /// 螢幕座標上的動態光源。
 #[derive(Debug, Clone, Copy)]
@@ -113,15 +128,70 @@ pub(super) fn collect_shadows(map: &WorldMap, view_origin: (i32, i32), (w, h): (
     out
 }
 
-/// 套用 HD-2D 氛圍後處理（接觸陰影 → 動態點光源 → 半解析度 Bloom → 夜間粒子 → 暗角）。
-pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShadow], night: f32, phase: u32) {
+/// 依遊戲時間（分鐘）計算方向性投影偏移與長度 `(dx, dy, len_scale)`。
+fn shadow_offset(clock: i32, dungeon: bool) -> (f32, f32, f32) {
+    if dungeon {
+        return (0.0, 0.0, 1.0);
+    }
+    let m = clock.rem_euclid(1440) as f32;
+    if !(300.0..=1200.0).contains(&m) {
+        return (0.5, 0.5, 1.0);
+    }
+    // 05:00 (-1.0) → 12:30 (0.0) → 20:00 (+1.0)
+    let t = (m - 750.0) / 450.0;
+    let dx = t * 5.0;
+    let dy = 0.8 + t.abs() * 1.6;
+    let len_scale = 1.0 + t.abs() * 0.45;
+    (dx, dy, len_scale)
+}
+
+/// 依遊戲時間（分鐘）計算晨曦／黃昏金光強度（0.0–1.0）。
+fn golden_hour(clock: i32, dungeon: bool) -> f32 {
+    if dungeon {
+        return 0.0;
+    }
+    let m = clock.rem_euclid(1440) as f32;
+    let dawn = (1.0 - ((m - 390.0).abs() / 90.0)).max(0.0); // 06:30 ± 1.5h
+    let dusk = (1.0 - ((m - 1110.0).abs() / 90.0)).max(0.0); // 18:30 ± 1.5h
+    dawn.max(dusk)
+}
+
+/// 套用 HD-2D 氛圍後處理（接觸陰影與方向性投影 → 動態點光源 → 半解析度 Bloom → 晨昏/藍夜色溫 → 微縮景深移軸 → 粒子 → 暗角）。
+pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShadow], env: Hd2dEnv) {
     let (w, h) = (c.width as usize, c.height as usize);
     if w < 4 || h < 4 || c.rgba.len() < w * h * 4 {
         return;
     }
+    let Hd2dEnv { night, clock, dungeon, phase } = env;
 
-    // 1. 柔和接觸陰影（畫在角色腳底偏右下，模擬斜光接地感）。
+    // 1. 接觸陰影 + 依時段變化的方向性投影。
+    let (sdx, sdy, slen) = shadow_offset(clock, dungeon);
+    let cast_alpha = if dungeon { 0.14 } else { 0.18 + (1.0 - night) * 0.12 };
     for s in shadows {
+        // 較長的方向性地面投影。
+        if sdx.abs() > 0.25 {
+            let (cx, cy) = (s.x + sdx, s.y + sdy);
+            let (rx, ry) = (6.0 * slen, 2.8f32);
+            let x0 = (cx - rx).floor().max(0.0) as usize;
+            let x1 = (cx + rx).ceil().min((w - 1) as f32) as usize;
+            let y0 = (cy - ry).floor().max(0.0) as usize;
+            let y1 = (cy + ry).ceil().min((h - 1) as f32) as usize;
+            for y in y0..=y1 {
+                let ny = (y as f32 - cy) / ry;
+                for x in x0..=x1 {
+                    let nx = (x as f32 - cx) / rx;
+                    let d2 = nx * nx + ny * ny;
+                    if d2 < 1.0 {
+                        let dark = 1.0 - (1.0 - d2) * cast_alpha;
+                        let i = (y * w + x) * 4;
+                        c.rgba[i] = (c.rgba[i] as f32 * dark) as u8;
+                        c.rgba[i + 1] = (c.rgba[i + 1] as f32 * dark) as u8;
+                        c.rgba[i + 2] = (c.rgba[i + 2] as f32 * dark) as u8;
+                    }
+                }
+            }
+        }
+        // 角色腳底緊貼地面的核心接觸陰影。
         let (cx, cy) = (s.x, s.y);
         let (rx, ry) = (6.5f32, 3.2f32);
         let x0 = (cx - rx).floor().max(0.0) as usize;
@@ -239,9 +309,10 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
         }
     }
 
-    // 4. 合成 Bloom + 藍夜冷暖對比 + 電影感暗角（Vignette）。
+    // 4. 合成 Bloom + 晨昏金光 / 藍夜冷暖對比 + 電影感暗角（Vignette）。
     let bloom_k = 0.34 + night * 0.28;
     let cool_k = (night * 0.16).min(0.16);
+    let gold = golden_hour(clock, dungeon) * 0.16;
     let (inv_w, inv_h) = (2.0 / w as f32, 2.0 / h as f32);
     for y in 0..h {
         let ny = y as f32 * inv_h - 1.0;
@@ -254,26 +325,65 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
             let r2 = nx * nx * 0.78 + ny * ny * 0.96;
             let vig = (1.0 - r2 * (0.20 + night * 0.18)).clamp(0.50, 1.0);
             let i = (y * w + x) * 4;
-            let r = (c.rgba[i] as f32 * (1.0 - cool_k * 0.55) + bl[0] * bloom_k) * vig;
-            let g = (c.rgba[i + 1] as f32 * (1.0 - cool_k * 0.25) + bl[1] * bloom_k) * vig;
-            let b = (c.rgba[i + 2] as f32 * (1.0 + cool_k * 0.35) + bl[2] * bloom_k) * vig;
+            let r = (c.rgba[i] as f32 * (1.0 - cool_k * 0.55 + gold * 0.85) + bl[0] * bloom_k) * vig;
+            let g = (c.rgba[i + 1] as f32 * (1.0 - cool_k * 0.25 + gold * 0.32) + bl[1] * bloom_k) * vig;
+            let b = (c.rgba[i + 2] as f32 * (1.0 + cool_k * 0.35 - gold * 0.45) + bl[2] * bloom_k) * vig;
             c.rgba[i] = r.clamp(0.0, 255.0) as u8;
             c.rgba[i + 1] = g.clamp(0.0, 255.0) as u8;
             c.rgba[i + 2] = b.clamp(0.0, 255.0) as u8;
         }
     }
 
-    // 5. 夜間／地城漂浮螢火蟲與微光粒子。
-    if night > 0.2 {
+    // 5. 微縮景深移軸模糊（Tilt-Shift DoF）：中央 56% 保持銳利，僅上下邊緣柔化。
+    if h >= 16 {
+        let band = 0.22f32;
+        let row_bytes = w * 4;
+        let src = c.rgba.clone();
+        for y in 0..h {
+            let yf = y as f32 / (h - 1) as f32;
+            let edge = if yf < band {
+                (band - yf) / band
+            } else if yf > 1.0 - band {
+                (yf - (1.0 - band)) / band
+            } else {
+                0.0
+            };
+            if edge <= 0.01 {
+                continue;
+            }
+            let mix = (edge * edge * 0.62).min(0.62);
+            let inv_mix = 1.0 - mix;
+            let y_up = y.saturating_sub(1);
+            let y_dn = (y + 1).min(h - 1);
+            let row = y * row_bytes;
+            let row_u = y_up * row_bytes;
+            let row_d = y_dn * row_bytes;
+            for x in 0..w {
+                let xl = x.saturating_sub(1) * 4;
+                let xc = x * 4;
+                let xr = (x + 1).min(w - 1) * 4;
+                for ch in 0..3 {
+                    let center = src[row + xc + ch] as f32;
+                    let blur = (src[row_u + xc + ch] as f32 + src[row_d + xc + ch] as f32 + src[row + xl + ch] as f32 + src[row + xr + ch] as f32) * 0.25;
+                    c.rgba[row + xc + ch] = (center * inv_mix + blur * mix).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
+    // 6. 夜間螢火蟲與地城餘燼微粒。
+    if night > 0.2 || dungeon {
         let count = ((w * h) / 6500).clamp(8, 28);
-        let t = phase as f32 * 0.12;
+        let t = phase as f32 * if dungeon { 0.08 } else { 0.12 };
+        let level = if dungeon { night.max(0.45) * 0.72 } else { night };
+        let tint: [f32; 3] = if dungeon { [255.0, 150.0, 75.0] } else { [255.0, 225.0, 115.0] };
         for k in 0..count {
             let seed = (k as u32).wrapping_mul(0x9E3779B9);
             let base_x = ((seed >> 8) as f32 / (u32::MAX >> 8) as f32) * w as f32;
             let base_y = ((seed.rotate_left(13) >> 8) as f32 / (u32::MAX >> 8) as f32) * h as f32;
             let drift_x = (t * 0.8 + k as f32 * 1.7).sin() * 14.0;
             let drift_y = (t * 0.6 + k as f32 * 2.3).cos() * 10.0;
-            let pulse = (0.35 + 0.65 * ((t * 1.5 + k as f32 * 3.1).sin() * 0.5 + 0.5)) * night;
+            let pulse = (0.35 + 0.65 * ((t * 1.5 + k as f32 * 3.1).sin() * 0.5 + 0.5)) * level;
             let px = (base_x + drift_x).round() as i32;
             let py = (base_y + drift_y).round() as i32;
             for &(dx, dy, a) in &[(0, 0, 1.0f32), (1, 0, 0.35), (-1, 0, 0.35), (0, 1, 0.35), (0, -1, 0.35)] {
@@ -281,9 +391,9 @@ pub(super) fn apply(c: &mut Canvas, lights: &[LightPoint], shadows: &[ActorShado
                 if qx >= 0 && qy >= 0 && (qx as usize) < w && (qy as usize) < h {
                     let i = (qy as usize * w + qx as usize) * 4;
                     let w_k = pulse * a;
-                    c.rgba[i] = (c.rgba[i] as f32 + 255.0 * w_k * 0.7).clamp(0.0, 255.0) as u8;
-                    c.rgba[i + 1] = (c.rgba[i + 1] as f32 + 225.0 * w_k * 0.7).clamp(0.0, 255.0) as u8;
-                    c.rgba[i + 2] = (c.rgba[i + 2] as f32 + 115.0 * w_k * 0.5).clamp(0.0, 255.0) as u8;
+                    c.rgba[i] = (c.rgba[i] as f32 + tint[0] * w_k * 0.7).clamp(0.0, 255.0) as u8;
+                    c.rgba[i + 1] = (c.rgba[i + 1] as f32 + tint[1] * w_k * 0.7).clamp(0.0, 255.0) as u8;
+                    c.rgba[i + 2] = (c.rgba[i + 2] as f32 + tint[2] * w_k * 0.5).clamp(0.0, 255.0) as u8;
                 }
             }
         }
@@ -299,11 +409,40 @@ mod tests {
         let mut c = Canvas { width: 64, height: 64, rgba: vec![40; 64 * 64 * 4] };
         let lights = [LightPoint { x: 32.0, y: 32.0, radius: 24.0, intensity: 1.0, color: [1.0, 0.68, 0.32], seed: 1 }];
         let shadows = [ActorShadow { x: 20.0, y: 20.0 }];
-        apply(&mut c, &lights, &shadows, 0.8, 10);
+        apply(&mut c, &lights, &shadows, Hd2dEnv { night: 0.8, clock: 22 * 60, dungeon: false, phase: 10 });
         let center_r = c.rgba[(32 * 64 + 32) * 4];
         let corner_r = c.rgba[0];
         assert!(center_r > 80, "center should be warmly lit: {center_r}");
         assert!(corner_r < 40, "corner should be darkened by vignette: {corner_r}");
+    }
+
+    #[test]
+    fn tilt_shift_keeps_center_sharp_and_softens_edges() {
+        // High-contrast vertical stripes make blurring easy to detect.
+        let (w, h) = (32usize, 32usize);
+        let mut rgba = vec![255u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if x % 2 == 0 { 160 } else { 40 };
+                let i = (y * w + x) * 4;
+                rgba[i..i + 3].copy_from_slice(&[v, v, v]);
+            }
+        }
+        let mut c = Canvas { width: w as u32, height: h as u32, rgba };
+        apply(&mut c, &[], &[], Hd2dEnv { night: 0.0, clock: 12 * 60, dungeon: false, phase: 0 });
+        let mid_contrast = c.rgba[(16 * w + 16) * 4].abs_diff(c.rgba[(16 * w + 17) * 4]);
+        let top_contrast = c.rgba[16 * 4].abs_diff(c.rgba[17 * 4]);
+        assert!(mid_contrast > top_contrast + 20, "center contrast {mid_contrast} should stay sharper than top edge {top_contrast}");
+    }
+
+    #[test]
+    fn shadow_and_golden_hour_follow_clock() {
+        let (mx, _, _) = shadow_offset(7 * 60, false);
+        let (nx, _, _) = shadow_offset(12 * 60 + 30, false);
+        let (ax, _, _) = shadow_offset(18 * 60, false);
+        assert!(mx < -1.0 && nx.abs() < 0.01 && ax > 1.0);
+        assert!(golden_hour(18 * 60 + 30, false) > 0.9);
+        assert_eq!(golden_hour(18 * 60 + 30, true), 0.0);
     }
 
     #[test]
@@ -341,7 +480,7 @@ mod tests {
         let lights = collect_lights(&map, GameKind::BlackGate, origin, (hd.width, hd.height), 255, false, &[(1035, 1140, 0, 5)]);
         let shadows = collect_shadows(&map, origin, (hd.width, hd.height), 255);
         let t = std::time::Instant::now();
-        apply(&mut hd, &lights, &shadows, night, 20);
+        apply(&mut hd, &lights, &shadows, Hd2dEnv { night, clock: 22 * 60, dungeon: false, phase: 20 });
         eprintln!("HD-2D apply ({}x{}, {} lights, {} shadows): {:.2} ms", hd.width, hd.height, lights.len(), shadows.len(), t.elapsed().as_secs_f64() * 1000.0);
 
         let save = |name: &str, c: &Canvas| {
