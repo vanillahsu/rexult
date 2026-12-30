@@ -29,10 +29,7 @@ impl GameView {
             cx.notify();
             return;
         };
-        let r = self.save_path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| {
-            rotate_backup(&self.save_path);
-            std::fs::write(&self.save_path, sd.to_bytes())
-        });
+        let r = write_save_atomic(&self.save_path, &sd.to_bytes());
         self.status = match r {
             Ok(()) => format!("已存檔 → {}", self.save_path.display()).into(),
             Err(e) => format!("存檔失敗：{e}").into(),
@@ -431,30 +428,64 @@ impl GameView {
     }
 }
 
-/// 覆寫存檔前先保留上一份備份（`<path>.bak`），失敗也不擋住本次存檔。
-fn rotate_backup(path: &std::path::Path) {
+/// 原子寫入存檔：先驗證並輪替有效備份，再寫同目錄暫存檔並 `rename` 取代主檔。
+fn write_save_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    rotate_backup(path)?;
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 覆寫存檔前先保留上一份**可正常解析**的備份（`<path>.bak`），避免壞檔蓋掉好備份。
+fn rotate_backup(path: &std::path::Path) -> std::io::Result<()> {
     if !path.exists() {
-        return;
+        return Ok(());
+    }
+    let existing = std::fs::read(path)?;
+    if rexult_data::save::SaveData::from_bytes(&existing).is_err() {
+        return Ok(());
     }
     let mut bak = path.as_os_str().to_os_string();
     bak.push(".bak");
-    let _ = std::fs::copy(path, std::path::PathBuf::from(bak));
+    std::fs::copy(path, std::path::PathBuf::from(bak))?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::rotate_backup;
+    use super::{rotate_backup, write_save_atomic};
+    use rexult_data::save::SaveData;
 
     #[test]
-    fn rotate_backup_preserves_previous_save() {
+    fn rotate_backup_preserves_valid_save_and_skips_corrupt() {
         let dir = std::env::temp_dir().join(format!("rexult-save-bak-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         let save = dir.join("si.sav");
         let bak = dir.join("si.sav.bak");
-        let _ = std::fs::write(&save, b"old");
-        rotate_backup(&save);
-        assert_eq!(std::fs::read(&bak).ok().as_deref(), Some(b"old".as_slice()));
+        let good = SaveData::default().to_bytes();
+        assert!(write_save_atomic(&save, &good).is_ok());
+        assert!(!bak.exists());
+        // 第二次寫入時，既有的有效存檔會備份至 .bak。
+        let good2 = SaveData { female: true, ..Default::default() }.to_bytes();
+        assert!(write_save_atomic(&save, &good2).is_ok());
+        assert_eq!(std::fs::read(&bak).ok().as_deref(), Some(good.as_slice()));
+        // 若主檔損毀，輪替備份不可用壞檔覆蓋既有的好備份。
+        let _ = std::fs::write(&save, b"truncated-corrupt");
+        assert!(rotate_backup(&save).is_ok());
+        assert_eq!(std::fs::read(&bak).ok().as_deref(), Some(good.as_slice()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
