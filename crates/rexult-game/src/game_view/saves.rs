@@ -137,6 +137,10 @@ impl GameView {
         let path = slot_path(&self.save_path, n);
         match std::fs::remove_file(&path) {
             Ok(()) => {
+                let bak = backup_path(&path);
+                if bak.exists() {
+                    let _ = std::fs::remove_file(&bak);
+                }
                 self.status = format!("已刪除存檔欄位 {}", n + 1).into();
                 self.saves.delete_confirm = None;
                 self.list_saves();
