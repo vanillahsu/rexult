@@ -57,6 +57,8 @@ pub(super) struct Hd2dEnv {
     pub phase: u32,
     /// 是否已套用 Exult 原版調色盤（`true` 時溫和調降額外冷暖色溫偏移，避免重複疊加）。
     pub using_pal: bool,
+    /// 是否啟用移軸景深模糊（僅 `Hd2dMode::Full` 生效）。
+    pub dof: bool,
 }
 
 /// 螢幕座標上的動態光源。
@@ -292,7 +294,7 @@ fn apply_inner(
     if w < 4 || h < 4 || c.rgba.len() < w * h * 4 {
         return;
     }
-    let Hd2dEnv { mode, night, clock, dungeon, phase, using_pal } = env;
+    let Hd2dEnv { mode, night, clock, dungeon, phase, using_pal, dof } = env;
     let is_full = mode == Hd2dMode::Full;
     let k = if is_full { 1.0f32 } else { 0.65f32 };
 
@@ -569,7 +571,7 @@ fn apply_inner(
     }
 
     // 5. 微縮景深移軸模糊（Tilt-Shift DoF）：僅濃郁模式啟用，中央 56% 保持銳利，且只複製上下邊帶。
-    if is_full && h >= 16 {
+    if is_full && dof && h >= 16 {
         let band = 0.22f32;
         let row_bytes = w * 4;
         let top_rows = ((h as f32 * band).ceil() as usize + 2).min(h);
@@ -658,7 +660,7 @@ mod tests {
         let mut c = Canvas { width: 64, height: 64, rgba: vec![40; 64 * 64 * 4] };
         let lights = [LightPoint { x: 32.0, y: 32.0, radius: 24.0, intensity: 1.0, color: [1.0, 0.68, 0.32], seed: 1 }];
         let shadows = [ActorShadow { x: 20.0, y: 20.0 }];
-        apply(&mut c, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night: 0.8, clock: 22 * 60, dungeon: false, phase: 10, using_pal: false });
+        apply(&mut c, &lights, &shadows, Hd2dEnv { mode: Hd2dMode::Full, night: 0.8, clock: 22 * 60, dungeon: false, phase: 10, using_pal: false, dof: true });
         let center_r = c.rgba[(32 * 64 + 32) * 4];
         let corner_r = c.rgba[0];
         assert!(center_r > 80, "center should be warmly lit: {center_r}");
@@ -671,8 +673,8 @@ mod tests {
         let mut no_pal = Canvas { width: 32, height: 32, rgba: base.clone() };
         let mut with_pal = Canvas { width: 32, height: 32, rgba: base };
         // Dusk golden hour (18:30).
-        apply(&mut no_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 18 * 60 + 30, dungeon: false, phase: 0, using_pal: false });
-        apply(&mut with_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 18 * 60 + 30, dungeon: false, phase: 0, using_pal: true });
+        apply(&mut no_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 18 * 60 + 30, dungeon: false, phase: 0, using_pal: false, dof: false });
+        apply(&mut with_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 18 * 60 + 30, dungeon: false, phase: 0, using_pal: true, dof: false });
         let mid = (16 * 32 + 16) * 4;
         let diff_no_pal = no_pal.rgba[mid].abs_diff(no_pal.rgba[mid + 2]);
         let diff_with_pal = with_pal.rgba[mid].abs_diff(with_pal.rgba[mid + 2]);
@@ -681,8 +683,8 @@ mod tests {
         let base_night = vec![120u8; 32 * 32 * 4];
         let mut night_no_pal = Canvas { width: 32, height: 32, rgba: base_night.clone() };
         let mut night_with_pal = Canvas { width: 32, height: 32, rgba: base_night };
-        apply(&mut night_no_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 2 * 60, dungeon: false, phase: 0, using_pal: false });
-        apply(&mut night_with_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 2 * 60, dungeon: false, phase: 0, using_pal: true });
+        apply(&mut night_no_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 2 * 60, dungeon: false, phase: 0, using_pal: false, dof: false });
+        apply(&mut night_with_pal, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 2 * 60, dungeon: false, phase: 0, using_pal: true, dof: false });
         let cool_no_pal = night_no_pal.rgba[mid + 2].saturating_sub(night_no_pal.rgba[mid]);
         let cool_with_pal = night_with_pal.rgba[mid + 2].saturating_sub(night_with_pal.rgba[mid]);
         assert!(cool_with_pal < cool_no_pal, "using_pal should soften night B-R shift: pal={cool_with_pal} no_pal={cool_no_pal}");
@@ -691,7 +693,7 @@ mod tests {
     #[test]
     fn occlusion_grid_softens_light_behind_wall() {
         let (w, h) = (96u32, 64u32);
-        let env = Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 22 * 60, dungeon: false, phase: 0, using_pal: false };
+        let env = Hd2dEnv { mode: Hd2dMode::Soft, night: 0.9, clock: 22 * 60, dungeon: false, phase: 0, using_pal: false, dof: false };
         let light = LightPoint { x: 28.0, y: 36.0, radius: 70.0, intensity: 1.0, color: [1.0, 0.72, 0.36], seed: 7 };
 
         let mut open = Canvas { width: w, height: h, rgba: vec![40; (w * h * 4) as usize] };
@@ -732,15 +734,20 @@ mod tests {
             }
         }
         let mut c = Canvas { width: w as u32, height: h as u32, rgba: rgba.clone() };
-        apply(&mut c, &[], &[], Hd2dEnv { mode: Hd2dMode::Full, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0, using_pal: false });
+        apply(&mut c, &[], &[], Hd2dEnv { mode: Hd2dMode::Full, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0, using_pal: false, dof: true });
         let mid_contrast = c.rgba[(16 * w + 16) * 4].abs_diff(c.rgba[(16 * w + 17) * 4]);
         let top_contrast = c.rgba[16 * 4].abs_diff(c.rgba[17 * 4]);
         assert!(mid_contrast > top_contrast + 20, "center contrast {mid_contrast} should stay sharper than top edge {top_contrast}");
 
-        let mut soft = Canvas { width: w as u32, height: h as u32, rgba };
-        apply(&mut soft, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0, using_pal: false });
+        let mut soft = Canvas { width: w as u32, height: h as u32, rgba: rgba.clone() };
+        apply(&mut soft, &[], &[], Hd2dEnv { mode: Hd2dMode::Soft, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0, using_pal: false, dof: true });
         let soft_top = soft.rgba[16 * 4].abs_diff(soft.rgba[17 * 4]);
         assert!(soft_top > top_contrast + 20, "soft mode should skip tilt-shift blur: soft={soft_top} full={top_contrast}");
+
+        let mut no_dof = Canvas { width: w as u32, height: h as u32, rgba };
+        apply(&mut no_dof, &[], &[], Hd2dEnv { mode: Hd2dMode::Full, night: 0.0, clock: 12 * 60, dungeon: false, phase: 0, using_pal: false, dof: false });
+        let no_dof_top = no_dof.rgba[16 * 4].abs_diff(no_dof.rgba[17 * 4]);
+        assert!(no_dof_top > top_contrast + 20, "full mode with dof=false should skip tilt-shift blur: no_dof={no_dof_top} full={top_contrast}");
     }
 
     #[test]
@@ -787,7 +794,7 @@ mod tests {
         let mut hd = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
         let mut scratch = Hd2dScratch::default();
         scratch.party_lights.push((1035, 1140, 0, 5));
-        let env = Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20, using_pal: false };
+        let env = Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20, using_pal: false, dof: true };
         // Warm up buffers to measure steady-state zero-alloc frame time.
         let mut warm = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
         collect_lights_into(&map, &infos, GameKind::BlackGate, origin, (hd.width, hd.height), 255, &mut scratch);

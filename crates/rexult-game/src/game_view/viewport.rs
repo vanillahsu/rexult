@@ -265,13 +265,13 @@ impl GameView {
             }
             hd2d::collect_lights_into(&l.map, &l.infos, kind, self.view_origin, (c.width, c.height), view.lift_cutoff, scratch);
             hd2d::collect_shadows_into(&l.map, self.view_origin, (c.width, c.height), view.lift_cutoff, &mut scratch.shadows);
-            hd2d::apply_scratch(&mut c, hd2d::Hd2dEnv { mode, night, clock: self.clock as i32, dungeon, phase: l.renderer.phase, using_pal }, scratch);
+            hd2d::apply_scratch(&mut c, hd2d::Hd2dEnv { mode, night, clock: self.clock as i32, dungeon, phase: l.renderer.phase, using_pal, dof: self.hd2d_dof }, scratch);
         }
         if std::mem::take(&mut self.screenshot) {
             self.status = save_screenshot(&c, "exult").into();
         }
         // CPU 放大倍率限制在 4 倍以內（1280×800）：再大交給 GPU img().w().h() 縮放，避免全螢幕卡頓或爆圖集。
-        self.stale = std::mem::replace(&mut self.image, rexult_ui::make_image_opaque(&c.rgba, c.width, c.height, self.scale.min(4)));
+        self.stale = std::mem::replace(&mut self.image, rexult_ui::make_image_opaque_with(&c.rgba, c.width, c.height, self.scale.min(4), &mut self.scale_buf));
         self.dirty = false;
     }
 }

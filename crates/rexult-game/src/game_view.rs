@@ -749,6 +749,8 @@ pub struct GameView {
     hd2d_dof: bool,
     /// HD-2D 可重用暫存緩衝區（零每幀配置）。
     hd2d_scratch: hd2d::Hd2dScratch,
+    /// CPU 放大 BGRA 的可重用緩衝區（避免每幀重複配置多 MB Vec）。
+    scale_buf: Vec<u8>,
     /// 非作弊世界地圖顯示的目標標記座標（從攻略／筆記開啟；`None` = 關閉）。
     map_view_pin: Option<(u16, u16)>,
     guide_hints: std::collections::HashMap<usize, usize>,
@@ -995,6 +997,7 @@ impl GameView {
             hd2d: prefs.hd2d,
             hd2d_dof: prefs.hd2d_dof,
             hd2d_scratch: Default::default(),
+            scale_buf: Vec::new(),
             map_view_pin: None,
             guide_hints: Default::default(),
             show_notes: false,
