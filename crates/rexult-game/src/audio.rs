@@ -76,24 +76,26 @@ struct Speaking {
 type Channel = Arc<Mutex<Option<Speaking>>>;
 
 impl Speaking {
-    /// 把錄音疊到 `out`（`channels` 聲道、每秒 `rate` 格）；播完回傳 `false`。
-    fn mix(&mut self, out: &mut [f32], channels: usize, rate: f64, scale: f32) -> bool {
+    /// 把錄音疊到 `out`（`channels` 聲道、每秒 `rate` 格）；回傳 `(還在播, 最後一格的混音量)`。
+    fn mix(&mut self, out: &mut [f32], channels: usize, rate: f64, scale: f32) -> (bool, f32) {
         let step = self.voice.rate as f64 / rate;
         let gain = self.gain * scale;
+        let mut last = 0.0f32;
         for frame in out.chunks_mut(channels.max(1)) {
             if self.looping && self.pos as usize >= self.voice.samples.len() {
                 self.pos %= self.voice.samples.len().max(1) as f64;
             }
             let i = self.pos as usize;
-            let Some(&a) = self.voice.samples.get(i) else { return false };
+            let Some(&a) = self.voice.samples.get(i) else { return (false, last) };
             let b = self.voice.samples.get(i + 1).copied().unwrap_or(a);
             let v = (a + (b - a) * (self.pos - i as f64) as f32) * gain;
             for s in frame {
                 *s = (*s + v).clamp(-1.0, 1.0);
             }
+            last = v;
             self.pos += step;
         }
-        true
+        (true, last)
     }
 }
 
@@ -280,6 +282,7 @@ impl Music {
         let mut chunk: Vec<i16> = vec![0; 512];
         let mut over: Vec<i16> = vec![0; 512];
         let mut effect_tails: Vec<i16> = vec![0; effects.len()];
+        let mut recorded_tails: Vec<f32> = vec![0.0; recorded.len()];
         let err = |e| eprintln!("音訊錯誤：{e}");
         let mut fill = move |out: &mut [f32]| {
             let frames = out.len() / channels;
@@ -331,12 +334,30 @@ impl Music {
                     out[f * channels + c] = v;
                 }
             }
-            for (idx, channel) in recorded.iter().enumerate() {
+            for (idx, (channel, tail)) in recorded.iter().zip(&mut recorded_tails).enumerate() {
                 let scale = if idx == 0 { volumes.get_voice() } else { volumes.get_sfx() };
                 if let Ok(mut playing) = channel.try_lock() {
-                    if playing.as_mut().is_some_and(|s| !s.mix(out, channels, rate, scale)) {
-                        *playing = None;
+                    if let Some(s) = playing.as_mut() {
+                        let (keep, last) = s.mix(out, channels, rate, scale);
+                        *tail = last;
+                        if !keep {
+                            *playing = None;
+                            *tail = 0.0;
+                        }
+                    } else {
+                        *tail = 0.0;
                     }
+                } else if *tail != 0.0 {
+                    // 搶不到鎖時從上一段尾端線性淡出到 0，避免語音或錄音音效硬切爆音。
+                    let start = *tail;
+                    let n = frames.max(1) as f32;
+                    for (f, frame) in out.chunks_mut(channels.max(1)).enumerate() {
+                        let v = start * (1.0 - (f + 1) as f32 / n);
+                        for s in frame {
+                            *s = (*s + v).clamp(-1.0, 1.0);
+                        }
+                    }
+                    *tail = 0.0;
                 }
             }
         };
@@ -620,14 +641,17 @@ mod tests {
         let mut s = Speaking { voice: voc::Voice { samples: vec![0.0, 0.5], rate: 1 }, pos: 0.0, gain: SPEECH_GAIN, looping: false };
         let mut out = [0.1f32; 4];
         // 輸出速率是語音的兩倍、雙聲道。
-        assert!(s.mix(&mut out, 2, 2.0, 1.0));
+        let (keep, last) = s.mix(&mut out, 2, 2.0, 1.0);
+        assert!(keep);
+        assert!((last - 0.25 * SPEECH_GAIN).abs() < 1e-6);
         let mid = 0.1 + 0.25 * SPEECH_GAIN;
         assert_eq!(out, [0.1, 0.1, mid, mid]);
         let mut rest = [0.0f32; 8];
-        assert!(!s.mix(&mut rest, 2, 2.0, 1.0));
+        let (keep, _) = s.mix(&mut rest, 2, 2.0, 1.0);
+        assert!(!keep);
         assert_eq!(rest[4..], [0.0; 4]);
         // 循環的繞回開頭，一直響。
         (s.pos, s.looping) = (0.0, true);
-        assert!(s.mix(&mut [0.0; 32], 2, 2.0, 1.0));
+        assert!(s.mix(&mut [0.0; 32], 2, 2.0, 1.0).0);
     }
 }
