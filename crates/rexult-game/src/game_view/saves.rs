@@ -166,7 +166,7 @@ impl GameView {
                 .when(!self.choosing, |d| d.child(theme::parchment_btn(("save", n), if confirm { "確定覆蓋？" } else { "存" }).on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, true, cx)))))
                 .when(slot.is_some(), |d| d.child(theme::parchment_btn(("load", n), "讀").on_click(cx.listener(move |t, _, _, cx| t.use_slot(n, false, cx)))))
                 .when(has_bak, |d| d.child(theme::parchment_btn(("bak", n), "備份").on_click(cx.listener(move |t, _, _, cx| t.load_backup(n, cx)))))
-                .when(slot.is_some(), |d| d.child(theme::parchment_btn(("del", n), if del_confirm { "確定刪除？" } else { "刪" }).on_click(cx.listener(move |t, _, _, cx| t.delete_slot(n, cx)))))
+                .when(slot.is_some(), |d| d.child(theme::parchment_btn(("del", n), if del_confirm { "刪除含備份？" } else { "刪" }).on_click(cx.listener(move |t, _, _, cx| t.delete_slot(n, cx)))))
         });
         let panel = v_flex()
             .gap_2()
