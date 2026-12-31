@@ -128,6 +128,9 @@ pub(crate) fn step(n: &mut Npc, forge: &mut Forge, center: (u16, u16), objects: 
             rest(3)
         }
         1 => {
+            if crate::map::dist(n.cur, s.bellows) > 4 {
+                return rest(1);
+            }
             forge.count += 1;
             set_frame(objects, s.bellows, BELLOWS, forge.count % 4);
             set_frame(objects, s.firepit, FIREPIT, (forge.count / 3).min(3));
