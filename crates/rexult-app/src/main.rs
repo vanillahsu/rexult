@@ -489,7 +489,27 @@ fn load(game_dir: PathBuf, tr_path: Option<PathBuf>) -> Result<(GameDir, PathBuf
             return Err(format!("翻譯檔遊戲（{}）與指定遊戲目錄（{}）不符，已拒絕載入", old.game.code(), fresh.game.code()).into());
         }
         let (kept, dropped) = fresh.merge_from(&old);
-        eprintln!("載入既有譯文 {kept} 筆；{} 筆因原文變動或缺失而捨棄", dropped.len());
+        if !dropped.is_empty() {
+            let drop_set: std::collections::HashSet<&str> = dropped.iter().map(String::as_str).collect();
+            let dropped_entries: Vec<_> = old.entries.iter().filter(|e| drop_set.contains(e.key.as_str())).cloned().collect();
+            let mut dropped_path = path.as_os_str().to_os_string();
+            dropped_path.push(".dropped.json");
+            let dropped_path = PathBuf::from(dropped_path);
+            let mut dropped_file = TranslationFile::new(old.game, dropped_entries);
+            if dropped_path.exists() {
+                let prev = TranslationFile::load(&dropped_path)?;
+                let existing_keys: std::collections::HashSet<String> = dropped_file.entries.iter().map(|e| e.key.clone()).collect();
+                for pe in prev.entries {
+                    if !existing_keys.contains(&pe.key) {
+                        dropped_file.entries.push(pe);
+                    }
+                }
+            }
+            dropped_file.save(&dropped_path)?;
+            eprintln!("載入既有譯文 {kept} 筆；{} 筆因原文變動或缺失而捨棄（已另存 {}）", dropped.len(), dropped_path.display());
+        } else {
+            eprintln!("載入既有譯文 {kept} 筆；0 筆捨棄");
+        }
     }
     Ok((game, path, fresh))
 }

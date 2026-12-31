@@ -402,6 +402,9 @@ fn run() -> R<()> {
             let (done, total) = file.progress();
             eprintln!("已輸出 {total} 筆（已翻譯 {done}）→ {}", out.display());
             if let Some(tsv) = &a.tsv {
+                if tsv.exists() && !a.force {
+                    return Err(format!("TSV 檔 {} 已存在；為避免覆蓋既有譯文請換檔名或加上 --force", tsv.display()).into());
+                }
                 let mut s = String::from("key\troles\tsource\ttarget\n");
                 for e in &file.entries {
                     s += &format!("{}\t{}\t{}\t{}\n", e.key, e.roles.join(","), tsv_escape(&e.source), tsv_escape(&e.target));

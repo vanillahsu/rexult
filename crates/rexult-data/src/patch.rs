@@ -269,6 +269,11 @@ pub fn write_patch_dir(game: &crate::game::GameDir, tr: &TranslationFile, out: &
     std::fs::write(out.join("usecode"), &bytes)?;
     if text_replaced > 0 {
         std::fs::write(out.join("text.flx"), text_bytes)?;
+    } else {
+        let stale = out.join("text.flx");
+        if stale.exists() {
+            let _ = std::fs::remove_file(&stale);
+        }
     }
     Ok(PatchSummary { report, text_replaced })
 }
