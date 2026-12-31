@@ -490,6 +490,7 @@ impl Render for GameView {
                             _ => {}
                         }
                     }))
+                    .children(self.face_stats_ui(cx))
                     .children((!talking).then(|| self.help_ui(cx)).flatten())
                     .children(gumps_ui)
                     .children(self.slider_ui(cx))
@@ -503,7 +504,6 @@ impl Render for GameView {
                     .children(self.world_map_ui(cx))
                     .children(self.notes_ui(cx))
                     .children(self.guide_ui(cx))
-                    .children(self.face_stats_ui(cx))
                     .when(self.confirm_quit, |d| {
                         d.child(
                             div().id("quit-overlay").occlude().absolute().top_0().bottom_0().left_0().right_0().flex().items_center().justify_center().bg(gpui::rgba(0x00000099)).child(
