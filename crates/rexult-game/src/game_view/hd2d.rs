@@ -95,6 +95,7 @@ pub(super) fn collect_lights_into(map: &WorldMap, infos: &ShapeInfos, kind: Game
     scratch.occ_grid.resize(gw * gh, 0);
     let occ_grid = &mut scratch.occ_grid;
 
+    let (slide_x, slide_y) = (scratch.slide.0 as f32, scratch.slide.1 as f32);
     let (wf, hf) = (w as f32, h as f32);
     let to_screen = |tx: u16, ty: u16, tz: u8| -> (f32, f32) {
         let lft = 4 * i32::from(tz);
@@ -169,13 +170,13 @@ pub(super) fn collect_lights_into(map: &WorldMap, infos: &ShapeInfos, kind: Game
             };
             let (sx, sy) = to_screen(o.tx, o.ty, o.tz);
             let seed = (u32::from(o.tx).wrapping_mul(73856093)) ^ (u32::from(o.ty).wrapping_mul(19349663)) ^ u32::from(o.shape);
-            push_light(out, sx, sy, b, color, seed);
+            push_light(out, sx + slide_x, sy + slide_y, b, color, seed);
         }
     }
 }
 
-/// 收集畫面內可見的 NPC 腳底座標（重用輸出緩衝區）。
-pub(super) fn collect_shadows_into(map: &WorldMap, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8, slide: (i32, i32), out: &mut Vec<ActorShadow>) {
+/// 收集畫面內可見的 NPC 腳底座標（重用輸出緩衝區；若戶外視角且角色在屋頂下則略過以免陰影畫在屋頂上）。
+pub(super) fn collect_shadows_into(map: &WorldMap, col: &rexult_data::walk::Collision, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8, slide: (i32, i32), out: &mut Vec<ActorShadow>) {
     out.clear();
     let (wf, hf) = (w as f32, h as f32);
     for n in &map.npcs {
@@ -183,6 +184,9 @@ pub(super) fn collect_shadows_into(map: &WorldMap, view_origin: (i32, i32), (w, 
             continue;
         }
         let (tx, ty, tz) = n.display_pos();
+        if lift_cutoff == 255 && col.ceiling(i32::from(tx), i32::from(ty), i32::from(tz)).is_some() {
+            continue;
+        }
         let lft = 4 * i32::from(tz);
         let dx = delta(view_origin.0, i32::from(tx));
         let dy = delta(view_origin.1, i32::from(ty));
@@ -233,6 +237,8 @@ pub(super) struct Hd2dScratch {
     occ_grid: Vec<u8>,
     occ_w: usize,
     occ_h: usize,
+    /// 平滑捲動位移（像素），用來對齊世界光源、遮蔽網格與陰影。
+    pub(super) slide: (i32, i32),
     vis_grid: Vec<f32>,
     light_buf: Vec<f32>,
     bloom: Vec<[f32; 3]>,
@@ -243,8 +249,8 @@ pub(super) struct Hd2dScratch {
 
 /// 套用 HD-2D 氛圍後處理（直接使用 `scratch` 內收集的光源、陰影與遮蔽網格，穩態零配置）。
 pub(super) fn apply_scratch(c: &mut Canvas, env: Hd2dEnv, scratch: &mut Hd2dScratch) {
-    let Hd2dScratch { lights, shadows, occ_grid, occ_w, occ_h, vis_grid, light_buf, bloom, tmp, top_band, bot_band, .. } = scratch;
-    apply_inner(c, lights, shadows, occ_grid, *occ_w, *occ_h, env, vis_grid, light_buf, bloom, tmp, top_band, bot_band);
+    let Hd2dScratch { lights, shadows, occ_grid, occ_w, occ_h, slide, vis_grid, light_buf, bloom, tmp, top_band, bot_band, .. } = scratch;
+    apply_inner(c, lights, shadows, occ_grid, *occ_w, *occ_h, *slide, env, vis_grid, light_buf, bloom, tmp, top_band, bot_band);
 }
 
 /// 套用 HD-2D 氛圍後處理（測試便利包裝；正式渲染請用 [`apply_scratch`] 重用所有緩衝區）。
@@ -264,6 +270,7 @@ pub(super) fn apply_with(c: &mut Canvas, lights: &[LightPoint], shadows: &[Actor
         &scratch.occ_grid,
         scratch.occ_w,
         scratch.occ_h,
+        scratch.slide,
         env,
         &mut scratch.vis_grid,
         &mut scratch.light_buf,
@@ -283,6 +290,7 @@ fn apply_inner(
     occ_grid: &[u8],
     occ_w: usize,
     occ_h: usize,
+    slide: (i32, i32),
     env: Hd2dEnv,
     vis_grid: &mut Vec<f32>,
     light_buf: &mut Vec<f32>,
@@ -410,7 +418,7 @@ fn apply_inner(
                 for y in y0..=y1 {
                     let dy = y as f32 - l.y;
                     let dy2 = dy * dy;
-                    let fy = ((y as f32 - 4.0) * 0.125 + OCC_PAD as f32 - gy0 as f32).clamp(0.0, max_vy as f32);
+                    let fy = ((y as f32 - slide.1 as f32 - 4.0) * 0.125 + OCC_PAD as f32 - gy0 as f32).clamp(0.0, max_vy as f32);
                     let iy = fy as usize;
                     let iy1 = (iy + 1).min(max_vy);
                     let ty = fy - iy as f32;
@@ -422,7 +430,7 @@ fn apply_inner(
                         if d2 >= r2 {
                             continue;
                         }
-                        let fx = ((x as f32 - 4.0) * 0.125 + OCC_PAD as f32 - gx0 as f32).clamp(0.0, max_vx as f32);
+                        let fx = ((x as f32 - slide.0 as f32 - 4.0) * 0.125 + OCC_PAD as f32 - gx0 as f32).clamp(0.0, max_vx as f32);
                         let ix = fx as usize;
                         let ix1 = (ix + 1).min(max_vx);
                         let tx = fx - ix as f32;
@@ -799,12 +807,14 @@ mod tests {
         // Warm up buffers to measure steady-state zero-alloc frame time.
         let mut warm = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
         collect_lights_into(&map, &infos, GameKind::BlackGate, origin, (hd.width, hd.height), 255, &mut scratch);
-        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, (0, 0), &mut scratch.shadows);
+        let col = rexult_data::walk::Collision::empty();
+        collect_shadows_into(&map, &col, origin, (hd.width, hd.height), 255, (0, 0), &mut scratch.shadows);
         apply_scratch(&mut warm, env, &mut scratch);
 
         let t_collect = std::time::Instant::now();
         collect_lights_into(&map, &infos, GameKind::BlackGate, origin, (hd.width, hd.height), 255, &mut scratch);
-        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, (0, 0), &mut scratch.shadows);
+        let col = rexult_data::walk::Collision::empty();
+        collect_shadows_into(&map, &col, origin, (hd.width, hd.height), 255, (0, 0), &mut scratch.shadows);
         let collect_ms = t_collect.elapsed().as_secs_f64() * 1000.0;
         let t_apply = std::time::Instant::now();
         apply_scratch(&mut hd, env, &mut scratch);
