@@ -38,8 +38,8 @@ fn expiring(now: u64, innate: &mut u64) -> u64 {
 #[derive(Default)]
 pub(super) struct Ailments {
     left: std::collections::HashMap<usize, Ailment>,
-    /// 開局或讀檔時居民就有的狀態（以 NPC 編號）；`None` 表示還沒記。
-    innate: Option<std::collections::HashMap<usize, u64>>,
+    /// 開局時居民就有的狀態（以 NPC 編號）；`None` 表示還沒記。
+    pub(super) innate: Option<std::collections::HashMap<usize, u64>>,
 }
 
 /// 一直都有期限的人：聖者、隊友和怪物。

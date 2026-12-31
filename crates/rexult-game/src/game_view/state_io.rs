@@ -360,7 +360,10 @@ impl GameView {
         self.session = None;
         self.talking = false;
         self.split = None;
+        // 保留初始載入時算出的自帶狀態（innate），避免讀檔後把暫時的中毒／睡眠／麻痺誤認為永久自帶。
+        let kept_innate = self.rt.ailments.innate.take();
         self.rt = WorldRuntime::default();
+        self.rt.ailments.innate = kept_innate;
         self.walks.clear();
         self.moves.clear();
         self.runs.clear();
@@ -396,6 +399,7 @@ impl GameView {
             t.clear_npc_flag(0, DONT_MOVE);
         });
         if let Ok(l) = &mut self.data {
+            l.map.waiters.clear();
             for (i, n) in l.map.npcs.iter_mut().enumerate().take(base).skip(1) {
                 let Some(&flags) = sd.npc_flags.get(i) else { continue };
                 // 和目前不同的，就是遊戲中死掉（或存檔後才死掉）的人。
