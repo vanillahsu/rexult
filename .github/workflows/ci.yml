@@ -19,5 +19,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Note: real_data / replay integration tests silently skip on CI because copyrighted game data is not checked in.
+      # Run `cargo test --release --workspace` locally where Exult game data is installed.
       - name: Test workspace
         run: cargo test --workspace
