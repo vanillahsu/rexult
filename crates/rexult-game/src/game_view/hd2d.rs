@@ -116,11 +116,12 @@ pub(super) fn collect_lights_into(map: &WorldMap, infos: &ShapeInfos, kind: Game
         let intensity = (0.35 + f32::from(b) * 0.14).min(1.25);
         out.push(LightPoint { x, y, radius, intensity, color, seed });
     };
-    // 主角與隊友手上拿的火把／燈。
-    for &(tx, ty, tz, b) in &scratch.party_lights {
+    // 主角與隊友手上拿的火把／燈（聖者自身固定中央不套捲動偏移，隊友與世界對齊）。
+    for &(tx, ty, tz, b, is_avatar) in &scratch.party_lights {
         if b > 0 {
             let (sx, sy) = to_screen(tx, ty, tz);
-            push_light(out, sx, sy, b, [1.0, 0.72, 0.36], u32::from(tx) ^ (u32::from(ty) << 8));
+            let (ox, oy) = if is_avatar { (0.0, 0.0) } else { (slide_x, slide_y) };
+            push_light(out, sx + ox, sy + oy, b, [1.0, 0.72, 0.36], u32::from(tx) ^ (u32::from(ty) << 8));
         }
     }
     // 視窗附近地面／牆上的發光物件與遮蔽物（單次掃描 chunk）。
@@ -230,7 +231,7 @@ fn golden_hour(clock: i32, dungeon: bool) -> f32 {
 /// 可重用的 HD-2D 暫存緩衝區（穩態每幀零 Heap 配置）。
 #[derive(Default)]
 pub(super) struct Hd2dScratch {
-    pub(super) party_lights: Vec<(u16, u16, u8, u8)>,
+    pub(super) party_lights: Vec<(u16, u16, u8, u8, bool)>,
     pub(super) worn_slots: Vec<u8>,
     pub(super) lights: Vec<LightPoint>,
     pub(super) shadows: Vec<ActorShadow>,
@@ -802,7 +803,7 @@ mod tests {
         }
         let mut hd = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
         let mut scratch = Hd2dScratch::default();
-        scratch.party_lights.push((1035, 1140, 0, 5));
+        scratch.party_lights.push((1035, 1140, 0, 5, true));
         let env = Hd2dEnv { mode: Hd2dMode::Full, night, clock: 22 * 60, dungeon: false, phase: 20, using_pal: false, dof: true };
         // Warm up buffers to measure steady-state zero-alloc frame time.
         let mut warm = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };

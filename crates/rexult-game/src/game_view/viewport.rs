@@ -244,7 +244,7 @@ impl GameView {
                 if let Some(i) = self.inventory.iter().find(|i| i.shape == w.1) {
                     let b = rexult_data::light::brightness(kind, i.shape, i.frame);
                     if b > 0 {
-                        scratch.party_lights.push((avatar.0, avatar.1, az.clamp(0, 255) as u8, b));
+                        scratch.party_lights.push((avatar.0, avatar.1, az.clamp(0, 255) as u8, b, true));
                     }
                 }
             }
@@ -257,7 +257,7 @@ impl GameView {
                         if sl != rexult_data::monsters::slot::BELT {
                             let b = rexult_data::light::brightness(kind, it.shape, it.frame);
                             if b > 0 {
-                                scratch.party_lights.push((n.cur.0, n.cur.1, n.tz, b));
+                                scratch.party_lights.push((n.cur.0, n.cur.1, n.tz, b, false));
                             }
                         }
                     }
