@@ -583,4 +583,45 @@ mod tests {
         assert!(map.npcs[1].follow);
         assert_eq!(map.npcs[1].schedule_type, 31);
     }
+
+    #[gpui_kit::test]
+    fn spawned_monster_flags_survive_capture_apply_sync_capture(cx: &mut gpui_kit::TestAppContext) {
+        let dir = "/Library/Application Support/Exult/blackgate";
+        let Ok(game) = rexult_data::game::GameDir::detect(dir, None) else { return };
+        crate::audio::SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::clock::use_virtual();
+        cx.update(gpui_kit::init);
+        let (view, vcx) = cx.add_window_view(|window, cx| super::GameView::new(&game, window, cx));
+        let flag = 8u32; // POISONED
+        let saved_bytes = view.update(vcx, |t, cx| {
+            t.ending = None;
+            t.start_game(false, cx);
+            let m = {
+                let Ok(l) = &mut t.data else { return None };
+                let info = l.monsters.get(&500).copied().unwrap_or_default();
+                let pos = (l.map.npcs[0].cur.0, l.map.npcs[0].cur.1, l.map.npcs[0].tz);
+                l.map.spawn_monster("test".into(), 500, 0, pos, 2, &info)
+            };
+            t.push_items(cx);
+            t.talk.update(cx, |tv, _| tv.set_npc_flag(m, flag));
+            if let Ok(l) = &mut t.data {
+                l.map.npcs[m].flags |= 1 << flag;
+            }
+            let sd = t.capture_state(cx)?;
+            let ex = sd.monster_extra.as_ref()?.last()?;
+            assert!(ex.flags & (1 << flag) != 0, "expected flag before save, got {:#x}", ex.flags);
+            Some(sd.to_bytes())
+        });
+        let Some(bytes) = saved_bytes else {
+            panic!("failed to capture initial save");
+        };
+        let sd = SaveData::from_bytes(&bytes).expect("parse save");
+        let after_flags = view.update(vcx, |t, cx| {
+            t.apply_save(sd, cx);
+            t.push_items(cx);
+            let sd2 = t.capture_state(cx).expect("capture after reload");
+            sd2.monster_extra.expect("monster_extra after reload").last().expect("last monster").flags
+        });
+        assert!(after_flags & (1 << flag) != 0, "expected monster flag {flag} to survive apply_save + sync_monsters + capture_state, got {after_flags:#x}");
+    }
 }

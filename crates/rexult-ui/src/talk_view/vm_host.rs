@@ -394,6 +394,11 @@ impl TalkView {
         }
         if let Ok(vm) = &mut self.vm {
             vm.load_flags(flags);
+            // 讀檔時 forget_monsters 已截斷怪物項目；這裡先補足長度（shape 預設 0），
+            // 後續 sync_monsters 見 shape == 0 就不會清空剛剛還原的怪物旗標。
+            if npc_flags.len() > vm.npcs.len() {
+                vm.npcs.resize_with(npc_flags.len(), Default::default);
+            }
             for (n, &f) in npc_flags.iter().enumerate() {
                 if let Some(info) = vm.npcs.get_mut(n) {
                     info.flags = f;
