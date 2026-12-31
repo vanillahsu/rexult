@@ -285,6 +285,9 @@ impl GameView {
             // Exult 回到標題畫面重新開始；這裡回到這次遊戲剛開始的狀態，不動存檔。
             if let Some(start) = self.opening.clone() {
                 self.apply_save(start, cx);
+                if self.opening_needs_setup {
+                    self.begin_opening_scene(cx);
+                }
                 self.status = "你在離開 Trinsic 前死去，遊戲重新開始".into();
             }
         }

@@ -897,6 +897,7 @@ pub struct GameView {
     restart: bool,
     /// 剛開始遊戲時的狀態（重新開始用）。
     opening: Option<rexult_data::save::SaveData>,
+    opening_needs_setup: bool,
     /// 聖者是因為昏迷才被放倒的（睡床等其他躺下的動作不要叫醒）。
     fainted: bool,
     /// 世界畫面的淡出狀態。
@@ -1081,6 +1082,7 @@ impl GameView {
             effects: Vec::new(),
             restart: false,
             opening: None,
+            opening_needs_setup: false,
             fainted: false,
             fade: Default::default(),
             napping: None,
@@ -1713,6 +1715,11 @@ impl GameView {
         self.set_name(&name, cx);
         self.set_gender(female, cx);
         self.status = format!("歡迎，{name}").into();
+        self.begin_opening_scene(cx);
+    }
+
+    /// 開場設定：黑門先隱藏並定住聖者，觸發腳下的開場蛋，蛇島則直接跳過海灘動畫。
+    pub(super) fn begin_opening_scene(&mut self, cx: &mut Context<Self>) {
         // 黑月之門的開場劇情還沒演過：聖者先隱形（Exult `bg_dont_render`），Iolo 的蛋看到這個旗標才會開演。
         if !self.is_si {
             // 先把世界的狀態交給 VM，旗標才有地方放。
