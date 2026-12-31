@@ -801,12 +801,13 @@ impl GameView {
     /// 存檔內容：播到一半的 script 與排隊中的呼叫。怪物讀檔後會重新編號，這裡先換好。
     pub(crate) fn saved_tasks(&self) -> Tasks {
         let Ok(l) = &self.data else { return Tasks::default() };
+        let kept_monster = |m: &rexult_data::state::Npc| !m.unused && m.action != Some(guards::ARREST);
         let renumber = |n: usize| -> Option<u32> {
-            l.map.npcs.get(n).filter(|m| !m.unused)?;
+            l.map.npcs.get(n).filter(|m| kept_monster(m))?;
             if n < l.base_npcs {
                 return Some(n as u32);
             }
-            let rank = l.map.npcs.iter().take(n).skip(l.base_npcs).filter(|m| !m.unused).count();
+            let rank = l.map.npcs.iter().take(n).skip(l.base_npcs).filter(|m| kept_monster(m)).count();
             Some((l.base_npcs + rank) as u32)
         };
         let scripts = self
@@ -817,7 +818,12 @@ impl GameView {
                     Target::Npc(n) => SavedTarget::Npc(renumber(n)?),
                     Target::Obj { x, y, z, shape } => SavedTarget::Obj { pos: (x, y, z), shape },
                     Target::Virtual { x, y, z, shape, frame } => SavedTarget::Virtual { pos: (x, y, z), shape, frame },
-                    Target::Carried(c) => saved_item(c),
+                    Target::Carried(mut c) => {
+                        if let Root::Npc(num) = c.root {
+                            c.root = Root::Npc(renumber(num)? as usize);
+                        }
+                        saved_item(c)
+                    }
                 };
                 let (ops, ip, no_halt, must_finish) = r.script.save();
                 Some(SavedScript { target, wait: r.wait.min(u32::MAX as u64) as u32, ip: ip as u32, no_halt, must_finish, ops: ops.to_vec() })
