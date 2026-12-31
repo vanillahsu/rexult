@@ -227,9 +227,10 @@ impl GameView {
         l.map.place_npcs(Some(self.slot));
         // 要放在 `place_npcs` 之後：它會清掉沒有日程表的 NPC 的行程。
         for (n, activity) in roamers {
-            if rexult_data::state::moves_about(activity) {
-                let r = &l.renderer;
-                if let Some(n) = l.map.npcs.get_mut(n) {
+            let r = &l.renderer;
+            if let Some(n) = l.map.npcs.get_mut(n) {
+                n.schedule_type = activity;
+                if rexult_data::state::moves_about(activity) {
                     n.set_activity(activity, &|s, f| r.has_frame(s, f));
                 }
             }
