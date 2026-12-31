@@ -157,9 +157,16 @@ impl GameView {
 
     /// 把存檔內容套到目前的世界。
     pub(super) fn apply_save(&mut self, sd: rexult_data::save::SaveData, cx: &mut Context<Self>) {
-        // 從主選單直接讀檔時先留存初始世界作為「重新開始」的起點，避免起點變成這份存檔。
+        // 從主選單直接讀檔時先留存初始世界作為「重新開始」的起點，並保留存檔的角色性別與名字。
         if self.opening.is_none() {
-            self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
+            self.opening = self.capture_state(cx).map(|mut s| {
+                s.tasks = None;
+                if self.choosing {
+                    s.female = sd.female;
+                    s.name.clone_from(&sd.name);
+                }
+                s
+            });
         }
         self.rt = WorldRuntime::default();
         self.fainted = false;
