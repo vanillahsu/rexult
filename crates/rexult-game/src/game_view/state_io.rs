@@ -227,6 +227,10 @@ impl GameView {
         self.clock = sd.clock % 1440;
         self.slot = (self.clock / 180) as u8;
         self.hour = (self.clock / 60) as u8;
+        for (n, &(follow, schedule_type)) in l.map.npcs.iter_mut().take(l.base_npcs).zip(&l.base_npcs_state) {
+            n.follow = follow;
+            n.schedule_type = schedule_type;
+        }
         l.map.place_npcs(Some(self.slot));
         // 要放在 `place_npcs` 之後：它會清掉沒有日程表的 NPC 的行程。
         for (n, activity) in roamers {
