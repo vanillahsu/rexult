@@ -70,9 +70,13 @@ impl SignArt {
         out
     }
 
-    pub(super) fn clear_cache(&mut self) {
-        self.cache = None;
-        self.book_cache = None;
+    pub(super) fn clear_cache(&mut self, stale: &mut Vec<Arc<RenderImage>>) {
+        if let Some((_, lines)) = self.cache.take() {
+            stale.extend(lines.into_iter().map(|(img, ..)| img));
+        }
+        if let Some((_, spreads)) = self.book_cache.take() {
+            stale.extend(spreads.into_iter().flatten().map(|(img, ..)| img));
+        }
     }
 
     fn draw(&self, (gump, text, serpentine, scale): &(u16, Vec<String>, bool, u32), si: bool) -> Option<Vec<Line>> {

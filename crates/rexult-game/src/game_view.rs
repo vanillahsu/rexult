@@ -661,6 +661,7 @@ pub struct GameView {
     image: Option<Arc<RenderImage>>,
     /// 換下來、還沒從 GPU 圖集釋放的舊畫面。
     stale: Option<Arc<RenderImage>>,
+    stale_images: Vec<Arc<RenderImage>>,
     /// 遊戲時鐘（分鐘，0..1440）；從早上 9 點開始。
     clock: u32,
     /// 世界跑了幾個計時點。
@@ -941,6 +942,7 @@ impl GameView {
             focus: cx.focus_handle(),
             image: None,
             stale: None,
+            stale_images: Vec::new(),
             clock: 9 * 60,
             ticks: 0,
             day: 0,

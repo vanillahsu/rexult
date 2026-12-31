@@ -7,13 +7,19 @@ use rexult_data::vm::Picture;
 const ORB_FRAME: u16 = 10;
 
 impl GameView {
+    pub(super) fn drop_area_art(&mut self) {
+        if let Some((_, old)) = self.area_art.take() {
+            self.stale_images.push(old);
+        }
+    }
+
     pub(super) fn picture_ui(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !self.talking {
-            self.area_art = None;
+            self.drop_area_art();
             return None;
         }
         let Some(picture) = self.talk.read(cx).picture() else {
-            self.area_art = None;
+            self.drop_area_art();
             return None;
         };
         let k = self.scale as f32;
@@ -21,7 +27,7 @@ impl GameView {
             MouseButton::Left,
             cx.listener(|t, _, _, cx| {
                 cx.stop_propagation();
-                t.area_art = None;
+                t.drop_area_art();
                 t.talk.update(cx, |v, cx| v.dismiss_sign(cx));
             }),
         );
@@ -60,7 +66,9 @@ impl GameView {
                         age: 0,
                     });
                     let c = l.renderer.render_with(&l.map, view, orb.as_slice());
-                    self.area_art = Some((key, rexult_ui::make_image(&c.rgba, c.width, c.height, self.scale)?));
+                    let img = rexult_ui::make_image(&c.rgba, c.width, c.height, self.scale)?;
+                    self.drop_area_art();
+                    self.area_art = Some((key, img));
                 }
                 let area = self.area_art.as_ref()?.1.clone();
                 let (w, h) = (320.0 * k, 200.0 * k);

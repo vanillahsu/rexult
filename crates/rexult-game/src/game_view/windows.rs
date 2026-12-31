@@ -97,10 +97,10 @@ impl GameView {
         use rexult_ui::scale;
         let mode = scale::mode().next();
         scale::set_mode(mode);
-        self.gump_art.cache.clear();
+        self.gump_art.drain_cache(&mut self.stale_images);
         self.cursor_art.cache.clear();
-        self.sign_art.clear_cache();
-        self.area_art = None;
+        self.sign_art.clear_cache(&mut self.stale_images);
+        self.drop_area_art();
         self.talk.update(cx, |t, _| t.refresh_images());
         self.status = format!("畫質：{}", mode.name()).into();
         self.save_prefs();

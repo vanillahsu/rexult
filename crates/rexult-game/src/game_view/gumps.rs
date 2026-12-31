@@ -1,10 +1,12 @@
 //! 游標圖（POINTERS.SHP）、GUMP 圖形快取與容器／裝備槽位版面。
 
 use super::{ArtImg, ArtKey};
+use crate::gpui::RenderImage;
 use rexult_data::flex::Flex;
 use rexult_data::game::GameDir;
 use rexult_data::palette::Palette;
 use rexult_ui::make_image;
+use std::sync::Arc;
 
 /// 原版游標圖（`POINTERS.SHP` 整個檔案是一個 shape），以及系統游標的隱藏狀態。
 pub(super) struct CursorArt {
@@ -76,11 +78,15 @@ impl GumpArt {
     }
 
     /// 取影像與（寬、高、xleft、yabove，單位是螢幕像素）。
-    pub(super) fn set_scale(&mut self, scale: u32) {
+    pub(super) fn set_scale(&mut self, scale: u32, stale: &mut Vec<Arc<RenderImage>>) {
         if scale != self.scale {
             self.scale = scale;
-            self.cache.clear();
+            self.drain_cache(stale);
         }
+    }
+
+    pub(super) fn drain_cache(&mut self, stale: &mut Vec<Arc<RenderImage>>) {
+        stale.extend(self.cache.drain().filter_map(|(_, v)| v.map(|(img, ..)| img)));
     }
 
     pub(super) fn get(&mut self, gump: bool, shape: u16, frame: u8) -> ArtImg {

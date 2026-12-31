@@ -30,7 +30,7 @@ impl Render for GameView {
                 self.scale = scale;
                 self.view_w = vw;
                 self.view_h = vh;
-                self.gump_art.set_scale(scale);
+                self.gump_art.set_scale(scale, &mut self.stale_images);
                 self.dirty = true;
             }
         }
@@ -38,6 +38,9 @@ impl Render for GameView {
             self.render_view();
         }
         if let Some(old) = self.stale.take() {
+            cx.drop_image(old, Some(window));
+        }
+        for old in self.stale_images.drain(..) {
             cx.drop_image(old, Some(window));
         }
         let naming = self.choosing && self.ending.is_none() && matches!(self.front.screen, front::Screen::NewGame);
