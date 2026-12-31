@@ -829,9 +829,13 @@ impl GameView {
                 Some(SavedScript { target, wait: r.wait.min(u32::MAX as u64) as u32, ip: ip as u32, no_halt, must_finish, ops: ops.to_vec() })
             })
             // 還沒呼叫到的存成「下一拍呼叫」的 script。
-            .chain(self.item_calls.iter().map(|c| {
+            .chain(self.item_calls.iter().filter_map(|c| {
+                let mut item = c.item;
+                if let Root::Npc(num) = item.root {
+                    item.root = Root::Npc(renumber(num)? as usize);
+                }
                 let ops = [0x80, i64::from(c.function), c.event].map(Cell::Int).to_vec();
-                SavedScript { target: saved_item(c.item), wait: 1, ip: 0, no_halt: true, must_finish: false, ops }
+                Some(SavedScript { target: saved_item(item), wait: 1, ip: 0, no_halt: true, must_finish: false, ops })
             }))
             .collect();
         let calls = self
