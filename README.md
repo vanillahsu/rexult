@@ -197,7 +197,8 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
   | Alt-Q、Alt-X、Cmd-Q | 離開 | | |
   | Alt 加 +／−、Cmd 加 +／− | 調亮度、調畫面倍率 | | |
   | Alt 加方向鍵、Home | 捲動畫面 16 格、回到聖者身上 | | |
-  | Ctrl-Alt-S、Ctrl-Alt-D／Shift-F3 | 世界畫面存成 PNG、整張地圖縮成 192×192 存檔（放在 rexult 資料夾） | | |
+  | Ctrl-Alt-S、Shift-F3 | 世界畫面存成 PNG、整張地圖縮成 192×192 存檔（放在 rexult 資料夾） | | |
+  | Ctrl-Alt-D | 循環切換 HD-2D 氛圍模式（關／柔和／濃郁） | | |
   | Ctrl-G | 換性別 | | |
   | Ctrl-H、F2 | 作弊選單 | | |
   | Alt-G、Alt-H、Alt-I | 無敵、任意搬物、夜視 | | |
