@@ -59,14 +59,16 @@ impl SignArt {
         Self { fonts: open("FONTS.VGA"), palette, cjk: Default::default(), cache: None, book_cache: None, captions: Default::default() }
     }
 
-    fn lines(&mut self, key: (u16, Vec<String>, bool, u32), si: bool) -> Vec<Line> {
+    fn lines(&mut self, key: (u16, Vec<String>, bool, u32), si: bool, stale: &mut Vec<Arc<RenderImage>>) -> Vec<Line> {
         if let Some((k, v)) = &self.cache {
             if *k == key {
                 return v.clone();
             }
         }
         let out = self.draw(&key, si).unwrap_or_default();
-        self.cache = Some((key, out.clone()));
+        if let Some((_, old)) = self.cache.replace((key, out.clone())) {
+            stale.extend(old.into_iter().map(|(img, ..)| img));
+        }
         out
     }
 
@@ -118,10 +120,12 @@ type BookKey = (bool, bool, String, u32);
 
 impl SignArt {
     /// 書與卷軸的所有頁面（版面照 Exult 的 `Book_gump`／`Scroll_gump`）。
-    pub(super) fn book(&mut self, key: BookKey, si: bool) -> &[Spread] {
+    pub(super) fn book(&mut self, key: BookKey, si: bool, stale: &mut Vec<Arc<RenderImage>>) -> &[Spread] {
         if self.book_cache.as_ref().is_none_or(|(k, _)| *k != key) {
             let pages = self.draw_book(&key, si).unwrap_or_default();
-            self.book_cache = Some((key, pages));
+            if let Some((_, old)) = self.book_cache.replace((key, pages)) {
+                stale.extend(old.into_iter().flatten().map(|(img, ..)| img));
+            }
         }
         self.book_cache.as_ref().map_or(&[], |(_, v)| v)
     }
@@ -174,7 +178,7 @@ impl GameView {
             (true, true) => 49,
         };
         let (base, bw, bh, bxl, bya) = self.gump_art.get(true, gump, 0)?;
-        let pages = self.sign_art.book((book.scroll, book.serpentine, book.text, self.scale), self.is_si);
+        let pages = self.sign_art.book((book.scroll, book.serpentine, book.text, self.scale), self.is_si, &mut self.stale_images);
         let count = pages.len();
         let lines = pages.get(book.page).cloned().unwrap_or_default();
         self.talk.update(cx, |t, _| t.set_spreads(count));
@@ -209,7 +213,7 @@ impl GameView {
         let k = self.scale as f32;
         let (base, bw, bh, bxl, bya) = self.gump_art.get(true, gump, 0)?;
         let caption = self.sign_art.captions.get(&sign_key(&text)).cloned();
-        let lines = self.sign_art.lines((gump, text, serpentine, self.scale), self.is_si);
+        let lines = self.sign_art.lines((gump, text, serpentine, self.scale), self.is_si, &mut self.stale_images);
         // gump 放在畫面中央；`origin` 是它的熱點。
         let origin = ((self.view_w - bw) / 2.0 + bxl, (self.view_h - bh) / 2.0 + bya);
         Some(

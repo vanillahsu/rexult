@@ -209,16 +209,23 @@ impl TalkView {
         self.vm_stale = true;
     }
 
-    /// 放大方式換了：重做留著的影像。
-    pub fn refresh_images(&mut self) {
-        self.face_cache.clear();
+    /// 放大方式換了：重做留著的影像，回傳被替換掉的舊影像供呼叫端釋放。
+    pub fn refresh_images(&mut self) -> Vec<Arc<gpui::RenderImage>> {
+        let mut stale: Vec<Arc<gpui::RenderImage>> = self.face_cache.drain().filter_map(|(_, v)| v).collect();
         if self.avatar_face.is_some() {
-            self.avatar_face = self.face_image(0, 0);
+            let next = self.face_image(0, 0);
+            if let Some(old) = std::mem::replace(&mut self.avatar_face, next) {
+                stale.push(old);
+            }
         }
         if let Some(s) = self.faces_on.speaker {
             let f = self.faces_on.slots.iter().find(|x| x.shape == s).map_or(0, |x| x.frame);
-            self.face = self.face_image(s, f);
+            let next = self.face_image(s, f);
+            if let Some(old) = std::mem::replace(&mut self.face, next) {
+                stale.push(old);
+            }
         }
+        stale
     }
 
     /// 遊戲內嵌：隱藏清單，永遠套用譯文（有的話），並以遊戲時間開始對話。

@@ -37,6 +37,10 @@ impl CursorArt {
             .clone()
     }
 
+    pub(super) fn drain_cache(&mut self, stale: &mut Vec<Arc<RenderImage>>) {
+        stale.extend(self.cache.drain().filter_map(|(_, v)| v.map(|(img, ..)| img)));
+    }
+
     /// 隱藏或還原系統游標（AppKit 的 hide／unhide 要成對呼叫，所以記住狀態）。
     pub(super) fn hide_system(&mut self, hide: bool) {
         if hide == self.hidden {
