@@ -554,14 +554,17 @@ impl TalkView {
     }
 
     /// 對話頭像的輪轉色（頭像裡有 0xe0–0xfe 的顏色，例如混沌之蛇）跟著時間轉，和原版一樣。
-    pub fn cycle_face(&mut self, step: u32, cx: &mut Context<Self>) {
-        let (Some((shape, frame)), Some(old)) = (self.face_frame, self.face_step) else { return };
+    /// 回傳被替換掉的舊影像供呼叫端以 `drop_image` 釋放。
+    pub fn cycle_face(&mut self, step: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let (Some((shape, frame)), Some(old)) = (self.face_frame, self.face_step) else { return None };
         if old == step {
-            return;
+            return None;
         }
         self.face_step = Some(step);
-        self.face = self.face_image_at(shape, frame, step);
+        let next = self.face_image_at(shape, frame, step);
+        let prev = std::mem::replace(&mut self.face, next);
         cx.notify();
+        prev
     }
 
     fn face_image(&self, shape: i64, frame: i64) -> Option<Arc<RenderImage>> {

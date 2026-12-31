@@ -72,6 +72,7 @@ impl TalkView {
         let mut placed: Vec<([f32; 4], [f32; 4])> = Vec::new();
         for (idx, (slot, face, lines)) in slots.into_iter().enumerate() {
             let im = match face {
+                Some(key) if self.face_frame == Some(key) && self.face_step.is_some() => self.face.clone(),
                 Some(key) => {
                     if !self.face_cache.contains_key(&key) {
                         let im = self.face_image(key.0, key.1);

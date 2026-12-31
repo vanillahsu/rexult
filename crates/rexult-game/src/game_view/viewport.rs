@@ -10,8 +10,10 @@ impl GameView {
     }
 
     pub(super) fn animate(&mut self, phase: u32, cx: &mut Context<Self>) {
-        // 對話頭像的輪轉色（和世界的水、火同一個節奏）。
-        self.talk.update(cx, |t, cx| t.cycle_face(phase / 2, cx));
+        // 對話頭像的輪轉色（和世界的水、火同一個節奏）；舊影像交給 render.rs 呼叫 drop_image。
+        if let Some(old) = self.talk.update(cx, |t, cx| t.cycle_face(phase / 2, cx)) {
+            self.stale_images.push(old);
+        }
         if self.paused() || self.choosing || self.ending.is_some() {
             return;
         }
