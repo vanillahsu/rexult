@@ -234,6 +234,18 @@ impl Render for GameView {
                             match k {
                                 "escape" => t.finish_split(false, cx),
                                 "enter" => t.finish_split(true, cx),
+                                "left" => {
+                                    if let Some(s) = &mut t.split {
+                                        s.value = (s.value - 1).max(1);
+                                        cx.notify();
+                                    }
+                                }
+                                "right" => {
+                                    if let Some(s) = &mut t.split {
+                                        s.value = (s.value + 1).min(s.max);
+                                        cx.notify();
+                                    }
+                                }
                                 _ => {}
                             }
                             return;
