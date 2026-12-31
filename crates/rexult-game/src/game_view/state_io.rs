@@ -69,6 +69,7 @@ impl GameView {
             protected: l.map.npcs.iter().find(|n| n.protected && !n.unused).map(|n| n.num as u16),
             notebook: Some(self.notebook.notes.clone()),
             statics: Some(self.talk.read(cx).statics()),
+            fires: (!self.rt.fires.is_empty()).then(|| self.rt.fires.clone()),
             attack_modes: Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, self.talk.read(cx).attack_mode(n.num))).filter(|m| m.1 != 0).collect()),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
@@ -371,6 +372,9 @@ impl GameView {
         self.talking = false;
         self.split = None;
         self.rt = WorldRuntime::default();
+        if let Some(fires) = &sd.fires {
+            self.rt.fires.clone_from(fires);
+        }
         self.walks.clear();
         self.moves.clear();
         self.runs.clear();

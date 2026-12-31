@@ -249,6 +249,16 @@ mod schedule_tests {
     }
 
     #[test]
+    fn fires_round_trip() {
+        let fires = vec![(895, (100, 200), 420), (561, (300, 400), 40_000)];
+        let sd = SaveData { fires: Some(fires.clone()), ..Default::default() };
+        let bytes = sd.to_bytes();
+        assert!(bytes.starts_with(b"RXSV2"));
+        let back = SaveData::from_bytes(&bytes).ok();
+        assert_eq!(back.and_then(|b| b.fires), Some(fires));
+    }
+
+    #[test]
     fn vm_statics_round_trip() {
         use crate::vm::Value;
         let global = vec![Value::Undef, Value::Int(-42), Value::Str("hello".into()), Value::Array(vec![Value::Int(1), Value::Ptr(3)])];

@@ -67,7 +67,12 @@ pub struct SaveData {
     pub notebook: Option<Vec<crate::notebook::Note>>,
     /// Usecode VM 的全域與函式級 `static` 變數；舊存檔沒有。
     pub statics: Option<crate::vm::SavedStatics>,
+    /// 瞬移怪物留下的火場：`(shape, (tx, ty), 剩餘 tick)`。
+    pub fires: Option<Vec<SavedFire>>,
 }
+
+/// 瞬移怪物火場紀錄：`(shape, (tx, ty), 剩餘 tick)`。
+pub type SavedFire = (u16, (u16, u16), u32);
 
 /// 世界與劇情的其他狀態。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -260,6 +265,7 @@ const TAG_BOOKMARK: u16 = 0x0014;
 const TAG_NOTEBOOK: u16 = 0x0015;
 const TAG_PROTECTED: u16 = 0x0016;
 const TAG_STATICS: u16 = 0x0017;
+const TAG_FIRES: u16 = 0x0018;
 
 fn write_section(out: &mut Vec<u8>, tag: u16, f: impl FnOnce(&mut W)) {
     let mut body = W(Vec::new());
@@ -537,6 +543,19 @@ impl SaveData {
         if let Some(statics) = &self.statics {
             if !statics.0.is_empty() || !statics.1.is_empty() {
                 write_section(&mut out, TAG_STATICS, |w| write_statics(w, statics));
+            }
+        }
+        if let Some(fires) = &self.fires {
+            if !fires.is_empty() {
+                write_section(&mut out, TAG_FIRES, |w| {
+                    w.u32(fires.len() as u32);
+                    for &(shape, (tx, ty), left) in fires {
+                        w.u16(shape);
+                        w.u16(tx);
+                        w.u16(ty);
+                        w.u32(left);
+                    }
+                });
             }
         }
         out
@@ -896,6 +915,15 @@ impl SaveData {
                 TAG_PROTECTED => r.u16().map(|n| s.protected = Some(n)),
                 TAG_BOOKMARK => r.u8().map(|m| s.spell_bookmark = Some(m).filter(|&m| m < 72)),
                 TAG_STATICS => read_statics(&mut r).map(|st| s.statics = Some(st)),
+                TAG_FIRES => (|| {
+                    let n = r.u32()? as usize;
+                    let mut v = Vec::with_capacity(n.min(r.0.len() / 10));
+                    for _ in 0..n {
+                        v.push((r.u16()?, (r.u16()?, r.u16()?), r.u32()?));
+                    }
+                    s.fires = Some(v);
+                    Some(())
+                })(),
                 // 不認識的區段依長度略過，保留向前相容。
                 _ => Some(()),
             };
