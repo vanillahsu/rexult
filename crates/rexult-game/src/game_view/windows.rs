@@ -193,6 +193,7 @@ impl GameView {
             || self.show_help
             || self.map_view_pin.is_some()
             || self.split.is_some()
+            || self.confirm_quit
             || !self.open.is_empty();
         !story && (gump || self.combat && self.combat_paused)
     }
