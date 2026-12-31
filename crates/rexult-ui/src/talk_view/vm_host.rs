@@ -524,7 +524,7 @@ impl TalkView {
         self.fade = None;
         self.surroundings = None;
         self.faces_on = Default::default();
-        self.face = None;
+        self.set_face(None);
         self.face_frame = None;
         self.face_step = None;
         self.log.clear();

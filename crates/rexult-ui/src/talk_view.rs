@@ -136,6 +136,8 @@ pub struct TalkView {
     faces_on: Faces,
     /// 頭像圖快取，避免每次重畫都重建影像。
     face_cache: std::collections::HashMap<(i64, i64), Option<Arc<RenderImage>>>,
+    /// 等著呼叫端以 `drop_image` 釋放的舊頭像影像。
+    stale_images: Vec<Arc<RenderImage>>,
     list_scroll: UniformListScrollHandle,
     log_scroll: ScrollHandle,
 }
@@ -196,6 +198,7 @@ impl TalkView {
             face_step: None,
             faces_on: Faces::default(),
             face_cache: Default::default(),
+            stale_images: Vec::new(),
             list_scroll: UniformListScrollHandle::new(),
             log_scroll: ScrollHandle::new(),
         };
@@ -261,7 +264,7 @@ impl TalkView {
         }
         self.selected = Some(npc);
         self.log.clear();
-        self.face = None;
+        self.set_face(None);
         self.last_text.clear();
         self.face_frame = None;
         self.faces_on = Faces::default();
@@ -307,7 +310,7 @@ impl TalkView {
         }
         self.selected = None;
         self.log.clear();
-        self.face = None;
+        self.set_face(None);
         self.last_text.clear();
         self.face_frame = None;
         self.faces_on = Faces::default();
@@ -516,13 +519,14 @@ impl TalkView {
             match self.faces_on.speaking() {
                 Some((shape, frame)) => {
                     self.face_frame = Some((shape, frame));
-                    self.face = self.face_image(shape, frame);
+                    let next = self.face_image(shape, frame);
+                    self.set_face(next);
                     self.face_step = self.has_cycling_colors(shape, frame).then_some(0);
                 }
                 None => {
                     self.face_frame = None;
                     self.face_step = None;
-                    self.face = None;
+                    self.set_face(None);
                 }
             }
         }
@@ -565,6 +569,17 @@ impl TalkView {
         let prev = std::mem::replace(&mut self.face, next);
         cx.notify();
         prev
+    }
+
+    /// 取出等待呼叫端呼叫 `drop_image` 釋放的舊影像。
+    pub fn take_stale_images(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.stale_images)
+    }
+
+    fn set_face(&mut self, next: Option<Arc<RenderImage>>) {
+        if let Some(old) = std::mem::replace(&mut self.face, next) {
+            self.stale_images.push(old);
+        }
     }
 
     fn face_image(&self, shape: i64, frame: i64) -> Option<Arc<RenderImage>> {
@@ -663,7 +678,10 @@ impl TalkView {
 }
 
 impl Render for TalkView {
-    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for old in self.stale_images.drain(..) {
+            cx.drop_image(old, Some(window));
+        }
         if self.compact && self.vm.is_ok() {
             return self.render_compact(cx);
         }

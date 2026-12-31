@@ -43,6 +43,10 @@ impl Render for GameView {
         for old in self.stale_images.drain(..) {
             cx.drop_image(old, Some(window));
         }
+        let talk_stale = self.talk.update(cx, |t, _| t.take_stale_images());
+        for old in talk_stale {
+            cx.drop_image(old, Some(window));
+        }
         let naming = self.choosing && self.ending.is_none() && matches!(self.front.screen, front::Screen::NewGame);
         if naming && !self.name_focused {
             self.name_focused = true;
