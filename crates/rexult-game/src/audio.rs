@@ -279,6 +279,7 @@ impl Music {
         let mut pending: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
         let mut chunk: Vec<i16> = vec![0; 512];
         let mut over: Vec<i16> = vec![0; 512];
+        let mut effect_tails: Vec<i16> = vec![0; effects.len()];
         let err = |e| eprintln!("音訊錯誤：{e}");
         let mut fill = move |out: &mut [f32]| {
             let frames = out.len() / channels;
@@ -300,10 +301,22 @@ impl Music {
                                 *s = (start * (1.0 - (i + 1) as f32 / n)) as i16;
                             }
                         }
-                        for effect in &effects {
+                        for (effect, tail) in effects.iter().zip(&mut effect_tails) {
                             if let Ok(mut p) = effect.try_lock() {
                                 p.render(&mut over);
-                                chunk.iter_mut().zip(&over).for_each(|(s, &o)| *s = s.saturating_add((o as f32 * sfx_vol) as i16));
+                                for (s, o) in chunk.iter_mut().zip(&mut over) {
+                                    *o = (*o as f32 * sfx_vol) as i16;
+                                    *s = s.saturating_add(*o);
+                                }
+                                *tail = over.last().copied().unwrap_or(0);
+                            } else if *tail != 0 {
+                                // 搶不到鎖時從上一段尾端線性淡出到 0，避免音效硬切爆音。
+                                let start = *tail as f32;
+                                let n = over.len().max(1) as f32;
+                                for (i, s) in chunk.iter_mut().enumerate() {
+                                    *s = s.saturating_add((start * (1.0 - (i + 1) as f32 / n)) as i16);
+                                }
+                                *tail = 0;
                             }
                         }
                         pending.extend(chunk.iter().map(|&s| s as f32 / 32768.0));
