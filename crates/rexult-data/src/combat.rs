@@ -421,9 +421,13 @@ fn hostile(n: &Npc, in_dungeon: bool) -> bool {
 }
 
 /// 敵方會打的對象：善良陣營的怪物與沒昏倒的隊友。其他善良 NPC（居民）不算。
-fn friendly(n: &Npc, in_dungeon: bool) -> bool {
+fn friendly_side(n: &Npc, in_dungeon: bool) -> bool {
     let charmed = has(n, CHARMED);
-    alive(n) && if n.follow { !n.knocked_out() && !charmed } else { n.monster && if charmed { effective_alignment(n, in_dungeon) >= 2 } else { n.alignment == GOOD } }
+    alive(n) && if n.follow { !charmed } else { n.monster && if charmed { effective_alignment(n, in_dungeon) >= 2 } else { n.alignment == GOOD } }
+}
+
+fn friendly(n: &Npc, in_dungeon: bool) -> bool {
+    friendly_side(n, in_dungeon) && (!n.follow || !n.knocked_out())
 }
 
 /// 戰鬥模式下聖者要打誰：原本指定的對象還在就繼續（可以是任何人），
@@ -528,7 +532,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             .enumerate()
             .skip(1)
             .filter(|&(j, t)| {
-                j != i && (t.tz as i32 - z as i32).abs() <= 3 && visible(t) && if foe { friendly(t, field.in_dungeon) } else { hostile(t, field.in_dungeon) && distance(t.cur, apos) <= RANGE }
+                j != i && (t.tz as i32 - z as i32).abs() <= 3 && visible(t) && if foe { friendly_side(t, field.in_dungeon) } else { hostile(t, field.in_dungeon) && distance(t.cur, apos) <= RANGE }
             })
             .map(|(j, t)| (distance(pos, t.cur), j))
             .collect();
