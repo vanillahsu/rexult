@@ -88,8 +88,14 @@ impl GameView {
                 continue;
             }
             self.open.retain(|o| !matches!(o.r.root, Root::World(k) if k == key));
+            let before = l.map.objects[chunk].len();
             for it in l.map.contents.remove(&key).into_iter().flatten() {
                 place_on_ground(&mut l.map, &l.infos, it, x, y, z);
+            }
+            if let Some(added) = l.map.objects[chunk].get(before..) {
+                if !added.is_empty() {
+                    std::sync::Arc::make_mut(&mut l.col).move_objects(&[], added, &l.infos);
+                }
             }
             self.dirty = true;
         }
