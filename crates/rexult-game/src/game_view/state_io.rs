@@ -228,11 +228,7 @@ impl GameView {
         self.clock = sd.clock % 1440;
         self.slot = (self.clock / 180) as u8;
         self.hour = (self.clock / 60) as u8;
-        for (i, (n, &(follow, schedule_type))) in l.map.npcs.iter_mut().take(l.base_npcs).zip(&l.base_npcs_state).enumerate() {
-            let in_party = i > 0 && sd.npc_flags.get(i).is_some_and(|&f| f >> rexult_data::vm::FLAG_IN_PARTY & 1 != 0);
-            n.follow = if in_party { true } else { follow && sd.npc_flags.get(i).is_none() };
-            n.schedule_type = schedule_type;
-        }
+        restore_base_npcs(&mut l.map.npcs[..l.base_npcs], &l.base_npcs_state, &sd.npc_flags);
         l.map.place_npcs(Some(self.slot));
         // 要放在 `place_npcs` 之後：它會清掉沒有日程表的 NPC 的行程。
         for (n, activity) in roamers {
@@ -471,6 +467,20 @@ fn write_save_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
     Ok(())
 }
 
+/// 讀檔時先還原各基礎 NPC 的 `(follow, schedule_type)`，若已在隊伍旗標中則同步設 `follow = true` 與 `schedule_type = 31`。
+fn restore_base_npcs(npcs: &mut [rexult_data::state::Npc], base: &[(bool, u8)], npc_flags: &[u64]) {
+    for (i, (n, &(follow, schedule_type))) in npcs.iter_mut().zip(base).enumerate() {
+        let in_party = i > 0 && npc_flags.get(i).is_some_and(|&f| f >> rexult_data::vm::FLAG_IN_PARTY & 1 != 0);
+        if in_party {
+            n.follow = true;
+            n.schedule_type = 31;
+        } else {
+            n.follow = follow && npc_flags.get(i).is_none();
+            n.schedule_type = schedule_type;
+        }
+    }
+}
+
 /// 覆寫存檔前先保留上一份**可正常解析**的備份（`<path>.bak`），避免壞檔蓋掉好備份。
 fn rotate_backup(path: &std::path::Path) -> std::io::Result<()> {
     if !path.exists() {
@@ -510,5 +520,24 @@ mod tests {
         assert!(rotate_backup(&save).is_ok());
         assert_eq!(std::fs::read(&bak).ok().as_deref(), Some(good.as_slice()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_base_npcs_keeps_companion_schedule_31_across_repeated_loads() {
+        let mut map = rexult_data::map::WorldMap::default();
+        let info = rexult_data::monsters::MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (0, 0, 0), 0, &info);
+        map.spawn_monster(String::new(), 400, 0, (1, 1, 0), 0, &info);
+        map.npcs[1].follow = false;
+        map.npcs[1].schedule_type = 15;
+        let base = vec![(false, 0), (false, 15)];
+        let flags = vec![0u64, 1 << rexult_data::vm::FLAG_IN_PARTY];
+        super::restore_base_npcs(&mut map.npcs, &base, &flags);
+        assert!(map.npcs[1].follow);
+        assert_eq!(map.npcs[1].schedule_type, 31);
+        // 模擬第二次連續讀同一份檔。
+        super::restore_base_npcs(&mut map.npcs, &base, &flags);
+        assert!(map.npcs[1].follow);
+        assert_eq!(map.npcs[1].schedule_type, 31);
     }
 }
