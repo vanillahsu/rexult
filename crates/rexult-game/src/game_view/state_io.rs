@@ -228,8 +228,9 @@ impl GameView {
         self.clock = sd.clock % 1440;
         self.slot = (self.clock / 180) as u8;
         self.hour = (self.clock / 60) as u8;
-        for (n, &(follow, schedule_type)) in l.map.npcs.iter_mut().take(l.base_npcs).zip(&l.base_npcs_state) {
-            n.follow = follow;
+        for (i, (n, &(follow, schedule_type))) in l.map.npcs.iter_mut().take(l.base_npcs).zip(&l.base_npcs_state).enumerate() {
+            let in_party = i > 0 && sd.npc_flags.get(i).is_some_and(|&f| f >> rexult_data::vm::FLAG_IN_PARTY & 1 != 0);
+            n.follow = if in_party { true } else { follow && sd.npc_flags.get(i).is_none() };
             n.schedule_type = schedule_type;
         }
         l.map.place_npcs(Some(self.slot));
@@ -410,7 +411,14 @@ impl GameView {
             t.clear_npc_flag(0, DONT_MOVE);
         });
         if let Ok(l) = &mut self.data {
+            l.map.duel_swings.clear();
+            l.map.practice.clear();
+            l.map.breakoff.clear();
+            l.map.bell_calls.clear();
             l.map.waiters.clear();
+            l.map.meals.clear();
+            l.map.desks.clear();
+            l.map.eats.clear();
             for (i, n) in l.map.npcs.iter_mut().enumerate().take(base).skip(1) {
                 let Some(&flags) = sd.npc_flags.get(i) else { continue };
                 // 和目前不同的，就是遊戲中死掉（或存檔後才死掉）的人。

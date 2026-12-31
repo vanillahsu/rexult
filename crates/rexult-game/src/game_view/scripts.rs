@@ -304,7 +304,7 @@ impl GameView {
         let Ok(l) = &mut self.data else { return };
         let Some((from, strength)) = l.map.npcs.get(attacker).map(|n| (n.cur, n.props[0])) else { return };
         let to = match aim {
-            Aim::Npc(t) => l.map.npcs.get(t).map(|n| n.cur),
+            Aim::Npc(t) => l.map.npcs.get(t).filter(|n| !n.unused && n.shape != 0).map(|n| n.cur),
             Aim::Tile(x, y) => Some((x, y)),
             Aim::Object { at, .. } => Some((at.0, at.1)),
         };

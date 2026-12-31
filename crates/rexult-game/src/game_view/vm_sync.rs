@@ -434,6 +434,9 @@ impl GameView {
                     }
                     if gone {
                         fix_open(&mut self.open, &ContRef { root, path: parent.to_vec() }, last);
+                        if root == Root::Inv && parent.is_empty() {
+                            self.worn.retain(|w| self.inventory.iter().any(|i| i.shape == w.1));
+                        }
                     }
                     self.dirty |= !mine;
                 }
