@@ -84,7 +84,10 @@ impl WorldMap {
             }
             let gap = crate::map::dist(n.cur, p.target);
             let (spot, reach) = if archery { ((0, SHOOTING_RANGE), SHOOTING_RANGE) } else { ((0, 1), 1) };
-            if gap > reach.max(1) + 1 && approach(n, col, closed, p.target, spot) {
+            if gap > reach.max(1) + 1 {
+                if !approach(n, col, closed, p.target, spot) {
+                    self.practice.remove(&i);
+                }
                 continue;
             }
             if p.wait > 0 {
