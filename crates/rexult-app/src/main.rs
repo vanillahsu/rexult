@@ -498,9 +498,9 @@ fn load(game_dir: PathBuf, tr_path: Option<PathBuf>) -> Result<(GameDir, PathBuf
             let mut dropped_file = TranslationFile::new(old.game, dropped_entries);
             if dropped_path.exists() {
                 let prev = TranslationFile::load(&dropped_path)?;
-                let existing_keys: std::collections::HashSet<String> = dropped_file.entries.iter().map(|e| e.key.clone()).collect();
+                let existing: std::collections::HashSet<(String, String, String)> = dropped_file.entries.iter().map(|e| (e.key.clone(), e.source.clone(), e.target.clone())).collect();
                 for pe in prev.entries {
-                    if !existing_keys.contains(&pe.key) {
+                    if !existing.contains(&(pe.key.clone(), pe.source.clone(), pe.target.clone())) {
                         dropped_file.entries.push(pe);
                     }
                 }
