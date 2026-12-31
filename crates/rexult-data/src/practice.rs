@@ -87,6 +87,7 @@ impl WorldMap {
             if gap > reach.max(1) + 1 {
                 if !approach(n, col, closed, p.target, spot) {
                     self.practice.remove(&i);
+                    self.rest(i, 30 + rand(40) as u8);
                 }
                 continue;
             }
