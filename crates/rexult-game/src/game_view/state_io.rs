@@ -433,7 +433,9 @@ impl GameView {
                 all_flags.extend(monster_flags);
                 t.import_state(&sd.gflags, &all_flags);
             } else {
-                t.import_state(&sd.gflags, &sd.npc_flags);
+                // 舊存檔沒有 monster_extra：只取前 base 個，避免殘留的怪物旗標套到重編後的怪物上。
+                let keep = sd.npc_flags.len().min(base);
+                t.import_state(&sd.gflags, &sd.npc_flags[..keep]);
             }
             // 屍體還躺在石棺裡的人，舊存檔裡沒標死亡：補上。
             entombed.iter().for_each(|&n| t.set_npc_flag(n, 4));
@@ -623,5 +625,40 @@ mod tests {
             sd2.monster_extra.expect("monster_extra after reload").last().expect("last monster").flags
         });
         assert!(after_flags & (1 << flag) != 0, "expected monster flag {flag} to survive apply_save + sync_monsters + capture_state, got {after_flags:#x}");
+    }
+
+    #[gpui_kit::test]
+    fn legacy_save_without_monster_extra_ignores_extra_npc_flags(cx: &mut gpui_kit::TestAppContext) {
+        let dir = "/Library/Application Support/Exult/blackgate";
+        let Ok(game) = rexult_data::game::GameDir::detect(dir, None) else { return };
+        crate::audio::SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::clock::use_virtual();
+        cx.update(gpui_kit::init);
+        let (view, vcx) = cx.add_window_view(|window, cx| super::GameView::new(&game, window, cx));
+        let flag = 8u32; // POISONED
+        let after_flags = view.update(vcx, |t, cx| {
+            t.ending = None;
+            t.start_game(false, cx);
+            let (base, m) = {
+                let Ok(l) = &mut t.data else { panic!("no data") };
+                let info = l.monsters.get(&500).copied().unwrap_or_default();
+                let pos = (l.map.npcs[0].cur.0, l.map.npcs[0].cur.1, l.map.npcs[0].tz);
+                let m = l.map.spawn_monster("legacy".into(), 500, 0, pos, 2, &info);
+                (l.base_npcs, m)
+            };
+            let mut sd = t.capture_state(cx).expect("capture legacy save");
+            // 模擬 0fa7c3b 之前的存檔：沒有 monster_extra，但 npc_flags 長度超過 base。
+            sd.monster_extra = None;
+            if sd.npc_flags.len() <= m {
+                sd.npc_flags.resize(m + 1, 0);
+            }
+            assert!(sd.npc_flags.len() > base);
+            sd.npc_flags[m] |= 1 << flag;
+            t.apply_save(sd, cx);
+            t.push_items(cx);
+            let sd2 = t.capture_state(cx).expect("capture after reload");
+            sd2.monster_extra.expect("monster_extra after reload").last().expect("last monster").flags
+        });
+        assert!(after_flags & (1 << flag) == 0, "legacy save without monster_extra must not leak extra npc_flags onto monsters, got {after_flags:#x}");
     }
 }
