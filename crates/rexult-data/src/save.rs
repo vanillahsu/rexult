@@ -69,10 +69,23 @@ pub struct SaveData {
     pub statics: Option<crate::vm::SavedStatics>,
     /// 瞬移怪物留下的火場：`(shape, (tx, ty), 剩餘 tick)`。
     pub fires: Option<Vec<SavedFire>>,
+    /// 生成怪物的額外狀態（與 `monsters` 平行對齊）：旗標、變形原形、完整屬性。
+    pub monster_extra: Option<Vec<SavedMonsterExtra>>,
 }
 
 /// 瞬移怪物火場紀錄：`(shape, (tx, ty), 剩餘 tick)`。
 pub type SavedFire = (u16, (u16, u16), u32);
+
+/// 生成怪物的額外存檔狀態（舊存檔沒有）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedMonsterExtra {
+    /// 怪物目前的 NPC 旗標（睡眠、麻痺、中毒、魅惑、隱形等）。
+    pub flags: u64,
+    /// 若變形中，記錄原本的 shape；`None` 代表未變形。
+    pub original_shape: Option<u16>,
+    /// 完整 10 項屬性（保留 usecode 改過的數值）。
+    pub props: [i64; 10],
+}
 
 /// 世界與劇情的其他狀態。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -266,6 +279,7 @@ const TAG_NOTEBOOK: u16 = 0x0015;
 const TAG_PROTECTED: u16 = 0x0016;
 const TAG_STATICS: u16 = 0x0017;
 const TAG_FIRES: u16 = 0x0018;
+const TAG_MONSTER_EXTRA: u16 = 0x0019;
 
 fn write_section(out: &mut Vec<u8>, tag: u16, f: impl FnOnce(&mut W)) {
     let mut body = W(Vec::new());
@@ -554,6 +568,20 @@ impl SaveData {
                         w.u16(tx);
                         w.u16(ty);
                         w.u32(left);
+                    }
+                });
+            }
+        }
+        if let Some(extras) = &self.monster_extra {
+            if !extras.is_empty() {
+                write_section(&mut out, TAG_MONSTER_EXTRA, |w| {
+                    w.u32(extras.len() as u32);
+                    for e in extras {
+                        w.u64(e.flags);
+                        w.u16(e.original_shape.unwrap_or(u16::MAX));
+                        for &p in &e.props {
+                            w.u64(p as u64);
+                        }
                     }
                 });
             }
@@ -922,6 +950,21 @@ impl SaveData {
                         v.push((r.u16()?, (r.u16()?, r.u16()?), r.u32()?));
                     }
                     s.fires = Some(v);
+                    Some(())
+                })(),
+                TAG_MONSTER_EXTRA => (|| {
+                    let n = r.u32()? as usize;
+                    let mut v = Vec::with_capacity(n.min(r.0.len() / 90));
+                    for _ in 0..n {
+                        let flags = r.u64()?;
+                        let orig = r.u16()?;
+                        let mut props = [0i64; 10];
+                        for p in &mut props {
+                            *p = r.u64()? as i64;
+                        }
+                        v.push(SavedMonsterExtra { flags, original_shape: (orig != u16::MAX).then_some(orig), props });
+                    }
+                    s.monster_extra = Some(v);
                     Some(())
                 })(),
                 // 不認識的區段依長度略過，保留向前相容。

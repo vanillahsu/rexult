@@ -44,9 +44,20 @@ impl GameView {
             l.map.put_down_carried();
         }
         let (gflags, mut npc_flags) = self.talk.update(cx, |t, _| t.export_state())?;
-        if let Ok(l) = &self.data {
+        let monster_extra: Vec<rexult_data::save::SavedMonsterExtra> = if let Ok(l) = &self.data {
+            let extras = l
+                .map
+                .npcs
+                .iter()
+                .skip(l.base_npcs)
+                .filter(|n| !n.unused && n.action != Some(guards::ARREST))
+                .map(|n| rexult_data::save::SavedMonsterExtra { flags: npc_flags.get(n.num).copied().unwrap_or(n.flags), original_shape: l.map.polymorphed.get(&n.num).copied(), props: n.props })
+                .collect();
             npc_flags.truncate(l.base_npcs);
-        }
+            extras
+        } else {
+            Vec::new()
+        };
         let Ok(l) = &self.data else { return None };
         let a = l.map.npcs.first()?;
         let mut sd = SaveData {
@@ -70,6 +81,7 @@ impl GameView {
             notebook: Some(self.notebook.notes.clone()),
             statics: Some(self.talk.read(cx).statics()),
             fires: (!self.rt.fires.is_empty()).then(|| self.rt.fires.clone()),
+            monster_extra: (!monster_extra.is_empty()).then_some(monster_extra),
             attack_modes: Some(l.map.npcs.iter().take(l.base_npcs).map(|n| (n.num as u16, self.talk.read(cx).attack_mode(n.num))).filter(|m| m.1 != 0).collect()),
             female: self.female,
             name: l.map.npcs.first().map(|a| a.name.clone()),
@@ -227,12 +239,24 @@ impl GameView {
             l.map.reschedule(*num as usize, list.clone());
         }
         let mut roamers = Vec::new();
-        for m in sd.monsters.iter().flatten() {
+        let mut monster_flags = Vec::new();
+        for (idx, m) in sd.monsters.iter().flatten().enumerate() {
             let info = l.monsters.get(&m.shape).copied().unwrap_or_default();
             let name = l.names.get(m.shape as usize).map(|n| display_name(n, 1)).unwrap_or_default();
             let n = l.map.spawn_monster(name, m.shape, m.frame, m.pos, m.alignment, &info);
             l.map.npcs[n].props[3] = m.hp as i64;
             l.map.npcs[n].items = m.items.clone();
+            let extra = sd.monster_extra.as_ref().and_then(|v| v.get(idx));
+            if let Some(ex) = extra {
+                l.map.npcs[n].props = ex.props;
+                l.map.npcs[n].flags = ex.flags;
+                if let Some(orig) = ex.original_shape {
+                    l.map.polymorphed.insert(n, orig);
+                }
+                monster_flags.push(ex.flags);
+            } else {
+                monster_flags.push(l.map.npcs[n].flags);
+            }
             roamers.push((n, m.activity));
         }
         self.clock = sd.clock % 1440;
@@ -401,7 +425,16 @@ impl GameView {
         self.talk.update(cx, |t, _| {
             t.reset_interaction();
             t.forget_monsters(base);
-            t.import_state(&sd.gflags, &sd.npc_flags);
+            if sd.monster_extra.is_some() && !monster_flags.is_empty() {
+                let mut all_flags = sd.npc_flags.clone();
+                if all_flags.len() < base {
+                    all_flags.resize(base, 0);
+                }
+                all_flags.extend(monster_flags);
+                t.import_state(&sd.gflags, &all_flags);
+            } else {
+                t.import_state(&sd.gflags, &sd.npc_flags);
+            }
             // 屍體還躺在石棺裡的人，舊存檔裡沒標死亡：補上。
             entombed.iter().for_each(|&n| t.set_npc_flag(n, 4));
             t.set_keyring(sd.keyring.as_deref().unwrap_or_default());

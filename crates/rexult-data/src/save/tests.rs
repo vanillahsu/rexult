@@ -259,6 +259,19 @@ mod schedule_tests {
     }
 
     #[test]
+    fn monster_extra_round_trip() {
+        let extras = vec![
+            SavedMonsterExtra { flags: (1 << 1) | (1 << 7), original_shape: Some(500), props: [12, 15, 10, 45, 8, 9, 10, 11, 12, 13] },
+            SavedMonsterExtra { flags: 0, original_shape: None, props: [20, 10, 5, -3, 14, 0, 0, 0, 0, 0] },
+        ];
+        let sd = SaveData { monster_extra: Some(extras.clone()), ..Default::default() };
+        let bytes = sd.to_bytes();
+        assert!(bytes.starts_with(b"RXSV2"));
+        let back = SaveData::from_bytes(&bytes).ok();
+        assert_eq!(back.and_then(|b| b.monster_extra), Some(extras));
+    }
+
+    #[test]
     fn vm_statics_round_trip() {
         use crate::vm::Value;
         let global = vec![Value::Undef, Value::Int(-42), Value::Str("hello".into()), Value::Array(vec![Value::Int(1), Value::Ptr(3)])];
