@@ -289,16 +289,16 @@ impl Music {
                         let sfx_vol = volumes.get_sfx();
                         if let Ok(mut p) = player.try_lock() {
                             p.render(&mut chunk);
+                            for s in &mut chunk {
+                                *s = (*s as f32 * music_vol) as i16;
+                            }
                         } else {
-                            // 搶不到鎖時從上一段尾端線性淡出到 0，避免硬歸零產生爆音。
+                            // 搶不到鎖時從上一段尾端（已乘音樂音量）線性淡出到 0，避免重複縮放或爆音。
                             let start = chunk.last().copied().unwrap_or(0) as f32;
                             let n = chunk.len().max(1) as f32;
                             for (i, s) in chunk.iter_mut().enumerate() {
                                 *s = (start * (1.0 - (i + 1) as f32 / n)) as i16;
                             }
-                        }
-                        for s in &mut chunk {
-                            *s = (*s as f32 * music_vol) as i16;
                         }
                         for effect in &effects {
                             if let Ok(mut p) = effect.try_lock() {
