@@ -68,6 +68,7 @@ impl Loaded {
         let frame_names = FrameNames::for_game(game.kind);
         let monsters = Arc::new(rexult_data::monsters::read_monsters(game).unwrap_or_default());
         let base_npcs = map.npcs.len();
+        let base_innate = super::status::compute_innate(&map.npcs, base_npcs);
         let weapons = rexult_data::monsters::read_weapons(game).unwrap_or_default();
         let armor = rexult_data::monsters::read_armor(game).unwrap_or_default();
         let ready = rexult_data::monsters::read_ready(game).unwrap_or_default();
@@ -126,6 +127,7 @@ impl Loaded {
             equip,
             ready,
             base_npcs,
+            base_innate,
         })
     }
 }

@@ -391,6 +391,8 @@ pub(crate) struct Loaded {
     ready: std::collections::HashMap<u16, u8>,
     /// 怪物以外（`npc.dat`）的 NPC 數；之後的編號都是怪物。
     base_npcs: usize,
+    /// 原版資料中居民本來就帶有的狀態旗標（讀檔不覆蓋，避免暫時狀態被誤認為永久）。
+    base_innate: std::collections::HashMap<usize, u64>,
 }
 
 gpui::actions!(rexult, [Quit]);

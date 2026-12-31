@@ -34,12 +34,17 @@ fn expiring(now: u64, innate: &mut u64) -> u64 {
     now & !*innate
 }
 
+/// 從原版載入的 NPC 資料計算居民自帶的狀態旗標（以 NPC 編號為鍵）。
+pub(super) fn compute_innate(npcs: &[rexult_data::state::Npc], base: usize) -> std::collections::HashMap<usize, u64> {
+    npcs.iter().enumerate().filter(|&(i, n)| !n.unused && !timed(i, n, base)).map(|(_, n)| (n.num, n.flags & RESIDENT)).filter(|&(_, f)| f != 0).collect()
+}
+
 /// 各人的狀態計時。
 #[derive(Default)]
 pub(super) struct Ailments {
     left: std::collections::HashMap<usize, Ailment>,
-    /// 開局時居民就有的狀態（以 NPC 編號）；`None` 表示還沒記。
-    pub(super) innate: Option<std::collections::HashMap<usize, u64>>,
+    /// 原版資料裡居民就有的狀態（以 NPC 編號）；`None` 表示尚未從 `Loaded::base_innate` 複製。
+    innate: Option<std::collections::HashMap<usize, u64>>,
 }
 
 /// 一直都有期限的人：聖者、隊友和怪物。
@@ -79,11 +84,7 @@ impl GameView {
         let base = l.base_npcs;
         let talk = self.talk.read(cx);
         let held = |num| [ASLEEP, combat::CHARMED, combat::CURSED, PARALYZED, POISONED, PROTECTION].into_iter().filter(|&f| talk.npc_flag(num, f)).fold(0u64, |a, f| a | 1 << f);
-        let innate = self
-            .rt
-            .ailments
-            .innate
-            .get_or_insert_with(|| l.map.npcs.iter().enumerate().filter(|&(i, n)| !n.unused && !timed(i, n, base)).map(|(_, n)| (n.num, held(n.num))).filter(|&(_, f)| f != 0).collect());
+        let innate = self.rt.ailments.innate.get_or_insert_with(|| l.base_innate.clone());
         // （NPC 索引, 編號, 是居民的話要計時的狀態）
         let members: Vec<(usize, usize, Option<u64>)> = l
             .map
@@ -396,5 +397,22 @@ mod tests {
         assert_eq!(expiring(0b0110, &mut innate), 0b0010, "後來才中的要計時");
         assert_eq!(expiring(0, &mut innate), 0);
         assert_eq!(expiring(0b0100, &mut innate), 0b0100, "解掉之後再中照常計時");
+    }
+
+    #[test]
+    fn loaded_temporary_status_still_expires_using_base_innate() {
+        let mut map = rexult_data::map::WorldMap::default();
+        let info = rexult_data::monsters::MonsterInfo::default();
+        map.spawn_monster(String::new(), 1, 0, (0, 0, 0), 0, &info);
+        map.spawn_monster(String::new(), 400, 0, (1, 1, 0), 0, &info);
+        map.npcs[1].num = 5;
+        map.npcs[1].monster = false;
+        map.npcs[1].flags = 1 << super::PROTECTION;
+        let base_innate = super::compute_innate(&map.npcs, map.npcs.len());
+        // 模擬存檔前中了暫時中毒，直接從主選單讀檔後以 base_innate 重建：
+        let mut innate_map = base_innate;
+        let now = (1 << super::PROTECTION) | (1 << super::POISONED);
+        let ticking = expiring(now, innate_map.entry(5).or_default());
+        assert_eq!(ticking, 1 << super::POISONED, "讀檔帶入的暫時中毒仍必須會到期");
     }
 }

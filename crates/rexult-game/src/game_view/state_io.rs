@@ -360,10 +360,7 @@ impl GameView {
         self.session = None;
         self.talking = false;
         self.split = None;
-        // 保留初始載入時算出的自帶狀態（innate），避免讀檔後把暫時的中毒／睡眠／麻痺誤認為永久自帶。
-        let kept_innate = self.rt.ailments.innate.take();
         self.rt = WorldRuntime::default();
-        self.rt.ailments.innate = kept_innate;
         self.walks.clear();
         self.moves.clear();
         self.runs.clear();
