@@ -51,9 +51,9 @@ impl GameView {
         let (name, body) = (t.name.clone(), body_of(kind, t.shape));
         match body {
             Some((shape, frame)) => {
-                // 同一格已有同外形的屍體時換一格，內容物才不會混在一起。
-                let (x, y) = (0..8u16)
-                    .map(|k| (x.saturating_add(k), y))
+                // 同一格已有同外形的屍體時換一格，內容物才不會混在一起（跨地圖東緣要環繞）。
+                let (x, y) = (0..8i32)
+                    .map(|k| (rexult_data::map::wrap(i32::from(x) + k), y))
                     .find(|&(x, y)| !l.map.objects[(y as usize / 16) * 192 + x as usize / 16].iter().any(|o| (o.tx, o.ty, o.tz, o.shape) == (x, y, z, shape)))
                     .unwrap_or((x, y));
                 let frame = if l.renderer.has_frame(shape, frame | facing) { frame | facing } else { frame };
