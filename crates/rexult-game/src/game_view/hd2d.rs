@@ -116,11 +116,11 @@ pub(super) fn collect_lights_into(map: &WorldMap, infos: &ShapeInfos, kind: Game
         let intensity = (0.35 + f32::from(b) * 0.14).min(1.25);
         out.push(LightPoint { x, y, radius, intensity, color, seed });
     };
-    // 主角與隊友手上拿的火把／燈（聖者自身固定中央不套捲動偏移，隊友與世界對齊）。
+    // 主角與隊友手上拿的火把／燈（聖者自身與航行中乘客固定中央不套捲動偏移，其餘隊友與世界對齊）。
     for &(tx, ty, tz, b, is_avatar) in &scratch.party_lights {
         if b > 0 {
             let (sx, sy) = to_screen(tx, ty, tz);
-            let (ox, oy) = if is_avatar { (0.0, 0.0) } else { (slide_x, slide_y) };
+            let (ox, oy) = if is_avatar || map.rides_tile(i32::from(tx), i32::from(ty)) { (0.0, 0.0) } else { (slide_x, slide_y) };
             push_light(out, sx + ox, sy + oy, b, [1.0, 0.72, 0.36], u32::from(tx) ^ (u32::from(ty) << 8));
         }
     }
@@ -170,8 +170,9 @@ pub(super) fn collect_lights_into(map: &WorldMap, infos: &ShapeInfos, kind: Game
                 _ => [1.0, 0.68, 0.32],
             };
             let (sx, sy) = to_screen(o.tx, o.ty, o.tz);
+            let (ox, oy) = if map.rides(o) { (0.0, 0.0) } else { (slide_x, slide_y) };
             let seed = (u32::from(o.tx).wrapping_mul(73856093)) ^ (u32::from(o.ty).wrapping_mul(19349663)) ^ u32::from(o.shape);
-            push_light(out, sx + slide_x, sy + slide_y, b, color, seed);
+            push_light(out, sx + ox, sy + oy, b, color, seed);
         }
     }
 }
@@ -191,7 +192,7 @@ pub(super) fn collect_shadows_into(map: &WorldMap, col: &rexult_data::walk::Coll
         let lft = 4 * i32::from(tz);
         let dx = delta(view_origin.0, i32::from(tx));
         let dy = delta(view_origin.1, i32::from(ty));
-        let (ox, oy) = if n.num == 0 { (0, 0) } else { slide };
+        let (ox, oy) = if n.num == 0 || map.rides_tile(i32::from(tx), i32::from(ty)) { (0, 0) } else { slide };
         let sx = (dx * 8 + 5 - lft + ox) as f32;
         let sy = (dy * 8 + 6 - lft + oy) as f32;
         if sx >= -16.0 && sx <= wf + 16.0 && sy >= -16.0 && sy <= hf + 16.0 {

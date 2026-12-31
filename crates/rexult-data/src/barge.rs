@@ -136,6 +136,12 @@ impl WorldMap {
         cargo.iter().any(|c| (c.tx, c.ty, c.tz, c.shape) == (o.tx, o.ty, o.tz, o.shape))
     }
 
+    /// 這個座標上的角色是否正在搭航行中的船。
+    pub fn rides_tile(&self, tx: i32, ty: i32) -> bool {
+        let Some((i, _)) = &self.cargo else { return false };
+        self.barges.get(*i).is_some_and(|b| b.contains(tx, ty))
+    }
+
     /// 站在船上的 NPC（含聖者）。
     pub fn riders(&self, i: usize) -> Vec<usize> {
         let Some(b) = self.barges.get(i) else { return Vec::new() };
