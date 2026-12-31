@@ -768,7 +768,7 @@ impl GameView {
         // 特效不等對話：劇情常常一邊講話一邊打雷。
         self.effect_tick(cx);
         self.sound_tick();
-        if self.talking || self.choosing || self.session.is_some() {
+        if self.talking || self.choosing || self.confirm_quit || self.session.is_some() {
             return;
         }
         self.walk_tick();
