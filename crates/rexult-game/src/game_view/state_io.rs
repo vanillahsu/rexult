@@ -40,14 +40,13 @@ impl GameView {
     /// 目前遊戲狀態（存檔內容）。
     pub(super) fn capture_state(&mut self, cx: &mut Context<Self>) -> Option<rexult_data::save::SaveData> {
         use rexult_data::save::SaveData;
-        if let Ok(l) = &self.data {
-            let base = l.base_npcs;
-            self.talk.update(cx, |t, _| t.forget_monsters(base));
-        }
         if let Ok(l) = &mut self.data {
             l.map.put_down_carried();
         }
-        let (gflags, npc_flags) = self.talk.update(cx, |t, _| t.export_state())?;
+        let (gflags, mut npc_flags) = self.talk.update(cx, |t, _| t.export_state())?;
+        if let Ok(l) = &self.data {
+            npc_flags.truncate(l.base_npcs);
+        }
         let Ok(l) = &self.data else { return None };
         let a = l.map.npcs.first()?;
         let mut sd = SaveData {
@@ -157,6 +156,10 @@ impl GameView {
 
     /// 把存檔內容套到目前的世界。
     pub(super) fn apply_save(&mut self, sd: rexult_data::save::SaveData, cx: &mut Context<Self>) {
+        // 從主選單直接讀檔時先留存初始世界作為「重新開始」的起點，避免起點變成這份存檔。
+        if self.opening.is_none() {
+            self.opening = self.capture_state(cx).map(|s| rexult_data::save::SaveData { tasks: None, ..s });
+        }
         self.rt = WorldRuntime::default();
         self.fainted = false;
         self.fade = Default::default();
