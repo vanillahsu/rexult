@@ -175,19 +175,20 @@ pub(super) fn collect_lights_into(map: &WorldMap, infos: &ShapeInfos, kind: Game
 }
 
 /// 收集畫面內可見的 NPC 腳底座標（重用輸出緩衝區）。
-pub(super) fn collect_shadows_into(map: &WorldMap, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8, out: &mut Vec<ActorShadow>) {
+pub(super) fn collect_shadows_into(map: &WorldMap, view_origin: (i32, i32), (w, h): (u32, u32), lift_cutoff: u8, slide: (i32, i32), out: &mut Vec<ActorShadow>) {
     out.clear();
     let (wf, hf) = (w as f32, h as f32);
     for n in &map.npcs {
-        if n.unused || n.shape == 0 || n.tz >= lift_cutoff || (n.num != 0 && !n.follow && n.flags & 1 != 0) {
+        if n.unused || n.shape == 0 || n.tz >= lift_cutoff || (n.num == 0 && map.hide_avatar) || (n.num != 0 && !n.follow && n.flags & 1 != 0) {
             continue;
         }
         let (tx, ty, tz) = n.display_pos();
         let lft = 4 * i32::from(tz);
         let dx = delta(view_origin.0, i32::from(tx));
         let dy = delta(view_origin.1, i32::from(ty));
-        let sx = (dx * 8 + 5 - lft) as f32;
-        let sy = (dy * 8 + 6 - lft) as f32;
+        let (ox, oy) = if n.num == 0 { (0, 0) } else { slide };
+        let sx = (dx * 8 + 5 - lft + ox) as f32;
+        let sy = (dy * 8 + 6 - lft + oy) as f32;
         if sx >= -16.0 && sx <= wf + 16.0 && sy >= -16.0 && sy <= hf + 16.0 {
             out.push(ActorShadow { x: sx, y: sy });
         }
@@ -798,12 +799,12 @@ mod tests {
         // Warm up buffers to measure steady-state zero-alloc frame time.
         let mut warm = Canvas { width: classic.width, height: classic.height, rgba: classic.rgba.clone() };
         collect_lights_into(&map, &infos, GameKind::BlackGate, origin, (hd.width, hd.height), 255, &mut scratch);
-        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, &mut scratch.shadows);
+        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, (0, 0), &mut scratch.shadows);
         apply_scratch(&mut warm, env, &mut scratch);
 
         let t_collect = std::time::Instant::now();
         collect_lights_into(&map, &infos, GameKind::BlackGate, origin, (hd.width, hd.height), 255, &mut scratch);
-        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, &mut scratch.shadows);
+        collect_shadows_into(&map, origin, (hd.width, hd.height), 255, (0, 0), &mut scratch.shadows);
         let collect_ms = t_collect.elapsed().as_secs_f64() * 1000.0;
         let t_apply = std::time::Instant::now();
         apply_scratch(&mut hd, env, &mut scratch);

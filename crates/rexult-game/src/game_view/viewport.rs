@@ -264,7 +264,7 @@ impl GameView {
                 }
             }
             hd2d::collect_lights_into(&l.map, &l.infos, kind, self.view_origin, (c.width, c.height), view.lift_cutoff, scratch);
-            hd2d::collect_shadows_into(&l.map, self.view_origin, (c.width, c.height), view.lift_cutoff, &mut scratch.shadows);
+            hd2d::collect_shadows_into(&l.map, self.view_origin, (c.width, c.height), view.lift_cutoff, slide.unwrap_or((0, 0)), &mut scratch.shadows);
             hd2d::apply_scratch(&mut c, hd2d::Hd2dEnv { mode, night, clock: self.clock as i32, dungeon, phase: l.renderer.phase, using_pal, dof: self.hd2d_dof }, scratch);
         }
         if std::mem::take(&mut self.screenshot) {
