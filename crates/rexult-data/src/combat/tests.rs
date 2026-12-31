@@ -640,4 +640,45 @@ mod duel_tests {
         assert_eq!(target_with(0, 0, (101, 100), true), Some(2));
         assert_eq!(target_with(0, 0, (110, 100), false), Some(0));
     }
+
+    #[test]
+    fn invisible_avatar_allows_targeting_unconscious_ally() {
+        let mut map = WorldMap::default();
+        let info = crate::monsters::MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (101, 100, 0), 0, &info); // 0: avatar (closer, invisible)
+        map.spawn_monster(String::new(), 500, 0, (100, 100, 0), 2, &info); // 1: enemy
+        map.spawn_monster(String::new(), 501, 0, (105, 100, 0), 0, &info); // 2: ally (farther, knocked out)
+        map.npcs[0].flags |= INVISIBLE;
+        map.npcs[0].props[0] = 30;
+        map.npcs[0].props[3] = 20;
+        map.npcs[1].props[0] = 30;
+        map.npcs[1].props[3] = 30;
+        map.npcs[2].props[0] = 30;
+        map.npcs[2].props[3] = 0;
+        map.npcs[2].follow = true;
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family) = Default::default();
+        let weapons = HashMap::new();
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ready: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
+            powers: &Default::default(),
+            explosive: &Default::default(),
+            party_fights: false,
+            in_dungeon: false,
+        };
+        let _ = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        assert_eq!(map.npcs[1].picked, Some(2));
+    }
 }

@@ -559,7 +559,7 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let target = match nearest {
             _ if forced.is_some() => forced,
             _ if foe && avatar_up && on_avatar && d_avatar <= RANGE => Some(0),
-            Some((d, j)) if !foe || kept.is_some() || d < d_avatar || (!avatar_up && npcs.get(j).is_some_and(|t| !t.knocked_out())) => Some(j),
+            Some((d, j)) if !foe || kept.is_some() || !avatar_seen || d < d_avatar || (!avatar_up && npcs.get(j).is_some_and(|t| !t.knocked_out())) => Some(j),
             _ if foe && avatar_seen => Some(0),
             _ => None,
         };
