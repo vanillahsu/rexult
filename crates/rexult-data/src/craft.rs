@@ -88,7 +88,9 @@ pub(crate) fn step(n: &mut Npc, progress: &mut Forge, center: (u16, u16), object
             tick(6, false, true)
         }
         (true, _) => {
-            ware.changed |= display(objects, ware, center, target);
+            if let Some(oven) = found(2, objects) {
+                ware.changed |= display(objects, ware, oven, target);
+            }
             progress.step = 0;
             tick(8, true, false)
         }
@@ -171,7 +173,7 @@ fn into_oven(objects: &mut [Vec<FixedObject>], dough: (u16, u8), center: (u16, u
 }
 
 /// 展示桌：把烤好的食物擺上去；擺滿了就全收掉（Exult `clear_display`）。
-fn display(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, center: (u16, u16), table: (u16, u16)) -> bool {
+fn display(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, oven: (u16, u16), table: (u16, u16)) -> bool {
     let (z, w, h) = top_of(objects, ware, table);
     let on_table = |o: &FixedObject| {
         o.shape == FOOD && o.temporary && (0..w).contains(&crate::map::delta(i32::from(o.tx), i32::from(table.0))) && (0..h).contains(&crate::map::delta(i32::from(o.ty), i32::from(table.1)))
@@ -184,8 +186,8 @@ fn display(objects: &mut [Vec<FixedObject>], ware: &Ware<'_, '_>, center: (u16, 
         }
         return gone;
     }
-    // 烤爐上的食物：不在展示桌上的、離器具圈最近的一個。
-    let Some(&baked) = nearby(objects, center, |o| o.shape == FOOD && o.temporary && !on_table(o)).first() else { return false };
+    // 只取烤爐 2 格內的食物，避免拿走客人盤子上的東西。
+    let Some(&baked) = nearby(objects, oven, |o| o.shape == FOOD && o.temporary && !on_table(o) && crate::map::dist((o.tx, o.ty), oven) <= 2).first() else { return false };
     let k = shown.len() as i32;
     let spot = (crate::map::wrap(table.0 as i32 - k % w), crate::map::wrap(table.1 as i32 - (k / w) % h));
     let frame = objects.get(chunk_index(baked.0, baked.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == baked && o.shape == FOOD)).map_or(0, |o| o.frame);
