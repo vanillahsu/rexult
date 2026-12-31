@@ -26,7 +26,7 @@
 - 套用譯文時，告示和路牌上仍是原文符文。
 - usecode 的 32 位元指令、class／method 指令和 `CALLO` 尚未支援。
 - 有些 NPC 行程動作只停步、沒有影格。
-- 蛇島騎士試煉：分段驗證過，沒有從頭一氣走完。分段驗證過，沒有從頭一氣走完；試煉、宴會與 Fawn 審判的逐項筆記見 [docs/serpent-isle-notes.md](docs/serpent-isle-notes.md)。
+- 蛇島騎士試煉：分段驗證過，沒有從頭一氣走完；試煉、宴會與 Fawn 審判的逐項筆記見 [docs/serpent-isle-notes.md](docs/serpent-isle-notes.md)。
 - 蛇島的支線與機關（坎特拉與僧侶島、Batlin 的城堡、關尼族蛇符石、Vasculio 的牢房、銀種子迷宮與 Karnax、迷宮的壓力板與陷阱蛋、鐵蒺藜等）都對照 Exult 查過並大多實機走通，完整的逐項筆記與哪些只讀了函式、沒走，見 [docs/serpent-isle-notes.md](docs/serpent-isle-notes.md)。
 
 ```bash
@@ -132,7 +132,7 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
 - 畫質：遊戲畫面、gump、游標與臉孔即時放大，按 V 在「原始像素」「銳利放大」（Scale2x 規則，預設）「平滑放大」（xBR 規則，有透明處的圖仍用銳利）之間切換；中文字本來就用螢幕解析度畫。
 - 語音：usecode 的 `start_speech` 會念出 `U7SPEECH.SPC`／`SISPEECH.SPC` 的原版語音，同時顯示字幕（套用譯文時是中文）；M 鍵靜音時一併關掉。台詞不會等語音念完，提早按掉字幕、下一段語音會直接蓋過前一段。腳本裡的語音操作碼（0x56）黑門只有 0x63e、0x41a、0x334 三個函式用，三個都實機走到送出語音（0x63e 判決場景送第 21 號、0x334 的 quality 48 牌匾送第 26 號、0x41a 是入會典禮）；聽不到有沒有出聲，沒確認。細節見 [docs/black-gate-notes.md](docs/black-gate-notes.md)。
 - 音效：預設用遊戲的 AdLib 資料合成。若裝了 [Exult 的數位音效包](https://exult.info/download.html)（黑門 `sqsfxbg.flx` 或 `jmsfx.flx`，蛇島 `sqsfxsi.flx` 或 `jmsisfx.flx`），改播錄音；兩種都有時用 Roland MT-32 版（`sqsfx*`）。放在 Exult 的 `data` 資料夾或遊戲資料夾都找得到。只支援包內的 WAV／VOC。
-- 存檔：「存檔（F5）」「讀檔（F9）」寫到 rexult 資料夾的 `<bg|si>.sav`（macOS `~/Library/Application Support/rexult`、Windows `%APPDATA%\rexult`、其他 `$XDG_DATA_HOME/rexult` 或 `~/.local/share/rexult`）（自訂格式 `RXSV1`，與原版存檔無關）。內容有時間、主角、背包、usecode 旗標、所有非 NPC 物件、容器內容、蛋的狀態、物品歸屬，以及正在打鬥的人和他們的位置。進行中的 usecode `script` 與排隊的呼叫也會存，讀檔後接著播（走路中不能存檔）。蛋孵出的怪物劇情與法術看得到、打得到。
+- 存檔：「存檔（F5）」「讀檔（F9）」寫到 rexult 資料夾的 `<bg|si>.sav`（macOS `~/Library/Application Support/rexult`、Windows `%APPDATA%\rexult`、其他 `$XDG_DATA_HOME/rexult` 或 `~/.local/share/rexult`）（自訂 TLV 格式 `RXSV2`，向下相容讀取 `RXSV1`，與原版存檔無關）。內容有時間、主角、背包、usecode 旗標與 statics、所有非 NPC 物件、容器內容、蛋的狀態、物品歸屬，以及正在打鬥的人和他們的位置。進行中的 usecode `script` 與排隊的呼叫也會存，讀檔後接著播（走路中不能存檔）。覆寫前會先驗證舊檔並備份為 `.bak`；刪除存檔欄位會連同 `.bak` 一併移除。蛋孵出的怪物劇情與法術看得到、打得到。
 - 蛋（egg）：讀進 `u7iregNN` 的蛋，照 Exult 的 `is_active` 判斷啟動（主角靠近／踩上／離開、機率、夜間、一次性、自動重設）；傳送蛋會把主角傳到目的地（座標或品質編號對應的路徑蛋）。usecode 蛋以蛋當 item、事件 3 執行函式（黑門 553 個中 550 個能跑完）；其他種類（怪物、音效、天氣…）只讀不執行。
 - 碰撞：主角與 NPC 互相不穿過；NPC 前方有人會等，卡太久才硬走過去。地形資料裡的非平面圖磚（牆、樹、城牆、水邊）依 Exult 當作物件畫出並擋路；點擊會跳過被隱藏的屋頂，點屋頂會走到它底下的地面。
 - **行走與開門**：聖者照路徑走（或按住右鍵走向門）時會自己打開沒上鎖的門、過去後關上，並繞開上鎖的門與開著的門板。
@@ -213,7 +213,7 @@ cargo run --release -p rexult-cli -- dialog "<遊戲目錄>" 1 --usecode out/pat
 - 聖者生命值歸零是昏迷，期間不能行動；低於 −力量/3 就死，跑原版的死亡 usecode：黑門把整隊送到治療所（還沒離開 Trinsic 就重新開始），蛇島在僧侶島醒來。「重新開始」是回到本次遊戲剛開始的狀態。
 - 戰鬥模式下聖者會自己找最近的敵人打（約每秒一次，遠程武器照樣耗彈藥）；雙擊某人可指定對象。玩家走動時以玩家為準。
 - 存檔包含聖者與 NPC 的屬性（生命、法力、訓練成果）。
-- script 不存檔；存檔前會一口氣跑完，次數無限的迴圈直接丟棄；存檔時一口氣跑完的 script 裡的 usecode 呼叫也不執行。
+- 進行中的 usecode `script` 與排隊呼叫會存進 `RXSV2` 存檔，讀檔後接著播放。
 
 ## 繁體中文譯文
 譯文檔不隨版本庫提供（內容是原版文字的譯文）。用上面的 `rexult-cli export` 匯出原文、翻譯後放在 `translations/`，遊戲就會自動套用；沒有譯文檔時顯示原版英文。
