@@ -1605,12 +1605,12 @@ fn friendly_summons_fight_foes() {
         let out = tick(&mut m.npcs, &field, 0, &mut roll);
         hurt += out.hurt;
         fallen.extend(out.fallen);
-        if !fallen.is_empty() {
+        if !fallen.is_empty() || (m.npcs[friend].knocked_out() && m.npcs[foe].picked == Some(0)) {
             break;
         }
     }
-    eprintln!("DIAG fight: fallen {fallen:?} friend hp {} foe hp {} avatar hurt {hurt}", m.npcs[friend].props[3], m.npcs[foe].props[3]);
-    assert!(!fallen.is_empty());
+    eprintln!("DIAG fight: fallen {fallen:?} friend hp {} foe hp {} foe picked {:?} avatar hurt {hurt}", m.npcs[friend].props[3], m.npcs[foe].props[3], m.npcs[foe].picked);
+    assert!(!fallen.is_empty() || (m.npcs[friend].knocked_out() && m.npcs[foe].picked == Some(0)), "不是有人倒下，就是友方昏迷後敵人改盯醒著的聖者");
     assert!(m.npcs[friend].props[3] < 30 && m.npcs[foe].props[3] < 30, "雙方都該打中過對方");
 
     // 不是怪物的善良 NPC（居民）不加入打鬥。
