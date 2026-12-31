@@ -1051,7 +1051,7 @@ impl WorldMap {
             }
             if n.action == Some(23) && kind != Some(23) {
                 if let Some(mut w) = self.waiters.remove(&idx) {
-                    waiter::put_down(&mut self.objects, &mut w, (n.cur.0, n.cur.1, n.tz));
+                    waiter::put_down(&mut self.objects, &mut self.owned, &mut w, (n.cur.0, n.cur.1, n.tz));
                 }
             }
             if n.action == Some(30) && kind != Some(30) {
@@ -1614,7 +1614,7 @@ impl WorldMap {
             if kind == 23 {
                 let before = *roam;
                 let mut waiter = self.waiters.remove(&i).unwrap_or_default();
-                let mut scene = waiter::Scene { objects: &mut self.objects, col, closed, diners: &diners, people: &people, dims: &self.table_dims, rand, reshaped: false };
+                let mut scene = waiter::Scene { objects: &mut self.objects, owned: &mut self.owned, col, closed, diners: &diners, people: &people, dims: &self.table_dims, rand, reshaped: false };
                 let tick = waiter::step(n, &mut waiter, &mut scene);
                 self.reshaped |= scene.reshaped;
                 self.waiters.insert(i, waiter);
@@ -1854,7 +1854,7 @@ impl WorldMap {
             let Some(n) = self.npcs.get(i) else { continue };
             let at = (n.cur.0, n.cur.1, n.tz);
             if let Some(w) = self.waiters.get_mut(&i) {
-                waiter::put_down(&mut self.objects, w, at);
+                waiter::put_down(&mut self.objects, &mut self.owned, w, at);
             }
         }
     }

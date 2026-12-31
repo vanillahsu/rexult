@@ -52,36 +52,46 @@ pub struct Waiter {
     prepped: u8,
     /// 要收的盤子。
     plate: Option<(u16, u16)>,
-    /// 手上帶著的瓶、杯、鍋（外形、影格）。
-    carried: Vec<(u16, u8)>,
+    /// 手上帶著的瓶、杯、鍋（外形、影格、quality、是否屬於別人）。
+    carried: Vec<(u16, u8, u8, bool)>,
 }
 
-/// 撿起 `from` 附近 `within` 格內同一層的瓶、杯、鍋，離開地圖進到手上。
-fn pick_up(scene: &mut Scene, from: (u16, u16), floor: u8, within: i32) -> Option<(u16, u8)> {
+/// 撿起 `from` 附近 `within` 格內同一層的瓶、杯、鍋，離開地圖進到手上（保留 quality 與擁有權）。
+fn pick_up(scene: &mut Scene, from: (u16, u16), floor: u8, within: i32) -> Option<(u16, u8, u8, bool)> {
     let at = nearby(scene.objects, from, |o| ITEMS.contains(&o.shape) && o.tz / 5 == floor && !o.temporary).into_iter().find(|&p| crate::map::dist(p, from) <= within)?;
     let list = scene.objects.get_mut(chunk_index(at.0, at.1))?;
     let i = list.iter().position(|o| (o.tx, o.ty) == at && ITEMS.contains(&o.shape) && o.tz / 5 == floor && !o.temporary)?;
     let o = list.remove(i);
+    let owned = scene.owned.remove(&(o.tx, o.ty, o.tz, o.shape));
     scene.reshaped = true;
-    Some((o.shape, o.frame))
+    Some((o.shape, o.frame, o.quality, owned))
 }
 
-/// 把手上的東西放到桌面上（桌子範圍內隨機一格，桌面高度）。
-fn drop_on(scene: &mut Scene, table: (u16, u16), item: (u16, u8)) -> bool {
+/// 把手上的東西放到桌面上（桌子範圍內隨機一格，桌面高度，保留 quality 與擁有權）。
+fn drop_on(scene: &mut Scene, table: (u16, u16), item: (u16, u8, u8, bool)) -> bool {
     let Some(t) = scene.objects.get(chunk_index(table.0, table.1)).and_then(|l| l.iter().find(|o| (o.tx, o.ty) == table && scene.dims.contains_key(&o.shape))).cloned() else { return false };
     let (w, h, top) = scene.dims.get(&t.shape).copied().unwrap_or((1, 1, 0));
     let x = crate::map::wrap(i32::from(t.tx) - (scene.rand)(w.max(1) as u32) as i32);
     let y = crate::map::wrap(i32::from(t.ty) - (scene.rand)(h.max(1) as u32) as i32);
-    add_object(scene.objects, item.0, item.1, (x, y, t.tz.saturating_add(top.clamp(0, 255) as u8)), false);
+    let z = t.tz.saturating_add(top.clamp(0, 255) as u8);
+    if let Some(list) = scene.objects.get_mut(chunk_index(x, y)) {
+        list.push(FixedObject { kind: ObjKind::Loose, tx: x, ty: y, tz: z, shape: item.0, frame: item.1, quality: item.2, temporary: false });
+    }
+    if item.3 {
+        scene.owned.insert((x, y, z, item.0));
+    }
     scene.reshaped = true;
     true
 }
 
-/// 日程結束：手上的東西放在腳邊（Exult 是直接刪掉；這裡不讓東西憑空消失）。
-pub(crate) fn put_down(objects: &mut [Vec<FixedObject>], w: &mut Waiter, at: (u16, u16, u8)) {
-    for (shape, frame) in w.carried.drain(..) {
+/// 日程結束：手上的東西放在腳邊（Exult 是直接刪掉；這裡不讓東西憑空消失，並保留 quality 與擁有權）。
+pub(crate) fn put_down(objects: &mut [Vec<FixedObject>], owned: &mut HashSet<crate::map::ContainerKey>, w: &mut Waiter, at: (u16, u16, u8)) {
+    for (shape, frame, quality, is_owned) in w.carried.drain(..) {
         if let Some(list) = objects.get_mut(chunk_index(at.0, at.1)) {
-            list.push(FixedObject { kind: ObjKind::Loose, tx: at.0, ty: at.1, tz: at.2, shape, frame, quality: 0, temporary: false });
+            list.push(FixedObject { kind: ObjKind::Loose, tx: at.0, ty: at.1, tz: at.2, shape, frame, quality, temporary: false });
+        }
+        if is_owned {
+            owned.insert((at.0, at.1, at.2, shape));
         }
     }
 }
@@ -89,6 +99,7 @@ pub(crate) fn put_down(objects: &mut [Vec<FixedObject>], w: &mut Waiter, at: (u1
 /// 這一步需要的世界資訊。
 pub(crate) struct Scene<'a> {
     pub objects: &'a mut [Vec<FixedObject>],
+    pub owned: &'a mut HashSet<crate::map::ContainerKey>,
     pub col: &'a Collision,
     pub closed: &'a HashSet<(u16, u16)>,
     /// 在旅店用餐的客人：（編號、位置、樓層）。
@@ -419,7 +430,7 @@ mod tests {
         for _ in 0..400 {
             let diners = [(guest, m.npcs[guest].cur, m.npcs[guest].tz)];
             let people: Vec<(u16, u16)> = vec![m.npcs[guest].cur, m.npcs[host].cur];
-            let mut scene = Scene { objects: &mut m.objects, col: &col, closed: &closed, diners: &diners, people: &people, dims: &dims, rand: &mut rand, reshaped: false };
+            let mut scene = Scene { objects: &mut m.objects, owned: &mut m.owned, col: &col, closed: &closed, diners: &diners, people: &people, dims: &dims, rand: &mut rand, reshaped: false };
             let mut n = m.npcs[host].clone();
             // 這個測試不走路：路徑一設好就直接到。
             let _ = step(&mut n, &mut w, &mut scene);
@@ -441,7 +452,7 @@ mod tests {
         m.npcs[guest].cur = (300, 300);
         for _ in 0..600 {
             let people: Vec<(u16, u16)> = vec![m.npcs[host].cur];
-            let mut scene = Scene { objects: &mut m.objects, col: &col, closed: &closed, diners: &[], people: &people, dims: &dims, rand: &mut rand, reshaped: false };
+            let mut scene = Scene { objects: &mut m.objects, owned: &mut m.owned, col: &col, closed: &closed, diners: &[], people: &people, dims: &dims, rand: &mut rand, reshaped: false };
             let mut n = m.npcs[host].clone();
             let _ = step(&mut n, &mut w, &mut scene);
             if let Some(g) = n.path_goal.filter(|_| !n.path.is_empty()) {
@@ -468,12 +479,14 @@ mod carry_tests {
     fn carried_items_are_put_down_before_saving() {
         let mut m = WorldMap { objects: vec![Vec::new(); 192 * 192], ..Default::default() };
         let who = m.spawn_monster(String::new(), 721, 0, (100, 100, 0), 1, &MonsterInfo::default());
-        m.waiters.insert(who, Waiter { carried: vec![(616, 1), (944, 0)], ..Default::default() });
+        m.owned.insert((100, 100, 0, 616));
+        m.waiters.insert(who, Waiter { carried: vec![(616, 1, 7, true), (944, 0, 3, false)], ..Default::default() });
         m.put_down_carried();
         m.put_down_carried();
-        let mut on_floor: Vec<_> = m.objects.iter().flatten().map(|o| (o.shape, o.frame, (o.tx, o.ty), o.temporary)).collect();
+        let mut on_floor: Vec<_> = m.objects.iter().flatten().map(|o| (o.shape, o.frame, o.quality, (o.tx, o.ty), o.temporary)).collect();
         on_floor.sort();
-        assert_eq!(on_floor, vec![(616, 1, (100, 100), false), (944, 0, (100, 100), false)]);
+        assert_eq!(on_floor, vec![(616, 1, 7, (100, 100), false), (944, 0, 3, (100, 100), false)]);
+        assert!(m.owned.contains(&(100, 100, 0, 616)));
         assert!(m.waiters[&who].carried.is_empty());
     }
 }
