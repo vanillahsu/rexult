@@ -555,19 +555,8 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
         let target = match nearest {
             _ if forced.is_some() => forced,
             _ if foe && avatar_up && on_avatar && d_avatar <= RANGE => Some(0),
-            Some((d, j)) if !foe || kept.is_some() || d < d_avatar || !avatar_up => Some(j),
-            _ if foe && avatar_up => Some(0),
-            // 沒有醒著的對手了，才打昏倒的（Exult 同樣如此），重傷到一定程度就會死。
-            _ if foe && avatar_seen => Some(
-                npcs.iter()
-                    .enumerate()
-                    .skip(1)
-                    .filter(|&(j, t)| j != i && alive(t) && t.knocked_out() && (t.tz as i32 - z as i32).abs() <= 3)
-                    .map(|(j, t)| (distance(pos, t.cur), j))
-                    .min()
-                    .filter(|&(d, _)| d < d_avatar)
-                    .map_or(0, |(_, j)| j),
-            ),
+            Some((d, j)) if !foe || kept.is_some() || d < d_avatar || (!avatar_up && npcs.get(j).is_some_and(|t| !t.knocked_out())) => Some(j),
+            _ if foe && avatar_seen => Some(0),
             _ => None,
         };
         // 決鬥（Exult `Duel_schedule`）：兩個都在決鬥日程、互相指定對方，只是切磋，不傷人。
