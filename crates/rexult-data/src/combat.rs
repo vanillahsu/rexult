@@ -536,9 +536,11 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             })
             .map(|(j, t)| (distance(pos, t.cur), j))
             .collect();
-        // 有醒著的就不打昏倒的（Exult `find_opponents`）。
+        let avatar_seen = npcs.first().is_some_and(visible);
+        let avatar_up = avatar_seen && npcs.first().is_some_and(|a| !a.knocked_out());
+        // 聖者與友方同屬一池：只要有任何一個醒著（包含聖者），就只挑醒著的（Exult `find_opponents`）。
         let awake = |f: &(i32, usize)| npcs.get(f.1).is_some_and(|t| !t.knocked_out());
-        if foes.iter().any(awake) {
+        if (foe && avatar_up) || foes.iter().any(awake) {
             foes.retain(awake);
         }
         // 盯上的打到底（Exult 的 target）：還活著、醒著、在附近就不換。
@@ -553,8 +555,6 @@ pub fn tick(npcs: &mut [Npc], field: &Field, avatar_armor: i64, roll: &mut dyn F
             Some(me) => choose(npcs, me, &foes, roll).and_then(|c| foes.iter().find(|f| f.1 == c).copied()),
             None => foes.iter().min().copied(),
         });
-        let avatar_seen = npcs.first().is_some_and(visible);
-        let avatar_up = avatar_seen && npcs.first().is_some_and(|a| !a.knocked_out());
         let on_avatar = npcs.get(i).is_some_and(|me| me.picked == Some(0));
         let target = match nearest {
             _ if forced.is_some() => forced,

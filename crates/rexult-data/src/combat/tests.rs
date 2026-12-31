@@ -588,4 +588,56 @@ mod duel_tests {
         assert_eq!(swings, 0);
         assert!(hp[1] < 30 || hp[2] < 30, "{hp:?}");
     }
+
+    fn target_with(avatar_hp: i64, ally_hp: i64, ally_at: (u16, u16), ally_is_good_monster: bool) -> Option<usize> {
+        let mut map = WorldMap::default();
+        let info = crate::monsters::MonsterInfo::default();
+        map.spawn_monster(String::new(), 721, 0, (105, 100, 0), 0, &info); // 0: avatar
+        map.spawn_monster(String::new(), 500, 0, (100, 100, 0), 2, &info); // 1: enemy
+        map.spawn_monster(String::new(), 501, 0, (ally_at.0, ally_at.1, 0), if ally_is_good_monster { GOOD } else { 0 }, &info); // 2: ally
+        map.npcs[0].props[0] = 30;
+        map.npcs[0].props[3] = avatar_hp;
+        map.npcs[1].props[0] = 30;
+        map.npcs[1].props[3] = 30;
+        map.npcs[2].props[0] = 30;
+        map.npcs[2].props[3] = ally_hp;
+        map.npcs[2].follow = !ally_is_good_monster;
+        let (col, none) = (Collision::open(), Default::default());
+        let (shots, armor, family) = Default::default();
+        let weapons = HashMap::new();
+        let field = Field {
+            col: &col,
+            closed: &none,
+            shots: &shots,
+            weapons: &weapons,
+            armor: &armor,
+            ready: &armor,
+            ammo_family: &family,
+            ammo_damage: &Default::default(),
+            monsters: &Default::default(),
+            damage_types: &Default::default(),
+            hit_flags: &Default::default(),
+            immunity: &Default::default(),
+            avatar_worn: &[],
+            powers: &Default::default(),
+            explosive: &Default::default(),
+            party_fights: false,
+            in_dungeon: false,
+        };
+        let _ = tick(&mut map.npcs, &field, 0, &mut |_| 0);
+        map.npcs[1].picked
+    }
+
+    #[test]
+    fn awake_avatar_beats_closer_unconscious_companion_and_good_monster() {
+        assert_eq!(target_with(20, 0, (101, 100), false), Some(0));
+        assert_eq!(target_with(20, 0, (101, 100), true), Some(0));
+    }
+
+    #[test]
+    fn all_unconscious_picks_nearest_friendly() {
+        assert_eq!(target_with(0, 0, (101, 100), false), Some(2));
+        assert_eq!(target_with(0, 0, (101, 100), true), Some(2));
+        assert_eq!(target_with(0, 0, (110, 100), false), Some(0));
+    }
 }
